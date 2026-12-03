@@ -3,7 +3,11 @@
     python3 tools/verify.py SRC [--update | --object PATH] [--config PATH]     (run match.py first: this reads its build)
 
 Written for the Borland medium model with a VROOMM overlay (MZ + FBOV); the project's
-DGROUP paragraph, overlay naming and symbol files come from exhume.toml.
+DGROUP paragraph, overlay naming and symbol files come from exhume.toml. A small- or
+compact-model program (one _TEXT for every C file, no FBOV) works too: its target tables give
+each file's offset in _TEXT as `org`, so the paragraph is _TEXT's, and a DS memory operand whose
+fixup has the target's frame (Turbo C's stack check, `cmp ds:[__stklen],sp` under -N) is near
+data at that DS offset. An assembly module need not define _DATA.
 
 - An extern must resolve to one address everywhere it is used: a DS offset for near data,
   segment:offset for far calls. Two externs resolving to one address are reported too. Each
@@ -99,6 +103,26 @@ def resident_instruction_field(obj, at, rows, size):
         if ins.ip==at-1:
             return ins if ins.code in (Code.CALL_REL16,Code.JMP_REL16) and ins.len==3 else None
     return None
+
+
+def ds_memory_operand(exe, base, rows, at):
+    """True when the word at +at is the displacement of a memory operand read through DS (no
+    segment override, no BP base) in the original's code: a near data reference. Each function
+    row of the table holding +at is decoded linearly from its start; the instruction whose
+    displacement lies at +at decides."""
+    from iced_x86 import Decoder, Register
+    for _, _, start, length in rows:
+        if not (start <= at < start + length): continue
+        dec = Decoder(16, exe[base + start:base + start + length], ip=start)
+        for ins in dec:
+            if ins.is_invalid: return False
+            if ins.ip <= at < ins.next_ip:
+                offs = dec.get_constant_offsets(ins)
+                return (offs.has_displacement and offs.displacement_size == 2
+                        and ins.ip + offs.displacement_offset == at
+                        and ins.memory_segment == Register.DS
+                        and ins.memory_base not in (Register.BP,) and ins.segment_prefix == Register.NONE)
+    return False
 
 
 def resident_target_near(cfg, seg, base, size, rows, org, obj, at, f, code):
@@ -445,7 +469,8 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
     segs = o['segs']
     # a file of data only has no code segment at all under Borland C++ 2.0 (make20 MSGS.C)
     code = next((i for i, s in enumerate(segs) if s and s[2] and CFG.is_code_class(s[1])), None)
-    datas = next(i for i, s in enumerate(segs) if s and s[0] == '_DATA')
+    # an assembly module may define no _DATA at all
+    datas = next((i for i, s in enumerate(segs) if s and s[0] == '_DATA'), None)
     bss = next((i for i, s in enumerate(segs) if s and s[0] == '_BSS'), None)
     fars = {i for i, s in enumerate(segs) if s and s[1] == 'FAR_DATA'}
     farref = {}; farfx = []     # far segment -> {'seg'|'off': [(value, where)]}; fixups inside them
@@ -533,6 +558,15 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                 para = word(exe, segtab + 8 * n)
                 disp = struct.unpack_from('<h', exe, base + at)[0]
                 note_body(name, n, (org + at + 2 + disp) & 0xFFFF, at, (add,))
+            elif (loc == 1 and f['frame'] == (5, None) and f['rel'] and base < mzend
+                    and segtab is None and ds_memory_operand(exe, base, rows, at)):
+                # small and compact model (no overlays): a variable read or written through
+                # DS whose fixup names the target's own segment as frame, as Turbo C's stack
+                # check does for __stklen (`cmp ds:[__stklen],sp`). The operand goes through
+                # DS, so the variable is near data in DGROUP; the offset is from its segment's
+                # start, which is DGROUP's when that segment is _DATA (C0's _DATA opens DGROUP,
+                # DS:0). A wrong name or address still shows against symbols.tsv.
+                note(name, ('DS', (word(exe, base + at) - add) & 0xFFFF), at)
             elif loc in (1, 5) and f['frame'] and f['frame'][0] == 5:
                 # the offset half of a far address used as data (say, a callback argument)
                 halves.setdefault(name, {}).setdefault('off', []).append(((word(exe, base + at) - add) & 0xFFFF, at))
@@ -660,7 +694,7 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
         print(f'_BSS: {segs[bss][2]} bytes at DS:{min(bss_bases):X}')
         placed.append(('_BSS', min(bss_bases), segs[bss][2]))
     if len(cs_values) > 1: problems.append(f'own segment referenced as {sorted(cs_values)}')
-    data = bytes(o['data'][datas])
+    data = bytes(o['data'][datas]) if datas is not None else b''
     if len(data_bases) > 1:
         problems.append('_DATA references disagree on the base: ' + ', '.join(f'DS:{b:X}' for b in sorted(data_bases)))
     db = None
