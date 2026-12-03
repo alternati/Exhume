@@ -14,7 +14,7 @@ UW2.EXE was built medium model with 186 instructions. **The switches vary by sou
 - The UW2 file holding CycleColours (file offset 0x802C4) needed `-Z` to match its register reuse.
 - **seg045 was compiled without `-Y`.** Its argument-less functions have no `push bp; mov bp,sp`, which needs `-k-`, and `-Y` forces the standard frame even with `-k-`. It is the one UW2 file known not to use `-Y` (`-mm -1 -G -O -d -k-`).
 
-So if reloads differ in a way restructuring cannot fix, try the file with and without `-Z`.
+So if reloads differ in a way restructuring cannot fix, try the file with and without `-Z`. BUMPY's T0BF9 also needs `-Z`: three functions store through one far struct pointer after a single `les bx`.
 
 ### Compact model and stack checking (BUMPY.EXE)
 
@@ -81,7 +81,7 @@ BUMPY.EXE's game files were built compact model, without `-1`, and with stack ch
 - **Block-scoped locals share stack slots**: variables declared inside different `{}` blocks can overlap in the frame, so a small `sub sp,N` with overlapping offsets means block-local declarations.
 - **Odd-sized local arrays go after the scalars** (uninitialised ones; an initialised `unsigned char inst[3] = {...}` kept its place): a `char x[11]` is placed after scalar locals declared after it, whatever the order; even-sized arrays keep declaration order. An 11-byte gap can be `char x[10]` plus a padding byte.
 - **Even alignment after a `char` local**: an int or array declared after a `char` starts at an even offset, leaving a one-byte gap in the frame.
-- **Register variables**: with `-Z` and default `-r`, the compiler puts up to two `int`-sized locals or parameters in SI and DI. Which ones it picks depends on the declaration and use; try reordering declarations if SI and DI are swapped.
+- **Register variables**: with `-Z` and default `-r`, the compiler puts up to two `int`-sized locals or parameters in SI and DI. In BUMPY's T0BF9 (sub_11473, sub_12A0A), the first declared register int went to DI and the second to SI. Which ones it picks depends on the declaration and use; try reordering declarations if SI and DI are swapped.
 - **Which candidate gets SI is not a simple rule**: with a parameter among the candidates, the local declared first got SI (UW2: ovr154); with two plain int locals, the one declared second got SI (ovr163). Try both declaration orders; neither changes the stack layout.
 - **Two explicit `register` locals**: sometimes the first declared gets SI (UW2: ovr126), sometimes the second (ovr124, a pointer and an int). Try both orders.
 - **An explicit `register`** overrides the default choice: when the original has a loop counter in SI and a parameter in DI, the counter was declared `register int` after the plain locals.
@@ -117,6 +117,8 @@ BUMPY.EXE's game files were built compact model, without `-1`, and with stack ch
 - **`unsigned char` parameter tests**: `if (c)` gives `cmp byte [bp+N],0`; `if (!c) return;` (or `!c` in an `&&` chain) gives `mov al; mov ah,0; or ax,ax`.
 - **Mask tests on a byte global**: `(g & 0x16) == 0` gives `test byte [g],16h`; `!(g & 0x16)` loads and widens first.
 - **`if (((c >> n) & 1) == 0)`** gives `test al,1`; `!((c >> n) & 1)` gives `test ax,1`.
+- **`x -= k` against `x = x - k` on an int global** (BUMPY T0BF9, both forms built): `g -= 4` gives `sub word [g],4`; `g = g - 4` gives `mov ax,[g]; add ax,0FFFCh; mov [g],ax`. On a register int, `y += 2` gives `inc di; inc di` and `y = y + 2` gives `mov ax,di; inc ax; inc ax; mov di,ax`. `g = g + -p[1]` keeps the sum in DX and leaves it in AX (`mov dx,[g]; add dx,ax; mov [g],dx; mov ax,dx`), while `g += -p[1]` is `add [g],ax`.
+- **Repeated calls in an else-if chain** (BUMPY T0BF9): `else if (a == 0x12) f(); else if (a == 0x1F) f();` shares one call, and each test jumps to it (`jne next; jmp shared`). The same tests joined with `||` give a different shape.
 - **`x += y` against `x = x + y` on bytes**: with a byte target and a `char` right side, `+=` gives `add [bx+N],al`; the load, add, store form is `x = x + y`. With an `int` right side both give load, add, store, which reveals the right side's type.
 - **`i++` against `i = i + 1` on a byte local**: `i++` gives `inc byte [bp-N]`; `i = i + 1` gives load, `inc al`, store.
 - **Decrementing a char by one**: on `unsigned char`, `x = x - 1` and `x -= 1` give `add al,0FFh`; on plain `char`, `dec al`.
