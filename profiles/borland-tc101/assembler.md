@@ -17,6 +17,8 @@ UW2's assembly modules were assembled with something that behaves exactly like *
 - **`.386` makes constants 32-bit:** `cmp cx,0FFFCh` gives the `81` form and `push 0FFFCh` gives `68`; write `-4` to get `83` / `6A`. Under `.186`, `0FFFCh` already gives `83`.
 - **AX with an immediate** always takes the short form (`05`/`3D`/`25`), even when the constant fits in a byte.
 - **TASM always shortens within the segment:** a backward `jmp near ptr` becomes `EB`, a forward one `EB 90`; `call` or `call far ptr` into the same segment becomes `push cs; call near` (plus a `nop` when forward); `jmp far ptr` into the same segment becomes `EB`. So `9A`/`EA` into the module's own segment, or a backward `E9` that would fit in a byte, means raw bytes or compiled C (UW2's seg046 `9A` self-calls are calls between separately assembled library modules; see `linker.md`).
+- **`jcxz` under `JUMPS`:** a plain forward `jcxz` is reserved at full size and comes out as the 2-byte jump plus five `nop`s; write `jcxz short` where the original has no padding (BUMPY: A7532).
+- **`test` between two byte registers:** TASM 2.0 assembles `test al,bl` as `84 C3` (the first operand in the reg field, the second in r/m), so `84 C3` must be written `test al,bl`, not `test bl,al` (BUMPY: A7532).
 - **A forward call to a far proc** without `far ptr` is an error ("Forward reference needs override").
 - **Displacements:** a relocatable label always takes disp16 (so `8A A7 10 00` is a data label, not a number); a forward numeric equate gives disp8 plus `nop`.
 - **`ret` in a `proc far`** assembles as `CB`; write `retn` for `C3`.
