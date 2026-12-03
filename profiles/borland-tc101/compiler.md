@@ -18,7 +18,7 @@ So if reloads differ in a way restructuring cannot fix, try the file with and wi
 
 ### Compact model and stack checking (BUMPY.EXE)
 
-BUMPY.EXE was built compact model, without `-1`, and with stack checking: `-mc -G -O -N`, proven on three functions from different parts of `_TEXT`.
+BUMPY.EXE's game files were built compact model, without `-1`, and with stack checking (`-mc -N`, no `-1`), proven on three functions from different parts of `_TEXT` with negative controls for `-mc` and `-N`. They matched under `-mc -G -O -N`, but `-G` and `-O` made no difference to those functions: neither is proven nor ruled out yet.
 - **Compact model (`-mc`)**: near code and far data. Every C file shares one `_TEXT` segment with C0C.OBJ and CC.LIB. A plain `char *` is far: a global pointer is loaded with `les bx,[ptr]`, and a string argument is pushed as `push ds; mov ax,offset; push ax`. Under `-ms` the same source loads the pointer near and comes out 1 byte short. The runtime helpers are the near-call `N_` forms (`N_LXMUL@`, `N_PCMP@`).
 - **`-N`** (stack checking) gives every function `push bp; mov bp,sp; cmp [__stklen],sp; ja +3; call N_OVERFLOW@` before anything else, even a function with no locals. Without `-N` that function is 9 bytes short.
 - **No `-1`**: a constant argument is pushed as `mov ax,imm; push ax` (a char as `mov al,imm; push ax`), not `push imm`.
