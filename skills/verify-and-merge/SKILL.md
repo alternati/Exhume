@@ -34,6 +34,8 @@ It ends `-- fixups and data verified` or lists each PROBLEM. Fix the source, nev
 
 Then commit the source, symbols.tsv and matched.txt together, with the file's evidence in the message (switches, names recovered, what verify found).
 
+Before merge.py, `python3 tools/mergecheck.py src/FILE` checks what the gates cannot: that the file has finished its skill. It fails when match.py's per-row count is short of the segment (rows that do not match, or asm row labels that are not public, even if the segment matches), and on a `db` whose comment is an instruction with no reason given. It warns on memory operands and `offset`s written as numbers and on `goto` in C, for the reviewer to judge. A file merges only when it passes the gates and has finished its skill (BUMPY: S0CEC passed both gates with 82% of its bytes as `db`; mergecheck refuses that version).
+
 ## Renames
 
 After renaming anything that other files use, rebuild every object (`python3 tools/build.py --all`), check every file still matches and verifies, and rebuild symbols.tsv from scratch: `python3 tools/rebuild-symbols.py`. Never patch symbols.tsv by hand. Patching leaves stale names behind: Exhume's rebuild of UW2's symbols.tsv dropped two names for variables OVR166.C had since made static.
