@@ -50,7 +50,8 @@ def main(argv):
     text = exe[hdr:text_end]
 
     # ---- the runtime library ----
-    lib_dir = Path(cfg.home) / "LIB"
+    # the libraries sit in LIB under the compiler's home, or in the home itself (a flat install)
+    lib_dir = Path(cfg.home) / "LIB" if (Path(cfg.home) / "LIB").is_dir() else Path(cfg.home)
     library = []                                    # (start, size, module, names)
     for libname in (f"C{M}.LIB", f"MATH{M}.LIB"):
         data = (lib_dir / libname).read_bytes()

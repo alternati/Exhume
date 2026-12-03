@@ -28,6 +28,17 @@ Paths are relative to the Exhume checkout; outputs go to the project's map direc
 - targets.py ends the last function at the first far return. For assembly modules this overran into the next module; their tables must run from the module's first byte to the zero padding before the next one. Turbo C files can also start a few bytes past the paragraph (`org`).
 - `files.py` sizes come from the listing and overstate assembly modules; the target tables have the true extents.
 
+## Small and compact model: file boundaries in one _TEXT
+
+What placed BUMPY.EXE's files (Turbo C++ 1.01, compact model, no symbols):
+
+- `tools/mapsmall.py` places C0 and the runtime library; whatever lies between is the program's.
+- **Padding.** Turbo C's `_TEXT` is byte-aligned, but a TASM `.model` module's (and a C file built with `-a`) is word-aligned, so TLINK leaves a `00` after a `ret` before it. functions.tsv's "code bytes" below "to next" finds them.
+- **Stack checks and frames.** A file compiled with `-N` starts every function with `cmp [__stklen],sp`; where that stops, another file (or kind of file) begins.
+- **DGROUP, both halves.** Each file's `_DATA` (initialised data, then its literal pool) and its `_BSS` follow link order. Literal pools end in strings, so a block of tables after a pool is the next file's. Far-pointer tables in `_DATA` point into their own file. Since uninitialised globals are not communal in Turbo C, a matrix of code address against BSS address referenced shows each file as a block, where a file's functions mostly use its own globals.
+- **Message tables used by one function each** mark that function's file even when its globals are shared.
+- Code-only files (no strings, no initialised data, no globals of their own) leave no trace in DGROUP: say so in the map rather than inventing boundaries.
+
 ## After matching
 
 Matched files are better anchors than anything else: anchors.py takes their tables (matched.txt), the far functions in symbols.tsv, and `callpairs.py` output (`tools/callpairs.py src/FILE.C > map/pairs_SEG.tsv`), so re-run anchors, align and files as files are merged, and rebuild the tables of unmatched files from the improved map.
