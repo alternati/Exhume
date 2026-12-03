@@ -480,6 +480,8 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
     aliases = CFG.raw.get('names', {}).get('extern_aliases', {})
 
     def note(name, val, where):
+        # a far address in DGROUP's paragraph is the same variable as its DS offset
+        if val[0] == 'FAR' and val[1] == CFG.dgroup_para: val = ('DS', val[2])
         note_reference(syms, problems, name, val, where, aliases)
 
     def note_body(name, index, offset, where, addends=(0,)):
