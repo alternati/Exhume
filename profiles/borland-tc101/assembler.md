@@ -17,7 +17,7 @@ UW2's assembly modules were assembled with something that behaves exactly like *
 - **`.386` makes constants 32-bit:** `cmp cx,0FFFCh` gives the `81` form and `push 0FFFCh` gives `68`; write `-4` to get `83` / `6A`. Under `.186`, `0FFFCh` already gives `83`.
 - **AX with an immediate** always takes the short form (`05`/`3D`/`25`), even when the constant fits in a byte.
 - **TASM always shortens within the segment:** a backward `jmp near ptr` becomes `EB`, a forward one `EB 90`; `call` or `call far ptr` into the same segment becomes `push cs; call near` (plus a `nop` when forward); `jmp far ptr` into the same segment becomes `EB`. So `9A`/`EA` into the module's own segment, or a backward `E9` that would fit in a byte, means raw bytes or compiled C (UW2's seg046 `9A` self-calls are calls between separately assembled library modules; see `linker.md`).
-- **`jcxz` under `JUMPS`:** a plain forward `jcxz` is reserved at full size and comes out as the 2-byte jump plus five `nop`s; write `jcxz short` where the original has no padding (BUMPY: A7532).
+- **`jcxz` under `JUMPS`:** a plain forward `jcxz` is reserved at full size and comes out as the 2-byte jump plus five `nop`s; write `jcxz short` where the original has no padding (BUMPY: A7532). A plain forward `loop` is padded the same way; write `loop short` (BUMPY: S0CEC).
 - **`test` between two byte registers:** TASM 2.0 assembles `test al,bl` as `84 C3` (the first operand in the reg field, the second in r/m), so `84 C3` must be written `test al,bl`, not `test bl,al` (BUMPY: A7532); likewise `84 D7` is `test dl,bh`, BUMPY S0AB9). Disassemblers print the r/m operand first, so swap the operands of a register-register `test`.
 - **A forward call to a far proc** without `far ptr` is an error ("Forward reference needs override").
 - **Displacements:** a relocatable label always takes disp16 (so `8A A7 10 00` is a data label, not a number); a forward numeric equate gives disp8 plus `nop`.
@@ -34,6 +34,7 @@ UW2's assembly modules were assembled with something that behaves exactly like *
 
 ## Names, segments and modules
 
+- **Make every table row's label public.** match.py finds rows through the object's publics. A row whose label is local is counted as unmatched even when the whole segment matches (BUMPY: S0CEC showed 1808/13309 until its 12 local `label far` rows were made public).
 - **Names:** TASM keeps long names whole, but match.py looks up 32 characters, so keep table names to 32 or fewer.
 - **Hand-written assembly modules** can sit where a C file was expected: UW2's seg017 is `src/SEG017.ASM` (its frames end `mov sp,bp; pop bp` with no locals, which neither TCC nor TASM's ARG/LOCAL produce). TASM 2.0 with `.186` makes `enter`/`leave` for ARG/LOCAL procs. An `extrn name:far` inside `.code` is taken as same-segment and called with `push cs; call near`, so declare externs outside it.
 - **`@@` local labels (under `LOCALS`) are scoped by `proc`**, not by plain labels: two handlers inside one proc that both use `@@done` give "Symbol already defined", so give each its own `proc` (BUMPY: A93B8).
