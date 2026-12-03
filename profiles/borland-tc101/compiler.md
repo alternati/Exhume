@@ -118,6 +118,8 @@ BUMPY.EXE's game files were built compact model, without `-1`, and with stack ch
 - **Mask tests on a byte global**: `(g & 0x16) == 0` gives `test byte [g],16h`; `!(g & 0x16)` loads and widens first.
 - **`if (((c >> n) & 1) == 0)`** gives `test al,1`; `!((c >> n) & 1)` gives `test ax,1`.
 - **`x -= k` against `x = x - k` on an int global** (BUMPY T0BF9, both forms built): `g -= 4` gives `sub word [g],4`; `g = g - 4` gives `mov ax,[g]; add ax,0FFFCh; mov [g],ax`. On a register int, `y += 2` gives `inc di; inc di` and `y = y + 2` gives `mov ax,di; inc ax; inc ax; mov di,ax`. `g = g + -p[1]` keeps the sum in DX and leaves it in AX (`mov dx,[g]; add dx,ax; mov [g],dx; mov ax,dx`), while `g += -p[1]` is `add [g],ax`.
+- **Increment in a ternary used as a statement** (BUMPY T0BF9, both forms built): `c ? g++ : (g = 0);` on a char global gives `inc byte [g]; mov al,[g]`; `++g` gives `mov al,[g]; inc al; mov [g],al`. As an if/else the `mov al` disappears.
+- **Assignment inside a condition on a char** (BUMPY T0BF9, both forms built): `if ((c = f()) != 0)` tests `or al,al`; `c = f(); if (c)` tests `cmp byte [bp-1],0`.
 - **Repeated calls in an else-if chain** (BUMPY T0BF9): `else if (a == 0x12) f(); else if (a == 0x1F) f();` shares one call, and each test jumps to it (`jne next; jmp shared`). The same tests joined with `||` give a different shape.
 - **`x += y` against `x = x + y` on bytes**: with a byte target and a `char` right side, `+=` gives `add [bx+N],al`; the load, add, store form is `x = x + y`. With an `int` right side both give load, add, store, which reveals the right side's type.
 - **`i++` against `i = i + 1` on a byte local**: `i++` gives `inc byte [bp-N]`; `i = i + 1` gives load, `inc al`, store.
