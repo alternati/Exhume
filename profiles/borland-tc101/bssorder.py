@@ -15,7 +15,8 @@ Use it to choose names for statics that have no original name, instead of probe 
         names for the _BSS variable OLD of FILE.C that keep the file's _BSS order: the key
         must stay strictly between its neighbours' keys (or equal OLD's own: a tie keeps
         definition order). Each WORD is tried as written and with a suffix of one character,
-        of a digit, and of `_` and one character (the last character never changes the key,
+        of a digit, of `_` and one character, or of _no/_id/_ix/_at/_pos/_val/_now/_cur/_ch, and with
+        a prefix b_/m_/g_/s_/cur_/the_; a WORD as written comes first (the last character never changes the key,
         the length and the next-to-last do). The low 3 bits of the key are the first byte's:
         only a first letter congruent to OLD's mod 8 can fit an exact window.
 
@@ -68,13 +69,16 @@ def keeps_place(names, old, new, start=0):
 def fit(names, old, words, start=0):
     import string
     lo, hi, k = window(names, old, start)
-    tails = [''] + list(string.ascii_lowercase + string.digits) + ['_' + c for c in string.ascii_lowercase + string.digits]
+    tails = [''] + list(string.ascii_lowercase + string.digits) + ['_' + c for c in string.ascii_lowercase + string.digits] \
+        + ['_no', '_id', '_ix', '_at', '_pos', '_val', '_now', '_cur', '_ch']
+    heads = [''] + [c + '_' for c in 'bmgs'] + ['cur_', 'the_']       # Prefixes widen the search
     out = []
     for w in words:
-        for t in tails:
-            n = w + t; q = order_key(n, start)
+        for h, t in ((h, t) for h in heads for t in tails):
+            n = h + w + t; q = order_key(n, start)
             if n not in names and keeps_place(names, old, n, start) and n not in out: out.append(n)
-    return (lo, hi, k), sorted(out, key=lambda n: (len(n), n))
+    plain = set(words)
+    return (lo, hi, k), sorted(out, key=lambda n: (n not in plain, len(n), n))
 
 
 if __name__ == '__main__':
