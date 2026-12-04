@@ -453,9 +453,14 @@ def main(argv=None):
     # a name used for its segment: the far data segments by their segment table entry, and
     # DGROUP by its paragraph (the entry that holds it gives the end of its static data)
     st = CFG.segtable()
-    if st is None: sys.exit('no FBOV segment table after the load module: addrscan needs one to name segments')
     fd = lay.get('far_data_entries')
     paras = {}
+    if st is None:
+        # no overlays (BUMPY, compact model): DGROUP by its paragraph from exhume.toml; the end
+        # of its static data from [layout] dgroup_end (default: all 64K count)
+        p = CFG.dgroup_para; paras[p] = 'DGROUP'; DGROUP_END = lay.get('dgroup_end', 0xFFFF)
+        SEGFILE['DGROUP'] = HDR + p * 16
+        st = (None, [])
     for i, (p, mx, fl, mn) in enumerate(st[1]):
         far = (fd[0] <= i <= fd[1]) if fd else fl == 0 and p != CFG.dgroup_para
         if far and mx != 0xFFFF and mx > mn: paras.setdefault(p, f'FD{i}')
