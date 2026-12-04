@@ -18,6 +18,8 @@
 //                        ADDR is a hex physical address or @TEXT+HEX: HEX bytes after the first
 //                        place TEXT (latin1) is found, so a program's data segment can be found by
 //                        a string it holds at a known offset (a game's state per frame)
+//           p:ADDR:HEX   write the bytes HEX (pairs of hex digits) to guest memory at ADDR (as d:),
+//                        e.g. to fix a random seed a timing-dependent question is drawn from
 //   Exit status 1 when a memory search found nothing, so a script can test for a marker a
 //   changed source writes or changes at run time.
 //
@@ -43,6 +45,14 @@ cpSync(data, stage, { recursive: true, filter: s => !skip.some(k => s.includes(k
 cpSync(exe, join(stage, name));
 const be = new JsDosBackend({ headless: true });
 let missing = 0;
+// ADDR of d: and p: steps: hex physical, or @TEXT+HEX (HEX bytes after TEXT's first place); null if not found
+async function resolve(a) {
+  const at = a.match(/^@(.*)\+([0-9A-Fa-f]+)$/);
+  if (!at) return parseInt(a, 16);
+  const r = await be.searchMemory(Buffer.from(at[1], "latin1"), { maxHits: 1 });
+  if (!r.hits.length) { console.log(`"${at[1]}" not found`); return null; }
+  return r.hits[0] + parseInt(at[2], 16);
+}
 try {
   await be.loadBundle({ source: stage, autoexec: [name] });
   for (const st of steps) {
@@ -58,16 +68,21 @@ try {
       const i = arg.lastIndexOf(":"); const key = arg.slice(0, i);
       await be.page.keyboard.down(key); await be.wait(Number(arg.slice(i + 1))); await be.page.keyboard.up(key);
     }
+    else if (op === "p") {
+      const m = arg.match(/^(.+):([0-9A-Fa-f]+)$/);
+      const addr = m && m[2].length % 2 === 0 ? await resolve(m[1]) : null;
+      if (addr === null) { console.log("bad poke step " + st); missing++; continue; }
+      const bytes = m[2].match(/../g).map(x => parseInt(x, 16));
+      const base = await be.resolveMemBase();
+      await be.page.evaluate((base, addr, bytes) => {
+        const h = window.__dosmcp.ci.transport.module.HEAPU8; bytes.forEach((v, i) => { h[base + addr + i] = v; });
+      }, base, addr, bytes);
+      console.log("poke", "0x" + addr.toString(16).toUpperCase(), m[2]);
+    }
     else if (op === "d") {
       const m = arg.match(/^([^:]+):(.+):([0-9A-Fa-f]+)$/);
-      if (!m) { console.log("bad dump step " + st); missing++; continue; }
-      let addr;
-      const at = m[2].match(/^@(.*)\+([0-9A-Fa-f]+)$/);
-      if (at) {
-        const r = await be.searchMemory(Buffer.from(at[1], "latin1"), { maxHits: 1 });
-        if (!r.hits.length) { console.log(`dump ${m[1]}: "${at[1]}" not found`); missing++; continue; }
-        addr = r.hits[0] + parseInt(at[2], 16);
-      } else addr = parseInt(m[2], 16);
+      const addr = m ? await resolve(m[2]) : null;
+      if (addr === null) { console.log("bad dump step " + st); missing++; continue; }
       const b = await be.readMemory(addr, parseInt(m[3], 16));
       writeFileSync(`${prefix}${m[1]}.bin`, b);
       console.log("dump", `${prefix}${m[1]}.bin`, "0x" + addr.toString(16).toUpperCase(), b.length);
