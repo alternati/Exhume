@@ -10,6 +10,8 @@ Sources are merged overlays first and then by target, and the ones that fail are
 after the rest until a round adds nothing: a file can need a name another file merges first
 (a far address it refers to by its offset alone, data placed only by its publics), so a
 fixed order in which every file passes may not exist once files move between directories.
+Objects older than their source or a header it includes are refused: a rebuild from
+them records the names of before the last edit.
 The gate (tools/gate.py check) does the same into a scratch file and compares. If any
 source still fails, symbols.tsv is left as it was."""
 import subprocess, sys, os, shutil
@@ -23,6 +25,21 @@ def main(argv):
     g = Gate(cfg)
     srcs = [s for _, s, _, _ in g.sources() if os.path.exists(cfg.obj(s))]
     keep = {n: (v, l) for n, (v, l) in cfg.load_symbols().items() if l == 'library'}
+    # An object older than its source or one of the headers it includes was built
+    # before the last edit (a rename made, nothing compiled yet), and rebuilding from it records the
+    # old names: refuse, and say what to build
+    from srcdeps import headers
+    stale = []
+    for s in srcs:
+        t = os.path.getmtime(cfg.obj(s))
+        newer = [p for p in [s] + list(headers(s, cfg)) if os.path.getmtime(p) > t]
+        if newer: stale.append((s, newer))
+    if stale:
+        for s, newer in stale:
+            print(f'stale object for {os.path.relpath(s, cfg.root)}: older than '
+                  + ', '.join(os.path.relpath(p, cfg.root) for p in newer[:3]) + (' ...' if len(newer) > 3 else ''))
+        print('build them first (tools/build.py, or `gate.py check --fast`); symbols.tsv is unchanged')
+        return 1
     if os.path.exists(cfg.symbols): shutil.copyfile(cfg.symbols, cfg.symbols + '.bak')
     tmp = cfg.symbols + '.new'
     failed = g.rebuild_symbols(tmp, srcs, keep)
