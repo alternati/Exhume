@@ -221,10 +221,14 @@ class Gate:
         d = tempfile.mkdtemp(prefix='syms-', dir=os.path.dirname(self.state_path))
         try:
             path = os.path.join(d, 'symbols.tsv')
-            failed = self.rebuild_symbols(path)
-            if failed: return False, 'verify --update failed from scratch for ' + ' '.join(self.rel(s) for s in failed)
             rows = lambda p: {f[0]: (f[1], f[2] if len(f) > 2 else '') for f in
                               (l.rstrip('\n').split('\t') for l in open(p) if l.strip() and not l.startswith('#'))}
+            # names the committed file marks 'library' by hand: no object defines them, and a
+            # source may refer to one by its offset alone (BUMPY's T7120 and the C library's read
+            # and write), so the rebuild starts from them
+            keep = {n: v for n, v in rows(cfg.symbols).items() if v[1] == 'library'}
+            failed = self.rebuild_symbols(path, keep=keep)
+            if failed: return False, 'verify --update failed from scratch for ' + ' '.join(self.rel(s) for s in failed)
             new, old = rows(path), rows(cfg.symbols)
         finally:
             shutil.rmtree(d, ignore_errors=True)
