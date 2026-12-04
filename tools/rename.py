@@ -8,7 +8,8 @@ The steps (what was done by hand for BUMPY after every rename):
      identifiers of at most 31 characters, used nowhere in src (as `new` or `_new`), no name
      twice;
   2. replace each old name as a word (and `_old` by `_new`, assembly's underscore) in every
-     .C/.H/.ASM/.INC of src and its include directory;
+     .C/.H/.ASM/.INC of src and its include directory, and in the files [rename] also names
+     (globs from the root: frozen control sources, the messages controls expect);
   3. with [rename] rows (a project's function-name table, `address<TAB>name<TAB>evidence`, as
      BUMPY's map/row_names.tsv): a renamed listing placeholder `<prefix><hex>` ([rename]
      placeholder, default `sub_`, its hex minus [rename] base, default 0x10000) gets a row,
@@ -39,6 +40,15 @@ def files(cfg):
         out += [p for p in sorted(glob.glob(os.path.join(d, '*')))
                 if os.path.isfile(p) and p.upper().endswith(EXTS)]
     return out
+
+
+def also_files(cfg, rc):
+    """[rename] also: globs (from the root) of files outside src that name the tree's symbols and
+    must follow a rename (frozen control sources and the messages a control expects)"""
+    out = []
+    for g in rc.get('also', []):
+        out += [p for p in sorted(glob.glob(os.path.join(cfg.root, g), recursive=True)) if os.path.isfile(p)]
+    return list(dict.fromkeys(out))
 
 
 def read_list(path):
@@ -127,9 +137,13 @@ def main(argv):
     paths = files(cfg)
     texts = {p: open(p, encoding='latin1', newline='').read() for p in paths}   # keep CRLF
     errs = check_list(pairs, texts)
+    others = [p for p in also_files(cfg, rc) if p not in texts]
+    for p in others: texts[p] = open(p, encoding='latin1', newline='').read()
+    paths += others
     if errs: print('\n'.join(errs)); print(f'{len(errs)} problems; nothing renamed'); return 2
     new, counts = apply(pairs, texts)
-    print(f'{len(pairs)} renames: {sum(counts.values())} replacements in {len(new)} files')
+    print(f'{len(pairs)} renames: {sum(counts.values())} replacements in {len(new)} files'
+          + (f' ({len([p for p in new if p in others])} outside src: [rename] also)' if others else ''))
     if dry:
         for o, n, _, _ in pairs: print(f'  {o} -> {n}: {counts[o]}')
         return 0
