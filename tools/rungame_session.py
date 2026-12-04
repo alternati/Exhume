@@ -8,6 +8,17 @@ sent one at a time, dumps returned as bytes, so the next keys can depend on the 
         if b[3] == 2: s.step('h:ArrowRight:300')
 
 Each step is a rungame step (w: k: h: s: d: p: m:); step() returns the lines rungame printed for it.
+
+From the shell, a session another process feeds:
+
+    python3 tools/rungame_session.py --fifo PATH --data DIR [--as NAME] EXE OUTPREFIX [STEP...]
+
+runs STEP... first, then makes PATH a named pipe and reads steps from it, a line each (several
+steps on one line, separated by `;` (a step may hold spaces: @TEXT markers), run in turn; `q` ends the session). Each reply goes to
+PATH.out, appended: `> LINE`, the lines rungame printed (a dump's `hex NAME BYTES` among them), then
+`ok`. So: `echo 'k:Enter; d:c:@MARK+10:1' > PATH; tail -f PATH.out`. A writer that closes the pipe does not
+end the session; the next writer goes on where it stopped. PATH.out says `ready` once the first
+steps are done.
 """
 import os, subprocess
 
@@ -56,3 +67,39 @@ class Session:
 
     def __enter__(self): return self
     def __exit__(self, *a): self.close()
+
+
+def main(argv):
+    import argparse
+    ap = argparse.ArgumentParser(prog='rungame_session.py')
+    ap.add_argument('--fifo', required=True); ap.add_argument('--data', required=True)
+    ap.add_argument('--as', dest='as_name'); ap.add_argument('--skip', action='append', default=[])
+    ap.add_argument('exe'); ap.add_argument('prefix'); ap.add_argument('steps', nargs='*')
+    a = ap.parse_args(argv)
+    fifo = os.path.abspath(a.fifo); out = fifo + '.out'
+    if os.path.exists(fifo): os.remove(fifo)
+    os.mkfifo(fifo)
+    o = open(out, 'w', buffering=1)
+    try:
+        with Session(a.data, a.exe, a.prefix, as_name=a.as_name, skip=a.skip) as s:
+            for st in a.steps: s.step(st)
+            o.write('ready\n')
+            while True:
+                with open(fifo) as f:                 # blocks until a writer opens it
+                    for line in f:
+                        line = line.strip()
+                        if not line: continue
+                        if line == 'q': o.write('> q\nbye\n'); return 0
+                        o.write('> ' + line + '\n')
+                        for st in (x.strip() for x in line.split(';')):
+                            if not st: continue
+                            for l in s.step(st): o.write(l + '\n')
+                        o.write('ok\n')
+    finally:
+        o.close()
+        if os.path.exists(fifo): os.remove(fifo)
+
+
+if __name__ == '__main__':
+    import sys
+    sys.exit(main(sys.argv[1:]))
