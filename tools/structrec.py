@@ -4,6 +4,7 @@
     python3 tools/structrec.py [--config PATH] fields TAG [union] [--dir SRCDIR]
     python3 tools/structrec.py [--config PATH] spec TAG --header H --out SPECDIR [--dir SRCDIR]
     python3 tools/structrec.py [--config PATH] convert SPEC.py [--specs SPECDIR] [--dir SRCDIR] [--files A.C,B.C] [--write]
+    python3 tools/structrec.py [--config PATH] rename TAG OLD=NEW ... [union] [--dir SRCDIR] [--write]
 
 Matched sources each declare the structs they touch, as far as they touch them: one file's
 `struct Object` names six fields and pads the rest, another's names others at the same
@@ -26,6 +27,14 @@ the field whatever they called it.
            A file with a field that has no canonical match, or several, is left alone and
            reported. Without --write, only reports. Then run the gate: a field that compiles
            differently (unsigned against int, a byte view of a word) fails it.
+
+  rename   rename members of TAG where it is defined once, in a shared header (after convert),
+           and every access whose base is known to have that type: a variable, parameter or
+           array declared `struct TAG` (or a pointer to one) in a source or header, a cast
+           `(struct TAG *)(...)`, or a call of a macro whose body casts to `struct TAG`. An
+           access of the same member name on any other base is listed and left alone; a name
+           declared with TAG in one place and another type elsewhere counts as unknown. Specs in
+           --specs whose TAG is TAG are updated too. Then run the gate.
 
 A spec is a Python file:
     KIND = 'struct'; TAG = 'Tile'; HEADER = 'map.h'
@@ -301,6 +310,115 @@ def convert(spec, path, write, canon_leaves, specs, out):
     return changes
 
 
+def _mask(raw):
+    t = cparse.strip_comments(raw)
+    return re.sub(r'"(\\.|[^"\\])*"', lambda m: '"' + ' ' * (len(m.group(0)) - 2) + '"', t)
+
+
+def _back(t, k):
+    """the start of the operand ending at t[k] (identifier, call, cast group, with [..] suffixes)."""
+    while k >= 0 and t[k].isspace(): k -= 1
+    while k >= 0 and t[k] in '])':
+        close = t[k]; op = '[' if close == ']' else '('; d = 0
+        while k >= 0:
+            if t[k] == close: d += 1
+            elif t[k] == op:
+                d -= 1
+                if d == 0: break
+            k -= 1
+        if close == ')': return k        # a parenthesised group: the caller looks inside and before
+        k -= 1
+        while k >= 0 and t[k].isspace(): k -= 1
+    j = k
+    while j >= 0 and (t[j].isalnum() or t[j] == '_'): j -= 1
+    return j + 1
+
+
+def rename(cfg, tag, kind, pairs, d, write, specdir):
+    """See the module docstring (rename). Returns 0 when every named member was found."""
+    inc = os.path.join(d, os.path.relpath(cfg.include, cfg.src)) if d else cfg.include
+    hdrs = sorted(glob.glob(os.path.join(inc, '*.[Hh]')))
+    files = c_files(cfg, d) + hdrs
+    texts = {p: open(p, encoding='latin1').read() for p in files}
+    masks = {p: _mask(t) for p, t in texts.items()}
+    dre = re.compile(r'\b%s\s+%s\s*\{' % (kind, tag))
+    owners = [p for p in files if dre.search(masks[p])]
+    if len(owners) != 1: print(f'{kind} {tag}: defined in {len(owners)} files {owners}; rename needs one'); return 1
+    typed, other = set(), set()
+    decl = re.compile(r'\b(struct|union)\s+(\w+)\b(?!\s*\{)([^;(){=]*)')
+    for p, t in masks.items():
+        for m in decl.finditer(t):
+            for dcl in m.group(3).split(','):
+                ids = re.findall(r'[A-Za-z_]\w*', re.sub(r'\b(far|near|huge|const)\b', '', re.sub(r'\[[^\]]*\]', '', dcl)))
+                if ids: (typed if (m.group(1), m.group(2)) == (kind, tag) else other).add(ids[0])
+    unknown = typed & other; typed -= unknown
+    cast = re.compile(r'^\(\s*\(\s*%s\s+%s\s*(?:far\s*)?\*\s*\)' % (kind, tag))
+    macros = set()
+    for p, t in masks.items():
+        for m in re.finditer(r'^\s*#\s*define\s+(\w+)\s*\([^)]*\)(.*)$', t, re.M):
+            if re.search(r'\(\s*%s\s+%s\s*(?:far\s*)?\*\s*\)' % (kind, tag), m.group(2)): macros.add(m.group(1))
+    old = dict(pairs)
+    acc = re.compile(r'(->|\.)(\s*)(%s)\b' % '|'.join(map(re.escape, old)))
+    report = []; total = 0; found = set()
+    for p in files:
+        t, raw = masks[p], texts[p]
+        out = []; pos = 0; n = 0
+        dm = dre.search(t) if p in owners else None
+        body = (dm.end(), t.index('}', dm.end())) if dm else None
+        if body:
+            seg = raw[body[0]:body[1]]
+            for o, nn in old.items():
+                seg2 = re.sub(r'\b%s\b' % re.escape(o), nn, seg)
+                if seg2 != seg: found.add(o)
+                seg = seg2
+            if seg != raw[body[0]:body[1]]: report.append(f'{os.path.basename(p)}: definition renamed')
+        for m in acc.finditer(t):
+            if body and body[0] <= m.start() < body[1]: continue
+            if m.group(1) == '.' and m.start() > 0 and (t[m.start() - 1].isdigit()): continue
+            if re.match(r'\s*#', t[t.rfind('\n', 0, m.start()) + 1:m.start()]): continue   # #include <x.h>
+            st = _back(t, m.start() - 1)
+            what = t[st:m.start()].strip()
+            ok = False
+            if what.startswith('('):
+                if cast.match(what): ok = True
+                else:
+                    j = st - 1
+                    while j >= 0 and t[j].isspace(): j -= 1
+                    e = j
+                    while j >= 0 and (t[j].isalnum() or t[j] == '_'): j -= 1
+                    if t[j + 1:e + 1] in macros: ok = True; what = t[j + 1:e + 1] + what
+            else:
+                base = re.match(r'\w*', what).group(0)
+                ok = base in typed
+            line = t.count('\n', 0, m.start()) + 1
+            if not ok:
+                report.append(f'{os.path.basename(p)}:{line}: left alone: {what[:40]}{m.group(1)}{m.group(3)}'); continue
+            out.append(raw[pos:m.start(3)]); out.append(old[m.group(3)]); pos = m.end(3); n += 1; found.add(m.group(3))
+        out.append(raw[pos:])
+        new = ''.join(out)
+        if body:
+            new = new[:body[0]] + seg + new[body[1]:]
+        if new != raw:
+            total += n
+            report.append(f'{os.path.basename(p)}: {n} accesses renamed')
+            if write: open(p, 'w', encoding='latin1', newline='').write(new)
+    for sp in spec_files(specdir) if specdir and os.path.isdir(specdir) else []:
+        m = load_spec(sp)
+        if getattr(m, 'TAG', None) == tag:
+            st = open(sp).read(); i = st.index('TEXT'); new = st[:i]
+            rest_ = st[i:]
+            for o, nn in old.items(): rest_ = re.sub(r'\b%s\b' % re.escape(o), nn, rest_)
+            if new + rest_ != st:
+                report.append(f'{os.path.relpath(sp)}: spec renamed')
+                if write: open(sp, 'w').write(new + rest_)
+    print('\n'.join(report))
+    missing = set(old) - found
+    print(f'{"renamed" if write else "would rename"}: {total} accesses; typed names {len(typed)}, macros {sorted(macros)}'
+          + (f'; unknown (declared with other types too): {sorted(unknown)}' if unknown else '')
+          + (f'; NOT FOUND: {sorted(missing)}' if missing else ''))
+    return 1 if missing else 0
+
+
 def main(argv):
     path, a = config.pop_config(argv)
     cfg = config.load(path)
@@ -321,6 +439,10 @@ def main(argv):
     if cmd == 'spec':
         if not header or not outdir: sys.exit('spec needs --header H and --out SPECDIR')
         return make_spec(cfg, rest[1], kind, header, outdir, d)
+    if cmd == 'rename':
+        pairs = [x.split('=', 1) for x in rest[2:] if '=' in x]
+        if not pairs: sys.exit('rename needs OLD=NEW pairs')
+        return rename(cfg, rest[1], kind, pairs, d, write, specdir)
     if cmd == 'convert':
         spec = load_spec(rest[1])
         specs = Specs(specdir or os.path.dirname(os.path.abspath(rest[1])))
