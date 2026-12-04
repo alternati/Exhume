@@ -121,10 +121,16 @@ def main(argv):
             d = stream.read()
         _, segs, data, mask, _ = module_masked(d)
         ci = code_segment(cfg, segs)
-        if ci or no_build: break
+        if ci or no_build or cfg.load_targets(seg)[1] == 0: break
         # the emulator occasionally returns an object with no code segment; build once more
         print('object has no code segment; rebuilding')
-    if not ci: print('object has no code segment'); return 1
+    if not ci:
+        # a data-only C file (a table of size 0, from a 'data' unit): there is no code to match;
+        # verify.py checks its _DATA against the original
+        if cfg.load_targets(seg)[1] == 0:
+            print(f'-- data-only unit {seg}: no code, nothing to compare; WHOLE SEGMENT MATCHES (0 bytes)')
+            return 0
+        print('object has no code segment'); return 1
     ci = ci[0]; pubs = publics(d)
     code, cm = data[ci], mask[ci]
     apply_emulator(d, ci, code, cm)
