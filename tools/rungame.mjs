@@ -18,6 +18,10 @@
 //                        ADDR is a hex physical address or @TEXT+HEX: HEX bytes after the first
 //                        place TEXT (latin1) is found, so a program's data segment can be found by
 //                        a string it holds at a known offset (a game's state per frame)
+//           -            interactive: read further steps from stdin, one per line, until
+//                        EOF or a line `q`; after each step print `ready`, and a d: step also prints
+//                        `hex NAME HEXBYTES`, so a driver program reads the game's state and
+//                        computes its next keys in the same session (steps after `-` follow it)
 //           p:ADDR:HEX   write the bytes HEX (pairs of hex digits) to guest memory at ADDR (as d:),
 //                        e.g. to fix a random seed a timing-dependent question is drawn from
 //   Exit status 1 when a memory search found nothing, so a script can test for a marker a
@@ -55,7 +59,21 @@ async function resolve(a) {
 }
 try {
   await be.loadBundle({ source: stage, autoexec: [name] });
-  for (const st of steps) {
+  let live = false;
+  async function* all() {
+    for (const st of steps) {
+      if (st !== "-") { yield st; continue; }
+      live = true; console.log("ready");
+      const rl = (await import("node:readline")).createInterface({ input: process.stdin });
+      for await (const line of rl) {
+        const t = line.trim();
+        if (t === "q") break;
+        if (t) { yield t; console.log("ready"); }
+      }
+      rl.close(); live = false;
+    }
+  }
+  for await (const st of all()) {
     const [op, arg] = [st.slice(0, 1), st.slice(2)];
     if (op === "w") await be.wait(Number(arg));
     else if (op === "k") { for (const k of arg.split(",")) { await be.sendKeySequence([k]); await be.wait(400); } }
@@ -86,6 +104,7 @@ try {
       const b = await be.readMemory(addr, parseInt(m[3], 16));
       writeFileSync(`${prefix}${m[1]}.bin`, b);
       console.log("dump", `${prefix}${m[1]}.bin`, "0x" + addr.toString(16).toUpperCase(), b.length);
+      if (live) console.log("hex", m[1], b.toString("hex"));
     }
     else if (op === "s") { const r = await be.screenshot("png"); writeFileSync(`${prefix}${arg}.png`, r.bytes); console.log("shot", `${prefix}${arg}.png`); }
     else console.log("unknown step " + st);
