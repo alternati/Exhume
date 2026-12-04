@@ -11,6 +11,12 @@ from the last public listed, so an overlay's stub order constrains its function 
 Found from probe compiles on UW2's seg015; it predicted seg010's and ovr137's layouts too.
 Use it to choose names for statics that have no original name, instead of probe compiles.
 
+    python3 profiles/borland-tc101/bssorder.py --fit-all FILE.C WORDS.tsv
+        rename many variables together: WORDS.tsv has `OLD<TAB>word word ...` lines; a dynamic
+        program along the _BSS order picks, for each, its old name or one form of its words (as
+        written > word suffix > other affix) so that (key, index) keeps rising, renaming the most.
+        Prints OLD=NEW lines for --check and the modding of sources. --min-weight 3 accepts
+        words as written only, 2 also a word suffix (_no, _cnt ...).
     python3 profiles/borland-tc101/bssorder.py --check FILE.C OLD=NEW [OLD=NEW ...]
         whether a set of renames together keeps the file's _BSS order (exit 0), or which variables
         move; some names fit only together (a pair whose keys swap places with each other).
@@ -84,9 +90,85 @@ def fit(names, old, words, start=0):
     return (lo, hi, k), sorted(out, key=lambda n: (n not in plain, len(n), n))
 
 
+def forms(word):
+    """the names --fit tries for a word, with a weight: 3 as written, 2 with a word suffix, 1 otherwise"""
+    import string
+    tails = [('', 3)] + [(t, 2) for t in ['_no', '_id', '_ix', '_at', '_pos', '_val', '_now', '_cur', '_cnt', '_n']] \
+        + [(c, 1) for c in string.ascii_lowercase + string.digits] + [('_' + c, 1) for c in string.ascii_lowercase + string.digits]
+    heads = [('', 0)] + [(h, -1) for h in ['b_', 'm_', 'g_', 's_', 'cur_', 'the_', 'n_', 'num_']]
+    for h, wh in heads:
+        for t, wt in tails:
+            yield h + word + t, max(1, wt + wh)
+
+
+def fit_all(names, words, start=0, taken=(), min_weight=1):
+    """Rename as many variables as possible together. words: {old: [word, ...]}. Walk
+    the variables in their _BSS order (key, definition index); each keeps its name or takes one
+    form of its words; the (key, index) pairs must keep rising. Dynamic programming over the key
+    of the last variable; maximises the summed weights. Returns {old: new}."""
+    order = sorted(range(len(names)), key=lambda i: (order_key(names[i], start), i))
+    used = set(names) | set(taken)
+    NEG = float('-inf')
+    best = {-1: (0, None)}          # last key -> (score, back-pointer chain)
+    prev_i = -1
+    for i in order:
+        old = names[i]
+        opts = {order_key(old, start): (0, old)}
+        for w in words.get(old, []):
+            for n, wt in forms(w):
+                if n in used or wt < min_weight: continue
+                k = order_key(n, start)
+                if opts.get(k, (NEG,))[0] < wt: opts[k] = (wt, n)
+        # predecessor must have (kp, ip) < (k, i): kp < k, or kp == k and prev_i < i
+        keys = sorted(best)
+        prefix = []; m = (NEG, None)
+        for kp in keys:
+            if best[kp][0] > m[0]: m = (best[kp][0], kp)
+            prefix.append(m)
+        import bisect
+        nb = {}
+        for k, (wt, n) in opts.items():
+            j = bisect.bisect_left(keys, k) - 1
+            cand = prefix[j] if j >= 0 else (NEG, None)
+            if k in best and prev_i < i and best[k][0] > cand[0]: cand = (best[k][0], k)
+            if cand[0] == NEG: continue
+            sc = cand[0] + wt
+            if sc > nb.get(k, (NEG,))[0]: nb[k] = (sc, (best[cand[1]][1], old, n))
+        best = nb; prev_i = i
+    sc, chain = max(best.values(), key=lambda v: v[0])
+    out = {}
+    while chain:
+        chain, old, n = chain
+        if n != old: out[old] = n
+    # a name chosen twice cannot be: keep the first (rare; --check then confirms)
+    seen = set(); res = {}
+    for o, n in out.items():
+        if n not in seen: res[o] = n; seen.add(n)
+    return res
+
+
 if __name__ == '__main__':
     args = sys.argv[1:]; start = 0
     if args[:1] == ['--start']: start = int(args[1]); args = args[2:]
+    if args[:1] == ['--fit-all']:
+        # --fit-all FILE WORDS.tsv [--min-weight N]  (lines: OLD<TAB>word word ...)
+        mw = 1
+        if '--min-weight' in args: i = args.index('--min-weight'); mw = int(args[i + 1]); del args[i:i + 2]
+        names = bss_names(args[1])
+        words = {}
+        for l in open(args[2]):
+            if l.strip() and not l.startswith('#'):
+                f = l.rstrip('\n').split('\t'); words[f[0]] = f[1].split()
+        miss = [o for o in words if o not in names]
+        if miss: print('not uninitialised file-scope variables (ignored): ' + ' '.join(miss))
+        res = fit_all(names, words, start, taken=[n for n in args[3:]], min_weight=mw)
+        new = [res.get(n, n) for n in names]
+        rank = lambda L: [i for i, _ in sorted(enumerate(L), key=lambda t: (order_key(t[1], start), t[0]))]
+        ok = rank(names) == rank(new)
+        for o in names:
+            if o in res: print(f'{o}={res[o]}')
+        print(f'# {len(res)} of {len(words)} renamed together; order ' + ('kept' if ok else 'NOT KEPT (bug)'))
+        sys.exit(0 if ok else 1)
     if args[:1] == ['--check']:
         # A set of renames together (two names may fit only as a pair: BUMPY's a1/a5)
         names = bss_names(args[1]); ren = dict(x.split('=', 1) for x in args[2:])
