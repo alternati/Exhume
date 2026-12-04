@@ -53,6 +53,13 @@ steps 4 need). Commands are split like a shell line and may use {python}, {exhum
     sessions = 12                         # DOS sessions at once (default: tools/dosbatch.py's sessions())
     batch = 8                             # sources per session
     boot = ["w:5000", "s:title"]          # rungame.mjs steps for `boot` ([run] data, exe_name, skip)
+    ties = "map/ties.json"                # optional: the order ties declinv reports (names in one
+                                          # Turbo C hash tie group, some first seen in a header, some
+                                          # in the source: their order is first sight, so moving a
+                                          # declaration can reorder publics or _BSS). `check` (not
+                                          # --fast) fails when the list differs from this file;
+                                          # `gate.py ties --write` records it after the exact link
+                                          # has proved the new order.
 """
 import sys, os, re, json, glob, time, shutil, hashlib, shlex, subprocess, tempfile, io, contextlib
 from concurrent.futures import ThreadPoolExecutor
@@ -284,6 +291,10 @@ class Gate:
                 if not ok: fails.append('symbols.tsv: ' + why)
             else:
                 results['symbols.tsv from scratch'] = (False, 'skipped: not every source verifies')
+            if self.g.get('ties'):
+                ok, why = self.ties()
+                results['order ties'] = (ok, why)
+                if not ok: fails.append('order ties: ' + why)
             exe, text = self.link(False)
             d = self.exact_diff(exe) if exe else 'no EXE: ' + '\n    '.join(text.strip().splitlines()[-10:])
             results['exact link'] = (not d, d or self.known_text() + ' to the original')
@@ -306,6 +317,25 @@ class Gate:
         print(f'\n{label} {"PASSED" if passed else "FAILED"} in {time.time() - t0:.0f}s'
               + (' (no symbols rebuild, no link: not a proof)' if fast and passed else ''))
         return 0 if passed else 1
+
+    def ties(self, write=False):
+        """(ok, why): declinv's order ties against [gate] ties."""
+        want = os.path.join(self.cfg.root, self.g['ties'])
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, 'inv.json')
+            r = subprocess.run([sys.executable, os.path.join(here, 'declinv.py'), '--config', self.cfg.file,
+                                '--json', out], capture_output=True, text=True, cwd=self.cfg.root)
+            if r.returncode or not os.path.exists(out): return False, 'declinv failed: ' + r.stderr.strip()[-200:]
+            got = [[f, k, [list(x) for x in ns]] for f, k, ns in json.load(open(out))['ties']]
+        if write:
+            json.dump(got, open(want, 'w'), indent=1); return True, f'{len(got)} tie groups written to {self.rel(want)}'
+        if not os.path.exists(want): return False, f'no {self.rel(want)} (gate.py ties --write records it)'
+        have = json.load(open(want))
+        if got == have: return True, f'{len(got)} tie groups as recorded'
+        new = [t for t in got if t not in have]; gone = [t for t in have if t not in got]
+        show = lambda ts: '; '.join(f'{f} {k}: ' + ', '.join(n for n, _ in ns) for f, k, ns in ts[:3])
+        return False, (f'{len(new)} changed or new, {len(gone)} gone' + (f' (now: {show(new)})' if new else '')
+                       + '; if the exact link still passes, record with gate.py ties --write')
 
     def exact(self):
         exe, text = self.link(False)
@@ -373,6 +403,8 @@ def main(argv):
     if c == 'game': return g.game()
     if c == 'symbols': return g.symbols()
     if c == 'boot': return g.boot(rest)
+    if c == 'ties':
+        ok, why = g.ties('--write' in rest); print(why); return 0 if ok else 1
     print(__doc__); return 2
 
 
