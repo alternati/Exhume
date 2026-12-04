@@ -709,7 +709,7 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
         bases = {(int(known[n][3:], 16) - off) & 0xFFFF for n, (si, off) in o['pubs'].items()
                  if si == datas and known.get(n, '').startswith('DS:')}
         if len(bases) == 1: db = min(bases); print(f'_DATA placed by its publics in symbols.tsv')
-        elif datafx or bases: problems.append('_DATA: nothing in the code locates it, and its publics in symbols.tsv ' +
+        else: problems.append(   # bytes that nothing places are bytes never compared'_DATA: nothing in the code locates it, and its publics in symbols.tsv ' +
                                               ('disagree' if bases else 'do not place it'))
     if db is not None:
         theirs = exe[DS_FILE + db:DS_FILE + db + len(data)]

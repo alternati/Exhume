@@ -12,7 +12,7 @@ after the rest until a round adds nothing: a file can need a name another file m
 fixed order in which every file passes may not exist once files move between directories.
 The gate (tools/gate.py check) does the same into a scratch file and compares. If any
 source still fails, symbols.tsv is left as it was."""
-import sys, os, shutil
+import subprocess, sys, os, shutil
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 import config
 from gate import Gate
@@ -32,7 +32,27 @@ def main(argv):
         print('run verify.py on each to see why; symbols.tsv is unchanged')
         return 1
     os.replace(tmp, cfg.symbols)
-    print(f'symbols.tsv rebuilt from {len(srcs)} sources: {len(cfg.load_symbols())} names')
+    # cross-check: every merged file must still verify (without --update) against the new file;
+    # otherwise the old symbols.tsv comes back (a name one file records in another form than the
+    # file defining it, as BUMPY's sub_17111, shows up here and not at the next merge)
+    merged = set(l.strip() for l in open(cfg.matched)) if os.path.exists(cfg.matched) else set()
+    bad = []
+    for _, src, _, target in g.sources():
+        if target not in merged: continue
+        r = subprocess.run([sys.executable, os.path.join(here, 'verify.py'), src] + argv,
+                           capture_output=True, text=True)
+        last = (r.stdout.strip().splitlines() or [''])[-1]
+        if r.returncode != 0 or 'fixups and data verified' not in last:
+            bad.append((src, [l for l in r.stdout.splitlines() if 'PROBLEM' in l][:3]))
+    if bad:
+        if os.path.exists(cfg.symbols + '.bak'): shutil.copyfile(cfg.symbols + '.bak', cfg.symbols)
+        for src, probs in bad:
+            print(f'verify fails against the rebuilt symbols.tsv: {os.path.relpath(src, cfg.root)}')
+            for l in probs: print('    ' + l)
+        print('symbols.tsv restored from symbols.tsv.bak')
+        return 1
+    print(f'symbols.tsv rebuilt from {len(srcs)} sources: {len(cfg.load_symbols())} names; '
+          f'{len(merged)} merged files verify against it')
     return 0
 
 
