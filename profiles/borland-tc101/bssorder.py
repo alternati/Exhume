@@ -52,10 +52,8 @@ def bss_names(path):
     out = []
     for e in cparse.analyse(path):
         if e['kind'] in ('var_def', 'static_var'):
-            # Cparse takes `void f(void), g(int);` (prototypes sharing one declaration,
-            # as headermove writes them) for variables; a declarator NAME( is a function
-            out += [x['name'] for x in e['names'] if not x['init'] and x['name'] not in out
-                    and not re.search(r'\b%s\s*\(' % re.escape(x['name']), x['decl'])]
+            # cparse marks function declarators
+            out += [x['name'] for x in e['names'] if not x['init'] and x['name'] not in out and not x.get('func')]
     return out
 
 

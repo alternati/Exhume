@@ -217,8 +217,8 @@ class Inventory:
                 if e['kind'] == 'func_def' and not e['static']: pubs.append(e['name'])
                 if e['kind'] in ('var_def', 'static_var'):
                     for x in e['names']:
-                        if e['kind'] == 'var_def': pubs.append(x['name'])
-                        if not x['init']: bss.append(x['name'])
+                        if e['kind'] == 'var_def' and not x.get('func'): pubs.append(x['name'])
+                        if not x['init'] and not x.get('func'): bss.append(x['name'])
             for kind, group in (('publics', pubs), ('_BSS', bss)):
                 by = defaultdict(list)
                 for n in dict.fromkeys(group): by[key(n)].append(n)

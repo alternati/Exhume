@@ -316,8 +316,17 @@ def analyse_text(raw):
         for k, p in enumerate(parts):
             dcl = p.split('=')[0].strip()
             init = '=' in p and not p.strip().startswith('(')
-            names.append(dict(name=_dname(p), decl=norm(dcl if k == 0 else base_type + ' ' + dcl), init=init))
-        ent['kind'] = 'extern' if ext else ('static_var' if st else 'var_def')
+            nm = _dname(p)
+            # `void f(void), g(int);` declares functions; NAME( is a function
+            # declarator (`(*NAME)(...)` is a pointer variable)
+            fn = bool(re.search(r'\b%s\s*\(' % re.escape(nm), dcl)) and not init
+            names.append(dict(name=nm, decl=norm(dcl if k == 0 else base_type + ' ' + dcl), init=init, func=fn))
+            if fn: names[-1]['norm'] = proto_norm(dcl if k == 0 else base_type + ' ' + dcl, nm, typedefs)
+        # a statement that only declares functions defines nothing: a declaration ('extern', as a
+        # prototype is), not variables (it was 'var_def', so _BSS and the publics counted them)
+        allfn = all(x['func'] for x in names)
+        ent['kind'] = 'extern' if ext or (allfn and not st) else ('static_var' if st else 'var_def')
+        if allfn: ent['protos'] = True
         ent['names'] = names
         out.append(ent)
     return out

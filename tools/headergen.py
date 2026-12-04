@@ -312,7 +312,14 @@ class Gen:
                     sym[e['name']]['kind'] = 'func'
                 elif k in ('extern', 'var_def', 'static_var'):
                     for j, x in enumerate(e['names']):
-                        s = sym[x['name']]; s['kind'] = s['kind'] or 'var'
+                        s = sym[x['name']]
+                        if x.get('func'):
+                            # One of several functions one statement declares (cparse's
+                            # func): a prototype of its own, written alone (decl_text)
+                            old = bool(re.search(r'\b%s\s*\(\s*\)' % re.escape(x['name']), x['decl']))
+                            (s['statics'] if k == 'static_var' else s['decls']).append((f, i, n2(x['norm']), old, j))
+                            s['kind'] = 'func'; continue
+                        s['kind'] = s['kind'] or 'var'
                         if k == 'extern': s['decls'].append((f, i, n2v(x['decl']), j))
                         elif k == 'var_def': s['defs'].append((f, i, n2v(x['decl']), j, x['decl']))
                         else: s['statics'].append((f, i, n2v(x['decl'])))
@@ -352,7 +359,8 @@ class Gen:
             if s['defs']:
                 f, i = s['defs'][0][:2]   # a var_def entry has 5 fields
                 t = self.inv[f][i]['text']; return wrap(clean(t[:t.find('{')]) + ';')
-            c = Counter(clean(self.inv[d[0]][d[1]]['text']) for d in s['decls'])
+            c = Counter((re.sub(r'\s+', ' ', self.inv[d[0]][d[1]]['names'][d[4]]['decl']).strip() if len(d) > 4
+                         else clean(self.inv[d[0]][d[1]]['text'])) for d in s['decls'])
             return wrap(c.most_common(1)[0][0] + ';')
         if s['defs']: return 'extern ' + re.sub(r'\s+', ' ', s['defs'][0][4]).strip() + ';'
         c = Counter(re.sub(r'\s+', ' ', self.inv[d[0]][d[1]]['names'][d[3]]['decl']).strip() for d in s['decls'])
@@ -390,8 +398,8 @@ class Gen:
                     if e['kind'] == 'func_def' and not e['static']: pubs.append(e['name'])
                     if e['kind'] in ('var_def', 'static_var'):
                         for x in e['names']:
-                            if e['kind'] == 'var_def': pubs.append(x['name'])
-                            if not x['init']: bss.append(x['name'])
+                            if e['kind'] == 'var_def' and not x.get('func'): pubs.append(x['name'])
+                            if not x['init'] and not x.get('func'): bss.append(x['name'])
                 fs = None
                 for group in (pubs, bss):
                     for n in group:
@@ -457,7 +465,8 @@ class Gen:
                         for x in gone: notes[x['name']].append(c)
                     keep = [x for x in e['names'] if x['name'] not in eligible]
                     if not keep: spans.append((e['start'], e['end'], '', [x['name'] for x in gone]))
-                    else: spans.append((e['start'], e['end'], ' '.join('extern ' + x['decl'] + ';' for x in keep), []))
+                    else: spans.append((e['start'], e['end'], ' '.join(('' if x.get('func') else 'extern ') + x['decl'] + ';'
+                                                                      for x in keep), []))   # A prototype stays one
             code = cparse.strip_comments(raw)
             ftoks = set(re.findall(r'[A-Za-z_]\w*', code))
             ftags = tags_in(code)
@@ -1149,8 +1158,8 @@ class Update:
                 if e['kind'] == 'func_def' and not e['static']: pubs.append(e['name'])
                 if e['kind'] in ('var_def', 'static_var'):
                     for x in e['names']:
-                        if e['kind'] == 'var_def': pubs.append(x['name'])
-                        if not x['init']: bss.append(x['name'])
+                        if e['kind'] == 'var_def' and not x.get('func'): pubs.append(x['name'])
+                        if not x['init'] and not x.get('func'): bss.append(x['name'])
             groups = []
             for g in (pubs, bss):
                 by = defaultdict(list)
