@@ -33,7 +33,8 @@ the field whatever they called it.
            array declared `struct TAG` (or a pointer to one) in a source or header, a cast
            `(struct TAG *)(...)`, or a call of a macro whose body casts to `struct TAG`. An
            access of the same member name on any other base is listed and left alone; a name
-           declared with TAG in one place and another type elsewhere counts as unknown. Specs in
+           declared with TAG in one place and another type elsewhere counts as unknown. Declarations
+           are scoped: a local or parameter counts in its own function only. Specs in
            --specs whose TAG is TAG are updated too. Then run the gate.
 
 A spec is a Python file:
@@ -344,13 +345,38 @@ def rename(cfg, tag, kind, pairs, d, write, specdir):
     dre = re.compile(r'\b%s\s+%s\s*\{' % (kind, tag))
     owners = [p for p in files if dre.search(masks[p])]
     if len(owners) != 1: print(f'{kind} {tag}: defined in {len(owners)} files {owners}; rename needs one'); return 1
+    # declarations are scoped: one inside a function definition (its parameters
+    # included) counts in that function only; one at file scope counts everywhere a function
+    # does not declare the name itself. A file-scope name declared with TAG in one place and
+    # another type in another stays unknown.
     typed, other = set(), set()
     decl = re.compile(r'\b(struct|union)\s+(\w+)\b(?!\s*\{)([^;(){=]*)')
+    pdecl = re.compile(r'\b(?:(struct|union)\s+(\w+)|(?:unsigned|signed|char|int|long|short|void|float|double|\w+_t))\b[\s*]*(?:far\s*|near\s*)?[\s*]*([A-Za-z_]\w*)\s*(?=[,;)\[=])')
+    funcs = {}
+    for p in files:
+        try: funcs[p] = [(e['start'], e['end']) for e in cparse.analyse(p) if e['kind'] == 'func_def']
+        except Exception: funcs[p] = []
+    local = {}
+    def scope(p, pos):
+        for a, b in funcs.get(p, []):
+            if a <= pos < b: return (p, a)
+        return None
     for p, t in masks.items():
         for m in decl.finditer(t):
+            sc = scope(p, m.start())
             for dcl in m.group(3).split(','):
                 ids = re.findall(r'[A-Za-z_]\w*', re.sub(r'\b(far|near|huge|const)\b', '', re.sub(r'\[[^\]]*\]', '', dcl)))
-                if ids: (typed if (m.group(1), m.group(2)) == (kind, tag) else other).add(ids[0])
+                if not ids: continue
+                mine = (m.group(1), m.group(2)) == (kind, tag)
+                if sc: local.setdefault(sc, {})[ids[0]] = mine
+                else: (typed if mine else other).add(ids[0])
+        for a, b in funcs.get(p, []):       # parameters and locals of other types (int *p, char *q)
+            body = t[a:b]
+            for m in pdecl.finditer(body):
+                if m.group(1) and (m.group(1), m.group(2)) == (kind, tag): continue
+                n = m.group(3)
+                if n in ('far', 'near', 'huge', 'const', 'struct', 'union', 'return', 'unsigned', 'signed'): continue
+                local.setdefault((p, a), {}).setdefault(n, False)
     unknown = typed & other; typed -= unknown
     cast = re.compile(r'^\(\s*\(\s*%s\s+%s\s*(?:far\s*)?\*\s*\)' % (kind, tag))
     macros = set()
@@ -389,7 +415,8 @@ def rename(cfg, tag, kind, pairs, d, write, specdir):
                     if t[j + 1:e + 1] in macros: ok = True; what = t[j + 1:e + 1] + what
             else:
                 base = re.match(r'\w*', what).group(0)
-                ok = base in typed
+                sc = scope(p, m.start()); loc = local.get(sc, {}) if sc else {}
+                ok = loc[base] if base in loc else base in typed
             line = t.count('\n', 0, m.start()) + 1
             if not ok:
                 report.append(f'{os.path.basename(p)}:{line}: left alone: {what[:40]}{m.group(1)}{m.group(3)}'); continue

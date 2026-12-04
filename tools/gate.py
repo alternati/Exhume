@@ -348,7 +348,7 @@ class Gate:
             i = 0
             for n in bo.bss_names(src):
                 a = syms.get('_' + n)
-                if a: got.append(f'{self.rel(src)}\t{i}\t{a[0]}'); i += 1
+                if a: got.append(f'{os.path.relpath(src, self.cfg.src)}\t{i}\t{a[0]}'); i += 1   # relative to [project] src: a copy compares too
         want = os.path.join(self.cfg.root, self.g['bss_layout'])
         if write:
             open(want, 'w').write('# source, index of the public _BSS variable in definition order, its address (gate.py bss --write)\n'
