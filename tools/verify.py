@@ -587,7 +587,14 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                     note(name, ('FAR', (base - org - hdr) // 16,
                                 (org + at + 4 + disp) & 0xFFFF), at)
             elif loc == 3:
-                note(name, ('FAR', para_of(word(exe, base + at + 2)), (word(exe, base + at) - add) & 0xFFFF), at)
+                p = para_of(word(exe, base + at + 2))
+                if f['frame'] and f['frame'][0] == 1 and word(exe, base + at + 2) != CFG.dgroup_para:
+                    # framed by a group (TASM: an extrn declared inside a segment of DGROUP),
+                    # but the EXE points outside it: TLINK takes the offset from the group's
+                    # start, and overflows (BUMPY: A808E's far calls to seg 0CD5h)
+                    problems.append(f'+{at:X}: far reference to {name} is framed by a group, but the EXE '
+                                    f'points to {word(exe, base + at + 2):04X}: declare the extrn outside the segment')
+                note(name, ('FAR', p, (word(exe, base + at) - add) & 0xFFFF), at)
             else:
                 problems.append(f'+{at:X}: {name} loc {loc} not handled')
         elif tm == 0 and ti == code:                    # this file's own code
