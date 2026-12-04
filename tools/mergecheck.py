@@ -36,7 +36,9 @@ def main():
     out = subprocess.run(cmd, capture_output=True, text=True).stdout
     last = [l for l in out.splitlines() if l.startswith('-- ')]
     m = re.search(r'(\d+)/(\d+) bytes', last[-1]) if last else None
-    if not m or 'WHOLE SEGMENT MATCHES' not in last[-1]:
+    if last and last[-1].startswith('-- data-only unit') and 'WHOLE SEGMENT MATCHES' in last[-1]:
+        pass   # no code and no rows: verify.py alone judges a data-only file
+    elif not m or 'WHOLE SEGMENT MATCHES' not in last[-1]:
         fails.append('match: ' + (last[-1] if last else 'no result'))
     elif m.group(1) != m.group(2):
         fails.append(f'match: rows cover {m.group(1)} of {m.group(2)} bytes although the segment matches '
