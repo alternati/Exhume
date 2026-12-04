@@ -53,6 +53,11 @@ steps 4 need). Commands are split like a shell line and may use {python}, {exhum
     sessions = 12                         # DOS sessions at once (default: tools/dosbatch.py's sessions())
     batch = 8                             # sources per session
     boot = ["w:5000", "s:title"]          # rungame.mjs steps for `boot` ([run] data, exe_name, skip)
+    bss_layout = "map/bss.tsv"            # optional: each source's public _BSS variables, by index in
+                                          # definition order, and their addresses; `check` fails when
+                                          # one moves (a rename changes Turbo C's hash order), even
+                                          # though the rebuilt symbols.tsv follows it. `gate.py bss
+                                          # --write` records it
     ties = "map/ties.json"                # optional: the order ties declinv reports (names in one
                                           # Turbo C hash tie group, some first seen in a header, some
                                           # in the source: their order is first sight, so moving a
@@ -237,6 +242,7 @@ class Gate:
             failed = self.rebuild_symbols(path, keep=keep)
             if failed: return False, 'verify --update failed from scratch for ' + ' '.join(self.rel(s) for s in failed)
             new, old = rows(path), rows(cfg.symbols)
+            self.scratch = new
         finally:
             shutil.rmtree(d, ignore_errors=True)
         probs = [f'only in the committed file: {n} {old[n][0]}' for n in sorted(set(old) - set(new))]
@@ -291,6 +297,10 @@ class Gate:
                 if not ok: fails.append('symbols.tsv: ' + why)
             else:
                 results['symbols.tsv from scratch'] = (False, 'skipped: not every source verifies')
+            if self.g.get('bss_layout') and getattr(self, 'scratch', None) is not None:
+                ok, why = self.bss_layout()
+                results['_BSS layout'] = (ok, why)
+                if not ok: fails.append('_BSS layout: ' + why)
             if self.g.get('ties'):
                 ok, why = self.ties()
                 results['order ties'] = (ok, why)
@@ -317,6 +327,39 @@ class Gate:
         print(f'\n{label} {"PASSED" if passed else "FAILED"} in {time.time() - t0:.0f}s'
               + (' (no symbols rebuild, no link: not a proof)' if fast and passed else ''))
         return 0 if passed else 1
+
+    def bss_layout(self, write=False):
+        """(ok, why): every source's uninitialised public variables, in definition order, at the
+        addresses [gate] bss_layout records. Turbo C lays _BSS out by a hash of
+        each name (profiles/borland-tc101/bssorder.py), so a rename can move a variable; the
+        rebuilt symbols.tsv follows the move and verify passes, but the place a definition
+        takes is the original's: name i of a file must stay at its address whatever it is called."""
+        import importlib.util
+        bp = os.path.join(self.cfg.profile_dir, 'bssorder.py')
+        if not os.path.exists(bp): return False, f'no {bp}'
+        sp = importlib.util.spec_from_file_location('bssorder', bp); bo = importlib.util.module_from_spec(sp); sp.loader.exec_module(bo)
+        syms = getattr(self, 'scratch', None)
+        if syms is None:
+            syms = {f[0]: (f[1], '') for f in (l.rstrip('\n').split('\t') for l in open(self.cfg.symbols))
+                    if len(f) > 1 and not f[0].startswith('#')}
+        got = []
+        for stem, src, _, _ in self.sources():
+            if not src.upper().endswith('.C'): continue
+            i = 0
+            for n in bo.bss_names(src):
+                a = syms.get('_' + n)
+                if a: got.append(f'{self.rel(src)}\t{i}\t{a[0]}'); i += 1
+        want = os.path.join(self.cfg.root, self.g['bss_layout'])
+        if write:
+            open(want, 'w').write('# source, index of the public _BSS variable in definition order, its address (gate.py bss --write)\n'
+                                  + '\n'.join(got) + '\n')
+            return True, f'{len(got)} variables written to {self.rel(want)}'
+        if not os.path.exists(want): return False, f'no {self.rel(want)} (gate.py bss --write records it)'
+        have = [l.rstrip('\n') for l in open(want) if l.strip() and not l.startswith('#')]
+        if got == have: return True, f'{len(got)} variables at their addresses'
+        bad = [g for g in got if g not in have][:4]
+        return False, (f'{len([g for g in got if g not in have])} variables moved or added, e.g. ' + '; '.join(b.replace('\t', ' ') for b in bad)
+                       + ' (a rename can move a _BSS variable: bssorder.py --fit finds names that keep its place)')
 
     def ties(self, write=False):
         """(ok, why): declinv's order ties against [gate] ties."""
@@ -403,6 +446,8 @@ def main(argv):
     if c == 'game': return g.game()
     if c == 'symbols': return g.symbols()
     if c == 'boot': return g.boot(rest)
+    if c == 'bss':
+        ok, why = g.bss_layout('--write' in rest); print(why); return 0 if ok else 1
     if c == 'ties':
         ok, why = g.ties('--write' in rest); print(why); return 0 if ok else 1
     print(__doc__); return 2
