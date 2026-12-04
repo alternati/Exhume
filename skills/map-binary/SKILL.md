@@ -39,6 +39,8 @@ What placed BUMPY.EXE's files (Turbo C++ 1.01, compact model, no symbols):
 - **Message tables used by one function each** mark that function's file even when its globals are shared.
 - Code-only files (no strings, no initialised data, no globals of their own) leave no trace in DGROUP: say so in the map rather than inventing boundaries.
 
+- **Look for every way code reaches a file's `_DATA`, not only pushed string literals.** A local aggregate initialiser (`char *msg[] = {...}` inside a function) is copied from the defining file's `_DATA`, and so is its string. an earlier pass map called T0BF9 one file from pushed literals alone. In an earlier pass, sub_15C87's initialiser at DS:256A, in the next DGROUP block, showed a boundary inside it. Also look for switches that differ between functions (`#pragma option -a` reproduced one function's jump-table pad).
+
 ## After matching
 
 Matched files are better anchors than anything else: anchors.py takes their tables (matched.txt), the far functions in symbols.tsv, and `callpairs.py` output (`tools/callpairs.py src/FILE.C > map/pairs_SEG.tsv`), so re-run anchors, align and files as files are merged, and rebuild the tables of unmatched files from the improved map.
