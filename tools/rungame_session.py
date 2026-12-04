@@ -19,7 +19,9 @@ class Session:
         cmd = ['node', os.path.join(HERE, 'rungame.mjs'), '--data', os.path.expanduser(data)]
         if as_name: cmd += ['--as', as_name]
         for s in skip: cmd += ['--skip', s]
-        cmd += [os.path.abspath(exe), os.path.abspath(prefix), '-']
+        # abspath drops a trailing slash, which makes a directory prefix a file-name prefix
+        pre = os.path.abspath(os.path.expanduser(prefix)) + (os.sep if prefix.endswith(('/', os.sep)) else '')
+        cmd += [os.path.abspath(exe), pre, '-']
         self.p = subprocess.Popen(cmd, cwd=os.path.dirname(HERE), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, text=True, bufsize=1)
         self._until_ready()                       # the game has been loaded
