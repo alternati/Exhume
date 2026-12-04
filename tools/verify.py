@@ -1012,6 +1012,18 @@ def fmt(v):
 
 FARHINT = {}    # far segment name -> (paragraph, offset), from '# far' lines of the target table
 
+def offset_only_code(a, b):
+    """An offset-only reference to a function (a near code pointer in a table, `dw offset f`)
+    is noted as DS:x, because the offset alone cannot say which segment it is in. When the
+    other side is the code address 0000:x (a function in _TEXT at paragraph 0, small and
+    compact model), both are the same name: keep the code address."""
+    try:
+        (pa, oa), (pb, ob) = a.split(':'), b.split(':')
+    except ValueError:
+        return False
+    return {pa, pb} == {'DS', '0000'} and int(oa, 16) == int(ob, 16)
+
+
 def update(syms, pubs, problems, write=True):
     path = CFG.symbols
     cur = CFG.load_symbols()
@@ -1022,11 +1034,14 @@ def update(syms, pubs, problems, write=True):
     pubs = {_al.get(n, n): v for n, v in pubs.items()}
     for n, (v, _) in syms.items():
         if n in known and known[n] != fmt(v):
+            if offset_only_code(known[n], fmt(v)):
+                if known[n].startswith('0000:'): syms = dict(syms); syms[n] = (('FAR', 0, int(known[n][5:], 16)), None)
+                continue
             problems.append(f'{n}: symbols.tsv has {known[n]}, this file gives {fmt(v)}')
         known[n] = fmt(v)
     # this file's publics: the same rules, and merged too
     for n, v in pubs.items():
-        if n in known and known[n] != fmt(v):
+        if n in known and known[n] != fmt(v) and not offset_only_code(known[n], fmt(v)):
             problems.append(f'{n}: symbols.tsv has {known[n]}, but this file defines it at {fmt(v)}')
         if n not in syms: syms = dict(syms); syms[n] = (v, None)
         known[n] = fmt(v)
