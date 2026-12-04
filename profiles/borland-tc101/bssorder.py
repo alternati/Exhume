@@ -11,6 +11,9 @@ from the last public listed, so an overlay's stub order constrains its function 
 Found from probe compiles on UW2's seg015; it predicted seg010's and ovr137's layouts too.
 Use it to choose names for statics that have no original name, instead of probe compiles.
 
+    python3 profiles/borland-tc101/bssorder.py --check FILE.C OLD=NEW [OLD=NEW ...]
+        whether a set of renames together keeps the file's _BSS order (exit 0), or which variables
+        move; some names fit only together (a pair whose keys swap places with each other).
     python3 profiles/borland-tc101/bssorder.py --fit FILE.C OLD WORD [WORD ...]
         names for the _BSS variable OLD of FILE.C that keep the file's _BSS order: the key
         must stay strictly between its neighbours' keys (or equal OLD's own: a tie keeps
@@ -84,6 +87,22 @@ def fit(names, old, words, start=0):
 if __name__ == '__main__':
     args = sys.argv[1:]; start = 0
     if args[:1] == ['--start']: start = int(args[1]); args = args[2:]
+    if args[:1] == ['--check']:
+        # A set of renames together (two names may fit only as a pair: BUMPY's a1/a5)
+        names = bss_names(args[1]); ren = dict(x.split('=', 1) for x in args[2:])
+        miss = [o for o in ren if o not in names]
+        if miss: sys.exit('not uninitialised file-scope variables of %s: %s' % (args[1], ' '.join(miss)))
+        new = [ren.get(n, n) for n in names]
+        clash = sorted(set(n for n in ren.values() if new.count(n) > 1))
+        if clash: sys.exit('names used twice: ' + ' '.join(clash))
+        rank = lambda L: {i: r for r, (i, _) in enumerate(sorted(enumerate(L), key=lambda t: (order_key(t[1], start), t[0])))}
+        a, b = rank(names), rank(new)
+        moved = [(names[i], new[i], a[i], b[i]) for i in range(len(names)) if a[i] != b[i]]
+        if not moved:
+            print(f'order kept: {len(ren)} renames, {len(names)} _BSS variables of {args[1]}'); sys.exit(0)
+        print(f'ORDER CHANGES: {len(moved)} variables move')
+        for o, n, x, y in moved[:20]: print(f'  {o}' + (f' -> {n}' if n != o else '') + f': place {x} -> {y}')
+        sys.exit(1)
     if args[:1] == ['--fit']:
         names = bss_names(args[1])
         if args[2] not in names: sys.exit(f'{args[2]}: not an uninitialised file-scope variable of {args[1]}')
