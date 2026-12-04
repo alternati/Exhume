@@ -324,7 +324,19 @@ class Gate:
         for k, (ok, why) in results.items(): print(f'{"pass" if ok else "FAIL"}  {k:26} {why}')
         passed = all(ok for ok, _ in results.values())
         label = 'FAST CHECK' if fast else 'CHECK'
-        print(f'\n{label} {"PASSED" if passed else "FAILED"} in {time.time() - t0:.0f}s'
+        # The last line names every failing step and source, so a read of the
+        # tail alone cannot miss one (a read of `tail -6` lost "FAIL  match + verify")
+        summary = ''
+        if not passed:
+            srcs = []
+            for f in fails:
+                m = re.match(r'(\S+\.(?:c|C|asm|ASM)): ', f)
+                if m and os.path.basename(m.group(1)) not in srcs: srcs.append(os.path.basename(m.group(1)))
+            bad = [k + (f' ({", ".join(srcs)})' if k == 'match + verify' and srcs else '')
+                   + (' (skipped)' if why.startswith('skipped') else '')
+                   for k, (ok, why) in results.items() if not ok]
+            summary = f': {len(bad)} of {len(results)} steps fail: ' + '; '.join(bad)
+        print(f'\n{label} {"PASSED" if passed else "FAILED"} in {time.time() - t0:.0f}s' + summary
               + (' (no symbols rebuild, no link: not a proof)' if fast and passed else ''))
         return 0 if passed else 1
 
