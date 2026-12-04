@@ -48,11 +48,14 @@ def bss_names(path):
     """the file's uninitialised file-scope variables, in definition order (tools/cparse.py)"""
     import os
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools'))
-    import cparse
+    import cparse, re
     out = []
     for e in cparse.analyse(path):
         if e['kind'] in ('var_def', 'static_var'):
-            out += [x['name'] for x in e['names'] if not x['init'] and x['name'] not in out]
+            # Cparse takes `void f(void), g(int);` (prototypes sharing one declaration,
+            # as headermove writes them) for variables; a declarator NAME( is a function
+            out += [x['name'] for x in e['names'] if not x['init'] and x['name'] not in out
+                    and not re.search(r'\b%s\s*\(' % re.escape(x['name']), x['decl'])]
     return out
 
 
