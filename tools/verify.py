@@ -772,6 +772,17 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                 note(o['ext'][ti], ('FAR', word(exe, here + 2), (word(exe, here) - add) & 0xFFFF), at)
             elif tm == 2 and loc in (1, 5):
                 note(o['ext'][ti], ('DS', (word(exe, here) - add) & 0xFFFF), at)
+            elif tm == 2 and loc == 2 and read_symbols().get(o['ext'][ti], '').startswith('DS:'):
+                # `dw seg NAME` for near data in DGROUP: the EXE must hold DGROUP's paragraph
+                note(o['ext'][ti], read_symbols()[o['ext'][ti]] and ('DS', int(read_symbols()[o['ext'][ti]][3:], 16)), at)
+                if word(exe, here) != CFG.dgroup_para:
+                    problems.append(f'_DATA+{at:X}: seg {o["ext"][ti]} is {word(exe, here):04X}, expected DGROUP {CFG.dgroup_para:04X}')
+            elif tm == 1 and loc == 2 and target_name(o, f['target']) == 'GRP:DGROUP':
+                # `dw DGROUP` in data (TASM): the segment word of a far pointer into DGROUP,
+                # which is resident, so the EXE holds DGROUP's paragraph (BUMPY S0CEC)
+                internal += 1
+                if word(exe, here) != CFG.dgroup_para:
+                    problems.append(f'_DATA+{at:X}: segment word {word(exe, here):04X}, expected DGROUP {CFG.dgroup_para:04X}')
             else:
                 problems.append(f'_DATA+{at:X}: fixup to {target_name(o, f["target"])} loc {loc} not handled')
         bad = [k for k in range(len(data)) if k not in masked and (k >= len(theirs) or data[k] != theirs[k])]
