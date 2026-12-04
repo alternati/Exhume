@@ -350,7 +350,7 @@ class Gen:
         if name in self.force: return self.force[name]
         if s['kind'] == 'func':
             if s['defs']:
-                f, i, _ = s['defs'][0]
+                f, i = s['defs'][0][:2]   # a var_def entry has 5 fields
                 t = self.inv[f][i]['text']; return wrap(clean(t[:t.find('{')]) + ';')
             c = Counter(clean(self.inv[d[0]][d[1]]['text']) for d in s['decls'])
             return wrap(c.most_common(1)[0][0] + ';')
