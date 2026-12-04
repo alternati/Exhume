@@ -28,12 +28,21 @@ def main(argv):
     # An object older than its source or one of the headers it includes was built
     # before the last edit (a rename made, nothing compiled yet), and rebuilding from it records the
     # old names: refuse, and say what to build
-    from srcdeps import headers
+    # A source copied back unchanged is newer but not edited: the object is fresh when the
+    # gate's state records it as built from the same source and headers (source_hash)
+    from srcdeps import headers, source_hash
+    import json, hashlib
+    try: known = json.load(open(g.state_path)).get('sources', {})
+    except Exception: known = {}
     stale = []
     for s in srcs:
         t = os.path.getmtime(cfg.obj(s))
         newer = [p for p in [s] + list(headers(s, cfg)) if os.path.getmtime(p) > t]
-        if newer: stale.append((s, newer))
+        if newer:
+            k = known.get(os.path.splitext(os.path.basename(s))[0]) or {}
+            if k.get('src') == source_hash(s, cfg) and k.get('obj') == hashlib.sha1(open(cfg.obj(s), 'rb').read()).hexdigest():
+                continue
+            stale.append((s, newer))
     if stale:
         for s, newer in stale:
             print(f'stale object for {os.path.relpath(s, cfg.root)}: older than '
