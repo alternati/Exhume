@@ -12,6 +12,12 @@
 //           k:Key[,Key]  press keys (dos-mcp key names: Enter, Escape, KeyA, Digit1, ...)
 //           s:NAME       screenshot to OUTPREFIX + NAME + .png
 //           m:TEXT       search the guest's memory for TEXT (latin1) and print where it is
+//           h:Key:MS     hold a key down for MS milliseconds (puppeteer key names: ArrowRight,
+//                        ArrowUp, Space ...), as a player steering does
+//           d:NAME:ADDR:LEN  write LEN bytes (hex) of guest memory at ADDR to OUTPREFIX + NAME + .bin;
+//                        ADDR is a hex physical address or @TEXT+HEX: HEX bytes after the first
+//                        place TEXT (latin1) is found, so a program's data segment can be found by
+//                        a string it holds at a known offset (a game's state per frame)
 //   Exit status 1 when a memory search found nothing, so a script can test for a marker a
 //   changed source writes or changes at run time.
 //
@@ -47,6 +53,24 @@ try {
       const r = await be.searchMemory(Buffer.from(arg, "latin1"), { maxHits: 8 });
       console.log(`memory "${arg}": ${r.hits.length ? r.hits.map(h => "0x" + h.toString(16).toUpperCase()).join(" ") : "not found"}`);
       if (!r.hits.length) missing++;
+    }
+    else if (op === "h") {
+      const i = arg.lastIndexOf(":"); const key = arg.slice(0, i);
+      await be.page.keyboard.down(key); await be.wait(Number(arg.slice(i + 1))); await be.page.keyboard.up(key);
+    }
+    else if (op === "d") {
+      const m = arg.match(/^([^:]+):(.+):([0-9A-Fa-f]+)$/);
+      if (!m) { console.log("bad dump step " + st); missing++; continue; }
+      let addr;
+      const at = m[2].match(/^@(.*)\+([0-9A-Fa-f]+)$/);
+      if (at) {
+        const r = await be.searchMemory(Buffer.from(at[1], "latin1"), { maxHits: 1 });
+        if (!r.hits.length) { console.log(`dump ${m[1]}: "${at[1]}" not found`); missing++; continue; }
+        addr = r.hits[0] + parseInt(at[2], 16);
+      } else addr = parseInt(m[2], 16);
+      const b = await be.readMemory(addr, parseInt(m[3], 16));
+      writeFileSync(`${prefix}${m[1]}.bin`, b);
+      console.log("dump", `${prefix}${m[1]}.bin`, "0x" + addr.toString(16).toUpperCase(), b.length);
     }
     else if (op === "s") { const r = await be.screenshot("png"); writeFileSync(`${prefix}${arg}.png`, r.bytes); console.log("shot", `${prefix}${arg}.png`); }
     else console.log("unknown step " + st);
