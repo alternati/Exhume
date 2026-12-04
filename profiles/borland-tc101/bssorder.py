@@ -54,6 +54,17 @@ def window(names, old, start=0):
     return lo, hi, k
 
 
+def keeps_place(names, old, new, start=0):
+    """True when NEW in OLD's definition slot sorts against every other name as OLD does:
+    the order is (key, definition index), so equal keys (a tie) count too"""
+    i = names.index(old); k, q = order_key(old, start), order_key(new, start)
+    for j, n in enumerate(names):
+        if n == old: continue
+        o = (order_key(n, start), j)
+        if (o < (k, i)) != (o < (q, i)): return False
+    return True
+
+
 def fit(names, old, words, start=0):
     import string
     lo, hi, k = window(names, old, start)
@@ -62,7 +73,7 @@ def fit(names, old, words, start=0):
     for w in words:
         for t in tails:
             n = w + t; q = order_key(n, start)
-            if n not in names and (lo < q < hi or q == k) and n not in out: out.append(n)
+            if n not in names and keeps_place(names, old, n, start) and n not in out: out.append(n)
     return (lo, hi, k), sorted(out, key=lambda n: (len(n), n))
 
 
@@ -73,7 +84,9 @@ if __name__ == '__main__':
         names = bss_names(args[1])
         if args[2] not in names: sys.exit(f'{args[2]}: not an uninitialised file-scope variable of {args[1]}')
         (lo, hi, k), out = fit(names, args[2], args[3:], start)
-        print(f'{args[2]}: key {k}; keys that keep its place: {lo + 1}..{hi - 1}' + (f' or {k}' if not lo < k < hi else ''))
+        ok = [q for q in range(1024) if keeps_place(names, args[2], next((c for c in [args[2]] if 0), args[2]), start) and False] or \
+             [q for q in range(lo + 1, hi) if all(((order_key(n, start), j) < (q, names.index(args[2]))) == ((order_key(n, start), j) < (k, names.index(args[2]))) for j, n in enumerate(names) if n != args[2])]
+        print(f'{args[2]}: key {k}; keys that keep its place: ' + (', '.join(map(str, ok)) if ok else str(k)))
         print('\n'.join(out[:40]) if out else 'no candidate fits: try other first letters (key mod 8 = first byte mod 8)')
         sys.exit(0 if out else 1)
     if args[:1] == ['--start']: start = int(args[1]); args = args[2:]
