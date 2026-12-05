@@ -25,6 +25,9 @@ Helpers around them, for any real-mode program.
     s.wait_held(ADDR, STACK, LEN, tries=8, ms=100)   w: steps until is_held, True or False
     s.step_frame(ADDR, STACK, LEN, ms=20)            from a hold at ADDR: u:, w:MS, b: again and wait
                                        until held once more: the program runs about one pass of its loop
+    s.step_loop(A, B, STACK, LEN)      exact: from a hold at A, hold at B (a later point of the same
+                                       loop pass), then at A again: one pass, whatever the timing (b:B, u:A,
+                                       wait held at B; b:A, u:B, wait held at A)
 
 From the shell, a session another process feeds:
 
@@ -98,6 +101,13 @@ class Session:
         a = addr if isinstance(addr, str) else '%X' % addr
         self.step('u:' + a); self.step(f'w:{ms}'); self.step('b:' + a)
         return self.wait_held(addr if not isinstance(addr, str) else int(addr, 16), stack, length)
+
+    def step_loop(self, a, b, stack, length, tries=20):
+        A = a if isinstance(a, str) else '%X' % a; B = b if isinstance(b, str) else '%X' % b
+        self.step('b:' + B); self.step('u:' + A)
+        if not self.wait_held(int(B, 16), stack, length, tries, 20): return False
+        self.step('b:' + A); self.step('u:' + B)
+        return self.wait_held(int(A, 16), stack, length, tries, 20)
 
     def held(self, addr):
         import contextlib
