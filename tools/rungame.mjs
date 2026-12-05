@@ -12,6 +12,8 @@
 //           k:Key[,Key]  press keys (dos-mcp key names: Enter, Escape, KeyA, Digit1, ...)
 //           s:NAME       screenshot to OUTPREFIX + NAME + .png
 //           m:TEXT       search the guest's memory for TEXT (latin1) and print where it is
+//           D:Key, U:Key a key down, a key up (pressed while a b: step holds the program,
+//                        read on its next pass; rungame_session's step_loop then steps exactly)
 //           h:Key:MS     hold a key down for MS milliseconds (puppeteer key names: ArrowRight,
 //                        ArrowUp, Space ...), as a player steering does
 //           d:NAME:ADDR:LEN  write LEN bytes (hex) of guest memory at ADDR to OUTPREFIX + NAME + .bin;
@@ -82,6 +84,8 @@ try {
       console.log(`memory "${arg}": ${r.hits.length ? r.hits.map(h => "0x" + h.toString(16).toUpperCase()).join(" ") : "not found"}`);
       if (!r.hits.length) missing++;
     }
+    else if (op === "D") await be.page.keyboard.down(arg);       // A key down (and up below),
+    else if (op === "U") await be.page.keyboard.up(arg);         // so a held program sees it on its next pass
     else if (op === "h") {
       const i = arg.lastIndexOf(":"); const key = arg.slice(0, i);
       await be.page.keyboard.down(key); await be.wait(Number(arg.slice(i + 1))); await be.page.keyboard.up(key);
