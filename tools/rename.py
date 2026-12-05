@@ -77,16 +77,23 @@ def check_list(pairs, texts):
     return errs
 
 
-def apply(pairs, texts):
-    """{path: new text} for the files that change, and {old: count of replacements}."""
+def apply(pairs, texts, escaped=()):
+    """{path: new text} for the files that change, and {old: count of replacements}.
+    escaped: the paths ([rename] also files: scripts) where a name may follow a regex word-boundary
+    escape, as in sed's `s/\\bNAME\\b/.../`: there `bNAME` reads as one word and \\b(NAME)\\b misses it
+    (BUMPY: controls/run18.sh's \\blinku1\\b). Only \\b, \\B and \\< count, not \\n or \\t:
+    `\\next` must not rename `ext`."""
     m = {old: new for old, new, _, _ in pairs}
-    rx = re.compile(r'\b(_?)(' + '|'.join(sorted(map(re.escape, m), key=len, reverse=True)) + r')\b')
+    alt = '|'.join(sorted(map(re.escape, m), key=len, reverse=True))
+    rx = re.compile(r'\b(_?)(' + alt + r')\b')
+    rxe = re.compile(r'(?<=\\[bB<])(_?)(' + alt + r')(?=\\[bB>]|\b)')
     counts = {o: 0 for o in m}
     def sub(mo):
         counts[mo.group(2)] += 1; return mo.group(1) + m[mo.group(2)]
     out = {}
     for p, t in texts.items():
         u = rx.sub(sub, t)
+        if p in escaped: u = rxe.sub(sub, u)
         if u != t: out[p] = u
     return out, counts
 
@@ -141,7 +148,7 @@ def main(argv):
     for p in others: texts[p] = open(p, encoding='latin1', newline='').read()
     paths += others
     if errs: print('\n'.join(errs)); print(f'{len(errs)} problems; nothing renamed'); return 2
-    new, counts = apply(pairs, texts)
+    new, counts = apply(pairs, texts, escaped=set(others))
     print(f'{len(pairs)} renames: {sum(counts.values())} replacements in {len(new)} files'
           + (f' ({len([p for p in new if p in others])} outside src: [rename] also)' if others else ''))
     if dry:
