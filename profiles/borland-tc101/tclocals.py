@@ -1,7 +1,7 @@
 """Every function's locals (BP offset or register) from Turbo C objects compiled with -v.
 
     python3 tclocals.py OBJ [BASE]           each scope's start (module offset + BASE, hex) and its locals
-    python3 tclocals.py --build CONFIG [SRC.C...]   compile a copy of [project] src with -v added to each
+    python3 tclocals.py --build CONFIG [SRC.C...]   (cached by the source tree's digest) compile a copy of [project] src with -v added to each
                                              `/* opts: */` line into <build>/debug-v; print the objects
 
     from tclocals import obj_locals, debug_objects
@@ -44,14 +44,30 @@ def obj_locals(obj, base=0):
     return out
 
 
-def debug_objects(config, sources=None, exhume=None):
-    """compile a copy of CONFIG's [project] src with -v into <build>/debug-v; {stem: OBJ}"""
+def tree_digest(d):
+    """SHA-1 of every file under D (names and bytes): the -v objects' cache key"""
+    import hashlib
+    h = hashlib.sha1()
+    for root, _, fs in sorted(os.walk(d)):
+        for f in sorted(fs):
+            p = os.path.join(root, f); h.update(os.path.relpath(p, d).encode() + b'\0' + open(p, 'rb').read())
+    return h.hexdigest()
+
+
+def debug_objects(config, sources=None, exhume=None, force=False):
+    """compile a copy of CONFIG's [project] src with -v into <build>/debug-v; {stem: OBJ}. Cached:
+    <build>/debug-v/stamp holds the source tree's digest and the stems built; when both match and every
+    object exists nothing is compiled (FORCE compiles anyway)"""
     exhume = exhume or os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     sys.path.insert(0, os.path.join(exhume, 'tools')); import config as C
     cfg = C.load(config)
     work = os.path.join(cfg.build, 'debug-v'); src = os.path.join(work, 'src')
+    stems = sorted(os.path.basename(p)[:-2] for p in (sources or glob.glob(os.path.join(cfg.src, '*.C'))))
+    objs = {st: os.path.join(work, 'build', st, st + '.OBJ') for st in stems}
+    stamp = os.path.join(work, 'stamp'); key = tree_digest(cfg.src) + ' ' + ','.join(stems)
+    if not force and os.path.exists(stamp) and open(stamp).read() == key and all(map(os.path.exists, objs.values())):
+        return objs
     shutil.rmtree(src, ignore_errors=True); shutil.copytree(cfg.src, src)
-    stems = [os.path.basename(p)[:-2] for p in (sources or glob.glob(os.path.join(src, '*.C')))]
     for st in stems:
         p = os.path.join(src, st + '.C'); t = open(p, encoding='latin1', newline='').read()
         if '/* opts: ' not in t: continue
@@ -65,7 +81,8 @@ def debug_objects(config, sources=None, exhume=None):
     subprocess.run([py if os.path.exists(py) else sys.executable, os.path.join(exhume, 'tools', 'build.py'),
                     '--config', os.path.join(work, 'exhume.toml')] + [os.path.join(src, st + '.C') for st in stems],
                    capture_output=True, text=True)
-    return {st: os.path.join(work, 'build', st, st + '.OBJ') for st in stems}
+    if all(map(os.path.exists, objs.values())): open(stamp, 'w').write(key)
+    return objs
 
 
 def main(argv):

@@ -9,6 +9,14 @@ sent one at a time, dumps returned as bytes, so the next keys can depend on the 
 
 Each step is a rungame step (w: k: h: s: d: p: m:); step() returns the lines rungame printed for it.
 
+Breakpoints: two more steps, handled here, so any program can be held at an address:
+    b:ADDR       save the 2 bytes at ADDR (physical hex, or @TEXT+HEX as d:) and write `jmp $` (EB FE) there:
+                 a CPU that reaches ADDR spins, its stack and registers as they were, while the next steps
+                 (w:, d:) run; the timer interrupt still pushes ADDR's offset (IP), CS and flags on its stack
+    u:ADDR       put the saved bytes back: the program goes on from ADDR
+ADDR must be the first byte of an instruction of 2 bytes or more (or two instructions nothing jumps
+between). s.held(ADDR) is a context manager that does both.
+
 From the shell, a session another process feeds:
 
     python3 tools/rungame_session.py --fifo PATH --data DIR [--as NAME] EXE OUTPREFIX [STEP...]
@@ -46,8 +54,27 @@ class Session:
         raise RuntimeError('rungame ended: ' + ' | '.join(out[-3:]))
 
     def step(self, st):
+        if st.startswith(('b:', 'u:')): return self._brk(st)
         self.p.stdin.write(st + '\n'); self.p.stdin.flush()
         return self._until_ready()
+
+    def _brk(self, st):
+        addr = st[2:]; saved = getattr(self, '_saved', None)
+        if saved is None: saved = self._saved = {}
+        if st[0] == 'b':
+            if addr not in saved: saved[addr] = self.dump('brk', addr, 2)
+            return self.step(f'p:{addr}:EBFE') + [f'break {addr} (saved {saved[addr].hex().upper()})']
+        if addr not in saved: return [f'no break at {addr}']
+        return self.step(f'p:{addr}:{saved.pop(addr).hex().upper()}') + [f'unbreak {addr}']
+
+    def held(self, addr):
+        import contextlib
+        @contextlib.contextmanager
+        def cm():
+            self.step('b:' + addr)
+            try: yield self
+            finally: self.step('u:' + addr)
+        return cm()
 
     def steps(self, *sts):
         return [self.step(s) for s in sts]
