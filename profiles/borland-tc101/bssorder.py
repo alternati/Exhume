@@ -152,6 +152,24 @@ def forms(word):
 
 
 def fit_all(names, words, start=0, taken=(), min_weight=1):
+    """The dynamic program below may give one new name to two variables; dropping one
+    afterwards (as was done at first) broke the order it had kept (table70 and table71 both took
+    bg_save_at, table70's was dropped and table71's key then sorted it ahead of table70). Now each such
+    name is banned for all but the first variable (in _BSS order) that chose it, and the search runs
+    again, until no name is chosen twice."""
+    banned = set(); order = sorted(range(len(names)), key=lambda i: (order_key(names[i], start), i))
+    for _ in range(50):
+        raw = _fit_all(names, words, start, taken, min_weight, banned)
+        by = {}
+        for i in order:
+            if names[i] in raw: by.setdefault(raw[names[i]], []).append(names[i])
+        dup = {n: olds for n, olds in by.items() if len(olds) > 1}
+        if not dup: return raw
+        for n, olds in dup.items(): banned |= {(o, n) for o in olds[1:]}
+    return {}
+
+
+def _fit_all(names, words, start=0, taken=(), min_weight=1, banned=()):
     """Rename as many variables as possible together. words: {old: [word, ...]}. Walk
     the variables in their _BSS order (key, definition index); each keeps its name or takes one
     form of its words; the (key, index) pairs must keep rising. Dynamic programming over the key
@@ -166,7 +184,7 @@ def fit_all(names, words, start=0, taken=(), min_weight=1):
         opts = {order_key(old, start): (0, old)}
         for w in words.get(old, []):
             for n, wt in forms(w):
-                if n in used or wt < min_weight: continue
+                if n in used or wt < min_weight or (old, n) in banned: continue
                 k = order_key(n, start)
                 if opts.get(k, (NEG,))[0] < wt: opts[k] = (wt, n)
         # predecessor must have (kp, ip) < (k, i): kp < k, or kp == k and prev_i < i
@@ -190,11 +208,7 @@ def fit_all(names, words, start=0, taken=(), min_weight=1):
     while chain:
         chain, old, n = chain
         if n != old: out[old] = n
-    # a name chosen twice cannot be: keep the first (rare; --check then confirms)
-    seen = set(); res = {}
-    for o, n in out.items():
-        if n not in seen: res[o] = n; seen.add(n)
-    return res
+    return out          # names chosen twice: fit_all bans them and searches again
 
 
 if __name__ == '__main__':
