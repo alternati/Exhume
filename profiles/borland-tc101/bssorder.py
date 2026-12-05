@@ -4,7 +4,7 @@ and the order it lists a file's publics.
     python3 profiles/borland-tc101/bssorder.py NAME [NAME ...]   names in emitted order, with keys
 
 Turbo C emits _BSS variables in ascending order of key(name) (no leading underscore, the
-name cut to 32 characters), equal keys keeping definition order; anything wider than a
+name cut to 32 characters), equal keys in order of first sight (BUMPY: any declaration, a header's extern too); anything wider than a
 byte goes at an even offset. It lists a file's publics in descending key order, equal keys
 in reverse order of first sight (a prototype counts). TLINK numbers overlay stub entries
 from the last public listed, so an overlay's stub order constrains its function names.
@@ -47,17 +47,44 @@ def order_key(name, start=0):
     return (key(name) - start) % 1024
 
 
-def bss_names(path):
-    """the file's uninitialised file-scope variables, in definition order (tools/cparse.py)"""
-    import os
+def expanded(path, seen=None):
+    """PATH's text with its #include "x" files in place (looked up beside PATH and in its
+    include/ directory), comments removed: the text the compiler reads, in order"""
+    import os, re
+    seen = set() if seen is None else seen
+    if path in seen: return ''
+    seen.add(path)
+    text = re.sub(r'/\*.*?\*/|//[^\n]*', ' ', open(path, encoding='latin1').read(), flags=re.S)
+    def inc(m):
+        d = os.path.dirname(path)
+        for c in (os.path.join(d, m.group(1)), os.path.join(d, 'include', m.group(1))):
+            if os.path.exists(c): return expanded(c, seen)
+        return ''
+    return re.sub(r'^\s*#\s*include\s+"([^"]+)"', inc, text, flags=re.M)
+
+
+def bss_names(path, sight=False):
+    """the file's uninitialised file-scope variables (tools/cparse.py), in first-sight order: an earlier pass's
+    probe compiles showed that Turbo C orders a tie (equal keys) by where the compiler first sees each
+    name (any declaration, an extern in an included header too), not by definition. An earlier pass's cntn1 ->
+    line_save0 (key 788) went after dying_cnt (788, defined after it, declared in game.h before it).
+    sight=False (the default; gate.py's map/bss.tsv indexes): definition order; the fits and --check
+    pass sight=True. `struct tag;` declarations are not variables."""
+    import os, re
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'tools'))
-    import cparse, re
+    import cparse
     out = []
     for e in cparse.analyse(path):
         if e['kind'] in ('var_def', 'static_var'):
+            if re.fullmatch(r'\s*(struct|union|enum)\s+\w+\s*;\s*', e.get('text', '')): continue
             # cparse marks function declarators
             out += [x['name'] for x in e['names'] if not x['init'] and x['name'] not in out and not x.get('func')]
-    return out
+    if not sight: return out
+    text = expanded(path); first = {}
+    for n in out:
+        m = re.search(r'(?<![\w.>])(?<!struct )(?<!union )(?<!enum )' + re.escape(n) + r'\b', text)
+        first[n] = m.start() if m else len(text)
+    return sorted(out, key=lambda n: first[n])
 
 
 def window(names, old, start=0):
@@ -177,7 +204,7 @@ if __name__ == '__main__':
         # --fit-all FILE WORDS.tsv [--min-weight N]  (lines: OLD<TAB>word word ...)
         mw = 1
         if '--min-weight' in args: i = args.index('--min-weight'); mw = int(args[i + 1]); del args[i:i + 2]
-        names = bss_names(args[1])
+        names = bss_names(args[1], sight=True)
         words = {}
         for l in open(args[2]):
             if l.strip() and not l.startswith('#'):
@@ -194,7 +221,7 @@ if __name__ == '__main__':
         sys.exit(0 if ok else 1)
     if args[:1] == ['--check']:
         # A set of renames together (two names may fit only as a pair: BUMPY's a1/a5)
-        names = bss_names(args[1]); ren = dict(x.split('=', 1) for x in args[2:])
+        names = bss_names(args[1], sight=True); ren = dict(x.split('=', 1) for x in args[2:])
         miss = [o for o in ren if o not in names]
         if miss: sys.exit('not uninitialised file-scope variables of %s: %s' % (args[1], ' '.join(miss)))
         new = [ren.get(n, n) for n in names]
@@ -212,14 +239,14 @@ if __name__ == '__main__':
         # --fit-wide FILE.C OLD WORD... [--of SUBJECT,...]   (BUMPY: bf2 -> b_enemy_col_no)
         a = args[1:]; subj = []
         if '--of' in a: i = a.index('--of'); subj = a[i + 1].split(','); a = a[:i] + a[i + 2:]
-        names = bss_names(a[0])
+        names = bss_names(a[0], sight=True)
         if a[1] not in names: sys.exit(f'{a[1]}: not an uninitialised file-scope variable of {a[0]}')
         out = fit_wide(names, a[1], a[2:], subj, start)
         print(f'{a[1]}: key {key(a[1])}; {len(out)} shortest fits' + (':' if out else ''))
         print('\n'.join(out) if out else 'none fits: try other words')
         sys.exit(0 if out else 1)
     if args[:1] == ['--fit']:
-        names = bss_names(args[1])
+        names = bss_names(args[1], sight=True)
         if args[2] not in names: sys.exit(f'{args[2]}: not an uninitialised file-scope variable of {args[1]}')
         (lo, hi, k), out = fit(names, args[2], args[3:], start)
         ok = [q for q in range(1024) if keeps_place(names, args[2], next((c for c in [args[2]] if 0), args[2]), start) and False] or \
