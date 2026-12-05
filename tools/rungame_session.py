@@ -17,6 +17,15 @@ Breakpoints: two more steps, handled here, so any program can be held at an addr
 ADDR must be the first byte of an instruction of 2 bytes or more (or two instructions nothing jumps
 between). s.held(ADDR) is a context manager that does both.
 
+Helpers around them, for any real-mode program.
+    s.find(TEXT)                       the physical address of TEXT in guest memory (an m: step), or None
+    s.is_held(ADDR, STACK, LEN)        is the CPU spinning at the b: at ADDR? The timer interrupt pushes the
+                                       held IP and CS on the stack: a word pair (ip, cs) with cs*16 + ip ==
+                                       ADDR in the LEN bytes at STACK (physical) says so (no symbols needed)
+    s.wait_held(ADDR, STACK, LEN, tries=8, ms=100)   w: steps until is_held, True or False
+    s.step_frame(ADDR, STACK, LEN, ms=20)            from a hold at ADDR: u:, w:MS, b: again and wait
+                                       until held once more: the program runs about one pass of its loop
+
 From the shell, a session another process feeds:
 
     python3 tools/rungame_session.py --fifo PATH --data DIR [--as NAME] EXE OUTPREFIX [STEP...]
@@ -66,6 +75,29 @@ class Session:
             return self.step(f'p:{addr}:EBFE') + [f'break {addr} (saved {saved[addr].hex().upper()})']
         if addr not in saved: return [f'no break at {addr}']
         return self.step(f'p:{addr}:{saved.pop(addr).hex().upper()}') + [f'unbreak {addr}']
+
+    def find(self, text):
+        for l in self.step('m:' + text):
+            if l.startswith('memory ') and '0x' in l: return int(l.split(': ')[1].split()[0], 16)
+        return None
+
+    def is_held(self, addr, stack, length):
+        import struct
+        a = int(addr, 16) if isinstance(addr, str) else addr
+        d = self.dump('held', '%X' % stack, length)
+        w = [struct.unpack('<H', d[i:i + 2])[0] for i in range(0, len(d) - 1, 2)]
+        return any(w[i + 1] * 16 + w[i] == a for i in range(len(w) - 1))
+
+    def wait_held(self, addr, stack, length, tries=8, ms=100):
+        for _ in range(tries):
+            if self.is_held(addr, stack, length): return True
+            self.step(f'w:{ms}')
+        return self.is_held(addr, stack, length)
+
+    def step_frame(self, addr, stack, length, ms=20):
+        a = addr if isinstance(addr, str) else '%X' % addr
+        self.step('u:' + a); self.step(f'w:{ms}'); self.step('b:' + a)
+        return self.wait_held(addr if not isinstance(addr, str) else int(addr, 16), stack, length)
 
     def held(self, addr):
         import contextlib
