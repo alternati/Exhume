@@ -12,6 +12,9 @@ Found from probe compiles on UW2's seg015; it predicted seg010's and ovr137's la
 Use it to choose names for statics that have no original name, instead of probe compiles.
 
     python3 profiles/borland-tc101/bssorder.py --fit-all FILE.C WORDS.tsv
+    python3 profiles/borland-tc101/bssorder.py --fit-wide FILE.C OLD WORD... [--of SUBJECT,...]
+        heads x [subject_]word / word_subject / word_of_subject x tails, for windows of one key that
+        --fit's forms miss (BUMPY's bf2 -> b_enemy_col_no was found by such a search)
         rename many variables together: WORDS.tsv has `OLD<TAB>word word ...` lines; a dynamic
         program along the _BSS order picks, for each, its old name or one form of its words (as
         written > word suffix > other affix) so that (key, index) keeps rising, renaming the most.
@@ -89,6 +92,25 @@ def fit(names, old, words, start=0):
             if n not in names and keeps_place(names, old, n, start) and n not in out: out.append(n)
     plain = set(words)
     return (lo, hi, k), sorted(out, key=lambda n: (n not in plain, len(n), n))
+
+
+def fit_wide(names, old, words, subjects=(), start=0, limit=40):
+    """A window of one key is rarely hit by fit()'s forms; try every
+    head x [subject_] x word x tail and word_subject, readable parts only, shortest first"""
+    import string
+    heads = ['', 'b_', 'm_', 'g_', 's_', 'n_', 'cur_', 'the_', 'my_', 'num_']
+    tails = ['', '_no', '_id', '_ix', '_at', '_pos', '_val', '_now', '_cur', '_cnt', '_ch', '_n', 's', '_of'] \
+        + list(string.digits) + ['_' + d for d in string.digits]
+    stems = list(words)
+    for sj in subjects:
+        stems += [f'{sj}_{w}' for w in words] + [f'{w}_{sj}' for w in words] + [f'{w}_of_{sj}' for w in words]
+    out = []
+    for st in stems:
+        for h in heads:
+            for t in tails:
+                n = h + st + t
+                if len(n) <= 31 and n not in names and n not in out and keeps_place(names, old, n, start): out.append(n)
+    return sorted(out, key=lambda n: (len(n), n))[:limit]
 
 
 def forms(word):
@@ -186,6 +208,16 @@ if __name__ == '__main__':
         print(f'ORDER CHANGES: {len(moved)} variables move')
         for o, n, x, y in moved[:20]: print(f'  {o}' + (f' -> {n}' if n != o else '') + f': place {x} -> {y}')
         sys.exit(1)
+    if args[:1] == ['--fit-wide']:
+        # --fit-wide FILE.C OLD WORD... [--of SUBJECT,...]   (BUMPY: bf2 -> b_enemy_col_no)
+        a = args[1:]; subj = []
+        if '--of' in a: i = a.index('--of'); subj = a[i + 1].split(','); a = a[:i] + a[i + 2:]
+        names = bss_names(a[0])
+        if a[1] not in names: sys.exit(f'{a[1]}: not an uninitialised file-scope variable of {a[0]}')
+        out = fit_wide(names, a[1], a[2:], subj, start)
+        print(f'{a[1]}: key {key(a[1])}; {len(out)} shortest fits' + (':' if out else ''))
+        print('\n'.join(out) if out else 'none fits: try other words')
+        sys.exit(0 if out else 1)
     if args[:1] == ['--fit']:
         names = bss_names(args[1])
         if args[2] not in names: sys.exit(f'{args[2]}: not an uninitialised file-scope variable of {args[1]}')
