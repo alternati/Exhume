@@ -29,7 +29,7 @@ Helpers around them, for any real-mode program.
                                        (the helpers record the area they are given, too)
     b: refuses (ValueError) an address that holds a one-byte ret (C3, CB, CF): the break's second byte would
     overwrite what follows (s.allow_ret_break = True takes the check away)
-    s.stopped_at(STACK, LEN, ms=150)   BUMPY: {ADDR: 'fresh'} for each set break the CPU is held at
+    s.stopped_at(STACK, LEN, ms=150, tries=8)   (up to TRIES waits of MS for the pair) {ADDR: 'fresh'} for each set break the CPU is held at
                                        now, proved by zeroing the pushed pair and seeing it pushed again
                                        (a stale pair is not reported; 'seen': not zeroed, ADDR follows a call)
     s.step_frame(ADDR, STACK, LEN, ms=20)            from a hold at ADDR: u:, w:MS, b: again and wait
@@ -152,11 +152,11 @@ class Session:
         """the addresses (hex strings, as given to b:) of the breaks now set"""
         return sorted(getattr(self, '_saved', {}))
 
-    def stopped_at(self, stack, length, ms=150):
+    def stopped_at(self, stack, length, ms=150, tries=8):
         """Which of the breaks now set holds the CPU, {ADDR: 'fresh' | 'seen'}; {} if none.
         is_held alone cannot tell a hold from a stale interrupt frame left on the stack by an earlier hold
         (or by an interrupt that happened to arrive at ADDR), and a b: step says nothing about being reached.
-        Here every (ip, cs) pair for ADDR in the stack area is zeroed (both words), and after MS ms the
+        Here every (ip, cs) pair for ADDR in the stack area is zeroed (both words), and after MS ms (up to TRIES times MS) the
         area is read again: a pair that is back was pushed by a timer interrupt since, so the CPU is at
         ADDR now ('fresh'); a pair that stays away was stale and is not reported. The zeroed words lie under
         the stack pointer of a held program. Not zeroed, and reported as 'seen' only: an ADDR that follows a
@@ -167,8 +167,9 @@ class Session:
             a = int(addr, 16)
             if not self._pairs(a, stack, length): continue
             if self.clear_pairs(a, stack, length) is None: out[addr] = 'seen'; continue
-            self.step(f'w:{ms}')
-            if self._pairs(a, stack, length): out[addr] = 'fresh'
+            for _ in range(tries):                     # A slow emulator may take longer than MS to tick;
+                self.step(f'w:{ms}')                   # a stale pair never comes back, so waiting on is safe
+                if self._pairs(a, stack, length): out[addr] = 'fresh'; break
         return out
 
     def step_frame(self, addr, stack, length, ms=20):
