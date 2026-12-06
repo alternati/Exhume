@@ -36,10 +36,10 @@ IDENT = re.compile(r'[A-Za-z_][A-Za-z0-9_]*$')
 
 def files(cfg):
     out = []
-    for d in sorted({cfg.src, cfg.include}):
-        out += [p for p in sorted(glob.glob(os.path.join(d, '*')))
+    for d in sorted({cfg.src, cfg.include}):           # Sources may sit in subdirectories of src
+        out += [p for p in sorted(glob.glob(os.path.join(d, '**', '*'), recursive=True))
                 if os.path.isfile(p) and p.upper().endswith(EXTS)]
-    return out
+    return sorted(set(os.path.normpath(p) for p in out))
 
 
 def also_files(cfg, rc):

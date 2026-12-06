@@ -119,7 +119,7 @@ class Session:
 
     def held_now(self, addr, stack, length, ms=10):
         """Is the CPU spinning at the break at ADDR, proved without writing: an IP:CS pair for ADDR
-        is in the stack area, and the area reads the same MS ms later with the pair still there. A held CPU
+        is in the stack area, and the area from the highest such pair up reads the same MS ms later. A held CPU
         changes nothing on its stack (the timer pushes the same words in the same place); a program that
         runs on past a stale pair changes its stack. An earlier pass zeroed the pair instead and waited for it to
         come back; that write could land while the timer handler that pushed the pair was still running, and
@@ -129,10 +129,14 @@ class Session:
         a = int(addr, 16) if isinstance(addr, str) else addr
         self._stack = (stack, length)
         d1 = self.dump('held', '%X' % stack, length)
-        if not self._pairs_in(d1, a): return False
+        ps = self._pairs_in(d1, a)
+        if not ps: return False
         self.step(f'w:{ms}')
         d2 = self.dump('held', '%X' % stack, length)
-        return d1 == d2
+        # compared from the highest pair up: below it is the room the interrupt handlers use, and what they
+        # leave there differs from tick to tick (the whole-area test failed 21 times in a row at the
+        # route's pass 427 and made every pass slower); the held program's own stack is at and above the pair
+        return d1[ps[-1]:] == d2[ps[-1]:]
 
     @staticmethod
     def _pairs_in(d, a):

@@ -54,8 +54,9 @@ def main(argv):
         t = re.sub(r'\n{3,}', '\n\n', t).strip('\n') + '\n'
         texts[h] = t
     n = 0
-    for p in glob.glob(os.path.join(src, '*')):
+    for p in glob.glob(os.path.join(src, '**', '*'), recursive=True):     # Subdirectories of src
         if not p.upper().endswith(('.C', '.H')) or os.path.isdir(p): continue
+        if os.path.commonpath([os.path.abspath(p), os.path.abspath(inc)]) == os.path.abspath(inc): continue
         s = open(p, encoding='latin1').read(); t = s
         for h, body in texts.items():
             t = re.sub(r'^\s*#\s*include\s+"%s"\s*\n' % re.escape(h), lambda m: body, t, flags=re.M)
@@ -78,8 +79,9 @@ def main(argv):
         print('headergen did not end with the fast gate passing; nothing written to the project'); return 1
     if not write:
         print(f'not written (--write copies {os.path.relpath(src, cfg.root)} back)'); return 0
-    for p in glob.glob(os.path.join(src, '*')):
-        if os.path.isfile(p): shutil.copy2(p, os.path.join(cfg.src, os.path.basename(p)))
+    for p in glob.glob(os.path.join(src, '**', '*'), recursive=True):
+        if os.path.isfile(p) and os.path.commonpath([os.path.abspath(p), os.path.abspath(inc)]) != os.path.abspath(inc):
+            shutil.copy2(p, os.path.join(cfg.src, os.path.relpath(p, src)))
     for p in glob.glob(os.path.join(inc, '*')):
         shutil.copy2(p, os.path.join(cfg.include, os.path.basename(p)))
     for h in dissolve:

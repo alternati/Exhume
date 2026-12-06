@@ -48,8 +48,9 @@ def order_key(name, start=0):
 
 
 def expanded(path, seen=None):
-    """PATH's text with its #include "x" files in place (looked up beside PATH and in its
-    include/ directory), comments removed: the text the compiler reads, in order"""
+    """PATH's text with its #include "x" files in place (looked up beside PATH, in its
+    include/ directory and in the parent's, for a source in a subsystem directory),
+    comments removed: the text the compiler reads, in order"""
     import os, re
     seen = set() if seen is None else seen
     if path in seen: return ''
@@ -57,7 +58,8 @@ def expanded(path, seen=None):
     text = re.sub(r'/\*.*?\*/|//[^\n]*', ' ', open(path, encoding='latin1').read(), flags=re.S)
     def inc(m):
         d = os.path.dirname(path)
-        for c in (os.path.join(d, m.group(1)), os.path.join(d, 'include', m.group(1))):
+        for c in (os.path.join(d, m.group(1)), os.path.join(d, 'include', m.group(1)),
+                  os.path.join(d, '..', 'include', m.group(1))):
             if os.path.exists(c): return expanded(c, seen)
         return ''
     return re.sub(r'^\s*#\s*include\s+"([^"]+)"', inc, text, flags=re.M)
