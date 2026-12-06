@@ -23,6 +23,10 @@ Helpers around them, for any real-mode program.
                                        held IP and CS on the stack: a word pair (ip, cs) with cs*16 + ip ==
                                        ADDR in the LEN bytes at STACK (physical) says so (no symbols needed)
     s.wait_held(ADDR, STACK, LEN, tries=8, ms=100)   w: steps until is_held, True or False
+    s.breaks()                         the breaks now set
+    s.stopped_at(STACK, LEN, ms=150)   BUMPY: {ADDR: 'fresh'} for each set break the CPU is held at
+                                       now, proved by zeroing the pushed pair and seeing it pushed again
+                                       (a stale pair is not reported; 'seen': not zeroed, ADDR follows a call)
     s.step_frame(ADDR, STACK, LEN, ms=20)            from a hold at ADDR: u:, w:MS, b: again and wait
                                        until held once more: the program runs about one pass of its loop
     s.step_loop(A, B, STACK, LEN)      exact: from a hold at A, hold at B (a later point of the same
@@ -96,6 +100,35 @@ class Session:
             if self.is_held(addr, stack, length): return True
             self.step(f'w:{ms}')
         return self.is_held(addr, stack, length)
+
+    def breaks(self):
+        """the addresses (hex strings, as given to b:) of the breaks now set"""
+        return sorted(getattr(self, '_saved', {}))
+
+    def stopped_at(self, stack, length, ms=150):
+        """Which of the breaks now set holds the CPU, {ADDR: 'fresh' | 'seen'}; {} if none.
+        is_held alone cannot tell a hold from a stale interrupt frame left on the stack by an earlier hold
+        (or by an interrupt that happened to arrive at ADDR), and a b: step says nothing about being reached.
+        Here every (ip, cs) pair for ADDR in the stack area is zeroed (both words), and after MS ms the
+        area is read again: a pair that is back was pushed by a timer interrupt since, so the CPU is at
+        ADDR now ('fresh'); a pair that stays away was stale and is not reported. The zeroed words lie under
+        the stack pointer of a held program. Not zeroed, and reported as 'seen' only: an ADDR that follows a
+        call instruction (its pair could be a live return address). A break in code that runs with
+        interrupts off is never seen."""
+        import struct
+        def pairs(a):
+            d = self.dump('held', '%X' % stack, length)
+            return [i for i in range(len(d) - 3) if struct.unpack_from('<HH', d, i)[1] * 16 + struct.unpack_from('<H', d, i)[0] == a]
+        out = {}
+        for addr in self.breaks():
+            a = int(addr, 16); at = pairs(a)
+            if not at: continue
+            pre = self.dump('pre', '%X' % (a - 5), 5) if a >= 5 else b''
+            if len(pre) == 5 and (pre[0] == 0x9A or pre[2] == 0xE8 or 0xFF in pre[1:4]): out[addr] = 'seen'; continue
+            for i in at: self.step('p:%X:00000000' % (stack + i))
+            self.step(f'w:{ms}')
+            if pairs(a): out[addr] = 'fresh'
+        return out
 
     def step_frame(self, addr, stack, length, ms=20):
         a = addr if isinstance(addr, str) else '%X' % addr
