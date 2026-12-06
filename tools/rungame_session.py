@@ -24,9 +24,11 @@ Helpers around them, for any real-mode program.
                                        ADDR in the LEN bytes at STACK (physical) says so (no symbols needed)
     s.wait_held(ADDR, STACK, LEN, tries=8, ms=100)   w: steps until is_held, True or False
     s.breaks()                         the breaks now set
-    s.set_stack(STACK, LEN)            BUMPY: from then on a b: step zeroes the stale pairs of its address,
-                                       so is_held and the helpers below see only pairs pushed with the break set
-                                       (the helpers record the area they are given, too)
+    s.held_now(ADDR, STACK, LEN, ms=10)   BUMPY: the hold proved without writing: a pair for ADDR is on the
+                                       stack and the stack reads the same MS ms later (is_held is this)
+    s.stopped_at(STACK, LEN, ms=150, tries=8)   {ADDR: 'still'} for each set break the CPU is held at now
+                                       (held_now, asked up to TRIES times); s.stop_log says what was seen
+    s.set_stack(STACK, LEN)            records the stack area (b: then zeroed stale pairs; no more)
     b: refuses (ValueError) an address that holds a one-byte ret (C3, CB, CF): the break's second byte would
     overwrite what follows (s.allow_ret_break = True takes the check away)
     s.stopped_at(STACK, LEN, ms=150, tries=8)   (up to TRIES waits of MS for the pair) {ADDR: 'fresh'} for each set break the CPU is held at
@@ -93,9 +95,7 @@ class Session:
                                      f'what follows it ({two[1]:02X}); break on an instruction of two bytes or more before it')
                 saved[addr] = two
             out = self.step(f'p:{addr}:EBFE') + [f'break {addr} (saved {saved[addr].hex().upper()})']
-            area = getattr(self, '_stack', None)
-            if area: self.clear_pairs(addr, *area)     # A pair seen from now on was pushed with the break set
-            return out
+            return out     # No write to the stack here (an earlier pass zeroed stale pairs: see held_now)
         if addr not in saved: return [f'no break at {addr}']
         return self.step(f'p:{addr}:{saved.pop(addr).hex().upper()}') + [f'unbreak {addr}']
 
@@ -108,9 +108,8 @@ class Session:
 
     def set_stack(self, stack, length):
         """Tell the session where the program's stack is (physical address, length). From then
-        on every b: step zeroes the stale IP:CS pairs of its address (clear_pairs), so that is_held,
-        wait_held, step_frame and step_loop cannot take a pair left by an earlier hold for a new one. Those
-        helpers also record the area they are given."""
+        on the helpers know it. (every b: step then zeroed the stale pairs of its address; no
+        write is made any more, is_held itself tells a stale pair from a hold: held_now.)"""
         self._stack = (stack, length)
 
     def _pairs(self, a, stack, length):
@@ -118,29 +117,30 @@ class Session:
         d = self.dump('held', '%X' % stack, length)
         return [i for i in range(len(d) - 3) if struct.unpack_from('<H', d, i + 2)[0] * 16 + struct.unpack_from('<H', d, i)[0] == a]
 
-    def _after_far_call(self, a):
-        """does a far call end right before A (9A ptr16:16, or FF /3 with a 0-, 1- or 2-byte operand)? Then an
-        IP:CS pair for A on the stack may be a live return address and must not be zeroed. (A near call
-        pushes the IP only; the word above it would have to equal the code segment by chance.)"""
-        pre = self.dump('pre', '%X' % (a - 5), 5) if a >= 5 else b''
-        return len(pre) == 5 and (pre[0] == 0x9A or any(pre[k] == 0xFF and (pre[k + 1] >> 3) & 7 == 3 for k in (1, 2, 3)))
-
-    def clear_pairs(self, addr, stack, length):
-        """zero every IP:CS pair for ADDR in the stack area; the number zeroed, or None if ADDR follows a far
-        call (nothing is touched)"""
+    def held_now(self, addr, stack, length, ms=10):
+        """Is the CPU spinning at the break at ADDR, proved without writing: an IP:CS pair for ADDR
+        is in the stack area, and the area reads the same MS ms later with the pair still there. A held CPU
+        changes nothing on its stack (the timer pushes the same words in the same place); a program that
+        runs on past a stale pair changes its stack. An earlier pass zeroed the pair instead and waited for it to
+        come back; that write could land while the timer handler that pushed the pair was still running, and
+        the handler then returned to 0000:0000. A dump taken in the middle of a handler differs
+        from the next one: the answer is then False once, so callers ask again (wait_held, stopped_at).
+        Not told apart: a stale pair under a program that waits without touching its stack."""
         a = int(addr, 16) if isinstance(addr, str) else addr
-        if self._after_far_call(a): return None
-        at = self._pairs(a, stack, length)
-        for i in at: self.step('p:%X:00000000' % (stack + i))
-        return len(at)
+        self._stack = (stack, length)
+        d1 = self.dump('held', '%X' % stack, length)
+        if not self._pairs_in(d1, a): return False
+        self.step(f'w:{ms}')
+        d2 = self.dump('held', '%X' % stack, length)
+        return d1 == d2
+
+    @staticmethod
+    def _pairs_in(d, a):
+        import struct
+        return [i for i in range(len(d) - 3) if struct.unpack_from('<H', d, i + 2)[0] * 16 + struct.unpack_from('<H', d, i)[0] == a]
 
     def is_held(self, addr, stack, length):
-        import struct
-        self._stack = (stack, length)
-        a = int(addr, 16) if isinstance(addr, str) else addr
-        d = self.dump('held', '%X' % stack, length)
-        w = [struct.unpack('<H', d[i:i + 2])[0] for i in range(0, len(d) - 1, 2)]
-        return any(w[i + 1] * 16 + w[i] == a for i in range(len(w) - 1))
+        return self.held_now(addr, stack, length)
 
     def wait_held(self, addr, stack, length, tries=8, ms=100):
         for _ in range(tries):
@@ -153,25 +153,20 @@ class Session:
         return sorted(getattr(self, '_saved', {}))
 
     def stopped_at(self, stack, length, ms=150, tries=8):
-        """Which of the breaks now set holds the CPU, {ADDR: 'fresh' | 'seen'}; {} if none.
-        is_held alone cannot tell a hold from a stale interrupt frame left on the stack by an earlier hold
-        (or by an interrupt that happened to arrive at ADDR), and a b: step says nothing about being reached.
-        Here every (ip, cs) pair for ADDR in the stack area is zeroed (both words), and after MS ms (up to TRIES times MS) the
-        area is read again: a pair that is back was pushed by a timer interrupt since, so the CPU is at
-        ADDR now ('fresh'); a pair that stays away was stale and is not reported. s.stop_log then
-        holds, per break, (ADDR, pairs found, waits made, result). The zeroed words lie under
-        the stack pointer of a held program. Not zeroed, and reported as 'seen' only: an ADDR that follows a
-        far call (its pair could be a live return address; near calls no longer count). A break in code that runs with
-        interrupts off is never seen."""
-        out = {}; log = self.stop_log = []             # Per break (ADDR, pairs found, waits made, result)
+        """Which of the breaks now set holds the CPU, {ADDR: 'still'}; {} if none.
+        A b: step says nothing about being reached, and a pair on the stack may be a stale one. For every
+        set break with a pair in the stack area, held_now is asked up to TRIES times (MS ms between its two
+        dumps): the pair is there and the stack does not change. Nothing is written (an earlier pass zeroed the
+        pair: see held_now). s.stop_log holds, per break, (ADDR, pairs found, tries made, result). A break
+        in code that runs with interrupts off is never seen."""
+        out = {}; log = self.stop_log = []             # Per break (ADDR, pairs found, tries made, result)
         for addr in self.breaks():
             a = int(addr, 16); n = len(self._pairs(a, stack, length))
             if not n: log.append((addr, 0, 0, None)); continue
-            if self.clear_pairs(a, stack, length) is None: out[addr] = 'seen'; log.append((addr, n, 0, 'seen')); continue
             w = 0
-            for _ in range(tries):                     # A slow emulator may take longer than MS to tick;
-                self.step(f'w:{ms}'); w += 1           # a stale pair never comes back, so waiting on is safe
-                if self._pairs(a, stack, length): out[addr] = 'fresh'; break
+            for _ in range(tries):                     # a dump in the middle of the timer's handler: ask again
+                w += 1
+                if self.held_now(a, stack, length, ms): out[addr] = 'still'; break
             log.append((addr, n, w, out.get(addr)))
         return out
 

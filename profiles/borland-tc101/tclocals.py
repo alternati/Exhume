@@ -62,14 +62,17 @@ def debug_objects(config, sources=None, exhume=None, force=False):
     sys.path.insert(0, os.path.join(exhume, 'tools')); import config as C
     cfg = C.load(config)
     work = os.path.join(cfg.build, 'debug-v'); src = os.path.join(work, 'src')
-    stems = sorted(os.path.basename(p)[:-2] for p in (sources or glob.glob(os.path.join(cfg.src, '*.C'))))
+    # Sources may sit in subdirectories of src (tools/sources.py); a stem is still unique
+    paths = sources or glob.glob(os.path.join(cfg.src, '**', '*.C'), recursive=True)
+    rel = {os.path.basename(p)[:-2]: os.path.relpath(p, cfg.src) for p in paths}
+    stems = sorted(rel)
     objs = {st: os.path.join(work, 'build', st, st + '.OBJ') for st in stems}
     stamp = os.path.join(work, 'stamp'); key = tree_digest(cfg.src) + ' ' + ','.join(stems)
     if not force and os.path.exists(stamp) and open(stamp).read() == key and all(map(os.path.exists, objs.values())):
         return objs
     shutil.rmtree(src, ignore_errors=True); shutil.copytree(cfg.src, src)
     for st in stems:
-        p = os.path.join(src, st + '.C'); t = open(p, encoding='latin1', newline='').read()
+        p = os.path.join(src, rel[st]); t = open(p, encoding='latin1', newline='').read()
         if '/* opts: ' not in t: continue
         open(p, 'w', encoding='latin1', newline='').write(t.replace('/* opts: ', '/* opts: -v ', 1))
     raw = open(cfg.file).read()
@@ -79,7 +82,7 @@ def debug_objects(config, sources=None, exhume=None, force=False):
     open(os.path.join(work, 'exhume.toml'), 'w').write(raw)
     py = os.path.join(exhume, '.venv', 'bin', 'python')
     subprocess.run([py if os.path.exists(py) else sys.executable, os.path.join(exhume, 'tools', 'build.py'),
-                    '--config', os.path.join(work, 'exhume.toml')] + [os.path.join(src, st + '.C') for st in stems],
+                    '--config', os.path.join(work, 'exhume.toml')] + [os.path.join(src, rel[st]) for st in stems],
                    capture_output=True, text=True)
     if all(map(os.path.exists, objs.values())): open(stamp, 'w').write(key)
     return objs
