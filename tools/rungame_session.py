@@ -24,6 +24,11 @@ Helpers around them, for any real-mode program.
                                        ADDR in the LEN bytes at STACK (physical) says so (no symbols needed)
     s.wait_held(ADDR, STACK, LEN, tries=8, ms=100)   w: steps until is_held, True or False
     s.breaks()                         the breaks now set
+    s.set_stack(STACK, LEN)            BUMPY: from then on a b: step zeroes the stale pairs of its address,
+                                       so is_held and the helpers below see only pairs pushed with the break set
+                                       (the helpers record the area they are given, too)
+    b: refuses (ValueError) an address that holds a one-byte ret (C3, CB, CF): the break's second byte would
+    overwrite what follows (s.allow_ret_break = True takes the check away)
     s.stopped_at(STACK, LEN, ms=150)   BUMPY: {ADDR: 'fresh'} for each set break the CPU is held at
                                        now, proved by zeroing the pushed pair and seeing it pushed again
                                        (a stale pair is not reported; 'seen': not zeroed, ADDR follows a call)
@@ -78,8 +83,19 @@ class Session:
         addr = st[2:]; saved = getattr(self, '_saved', None)
         if saved is None: saved = self._saved = {}
         if st[0] == 'b':
-            if addr not in saved: saved[addr] = self.dump('brk', addr, 2)
-            return self.step(f'p:{addr}:EBFE') + [f'break {addr} (saved {saved[addr].hex().upper()})']
+            if addr not in saved:
+                two = self.dump('brk', addr, 2)
+                # A break is two bytes. On a one-byte ret its second byte is the first byte of
+                # whatever follows, often the next routine, which may be called before the ret is reached
+                # (a break on a walker's retn broke the routine the walker calls)
+                if two[0] in self.RETS and not getattr(self, 'allow_ret_break', False):
+                    raise ValueError(f'b:{addr}: a one-byte ret ({two[0]:02X}) is there: the break\'s second byte would overwrite '
+                                     f'what follows it ({two[1]:02X}); break on an instruction of two bytes or more before it')
+                saved[addr] = two
+            out = self.step(f'p:{addr}:EBFE') + [f'break {addr} (saved {saved[addr].hex().upper()})']
+            area = getattr(self, '_stack', None)
+            if area: self.clear_pairs(addr, *area)     # A pair seen from now on was pushed with the break set
+            return out
         if addr not in saved: return [f'no break at {addr}']
         return self.step(f'p:{addr}:{saved.pop(addr).hex().upper()}') + [f'unbreak {addr}']
 
@@ -88,8 +104,39 @@ class Session:
             if l.startswith('memory ') and '0x' in l: return int(l.split(': ')[1].split()[0], 16)
         return None
 
+    RETS = (0xC3, 0xCB, 0xCF)        # retn, retf, iret: one byte each
+
+    def set_stack(self, stack, length):
+        """Tell the session where the program's stack is (physical address, length). From then
+        on every b: step zeroes the stale IP:CS pairs of its address (clear_pairs), so that is_held,
+        wait_held, step_frame and step_loop cannot take a pair left by an earlier hold for a new one. Those
+        helpers also record the area they are given."""
+        self._stack = (stack, length)
+
+    def _pairs(self, a, stack, length):
+        import struct
+        d = self.dump('held', '%X' % stack, length)
+        return [i for i in range(len(d) - 3) if struct.unpack_from('<H', d, i + 2)[0] * 16 + struct.unpack_from('<H', d, i)[0] == a]
+
+    def _after_far_call(self, a):
+        """does a far call end right before A (9A ptr16:16, or FF /3 with a 0-, 1- or 2-byte operand)? Then an
+        IP:CS pair for A on the stack may be a live return address and must not be zeroed. (A near call
+        pushes the IP only; the word above it would have to equal the code segment by chance.)"""
+        pre = self.dump('pre', '%X' % (a - 5), 5) if a >= 5 else b''
+        return len(pre) == 5 and (pre[0] == 0x9A or any(pre[k] == 0xFF and (pre[k + 1] >> 3) & 7 == 3 for k in (1, 2, 3)))
+
+    def clear_pairs(self, addr, stack, length):
+        """zero every IP:CS pair for ADDR in the stack area; the number zeroed, or None if ADDR follows a far
+        call (nothing is touched)"""
+        a = int(addr, 16) if isinstance(addr, str) else addr
+        if self._after_far_call(a): return None
+        at = self._pairs(a, stack, length)
+        for i in at: self.step('p:%X:00000000' % (stack + i))
+        return len(at)
+
     def is_held(self, addr, stack, length):
         import struct
+        self._stack = (stack, length)
         a = int(addr, 16) if isinstance(addr, str) else addr
         d = self.dump('held', '%X' % stack, length)
         w = [struct.unpack('<H', d[i:i + 2])[0] for i in range(0, len(d) - 1, 2)]
@@ -113,21 +160,15 @@ class Session:
         area is read again: a pair that is back was pushed by a timer interrupt since, so the CPU is at
         ADDR now ('fresh'); a pair that stays away was stale and is not reported. The zeroed words lie under
         the stack pointer of a held program. Not zeroed, and reported as 'seen' only: an ADDR that follows a
-        call instruction (its pair could be a live return address). A break in code that runs with
+        far call (its pair could be a live return address; near calls no longer count). A break in code that runs with
         interrupts off is never seen."""
-        import struct
-        def pairs(a):
-            d = self.dump('held', '%X' % stack, length)
-            return [i for i in range(len(d) - 3) if struct.unpack_from('<HH', d, i)[1] * 16 + struct.unpack_from('<H', d, i)[0] == a]
         out = {}
         for addr in self.breaks():
-            a = int(addr, 16); at = pairs(a)
-            if not at: continue
-            pre = self.dump('pre', '%X' % (a - 5), 5) if a >= 5 else b''
-            if len(pre) == 5 and (pre[0] == 0x9A or pre[2] == 0xE8 or 0xFF in pre[1:4]): out[addr] = 'seen'; continue
-            for i in at: self.step('p:%X:00000000' % (stack + i))
+            a = int(addr, 16)
+            if not self._pairs(a, stack, length): continue
+            if self.clear_pairs(a, stack, length) is None: out[addr] = 'seen'; continue
             self.step(f'w:{ms}')
-            if pairs(a): out[addr] = 'fresh'
+            if self._pairs(a, stack, length): out[addr] = 'fresh'
         return out
 
     def step_frame(self, addr, stack, length, ms=20):
