@@ -46,7 +46,7 @@ def port_defined():
     import portbuild
     srcs = [p for p in portbuild.port_sources() if not p.startswith(STUBS + os.sep)]
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
-        res = list(ex.map(lambda p: portbuild.compile_port('cc', p), srcs))
+        res = list(ex.map(lambda p: portbuild.compile_port(portcheck.host_cc(), p), srcs))
     bad = [p for p, rc, e, o in res if not o]
     if bad:
         raise SystemExit('portstubs.py: these port sources do not compile: ' + ' '.join(os.path.relpath(p, root) for p in bad)
@@ -80,7 +80,7 @@ def declarations(names):
     srcs = portcfg.game_sources(CFG)
 
     def one(p):
-        r = subprocess.run(['cc'] + flags + ['-w', '-fsyntax-only', '-Xclang', '-ast-dump=json', p],
+        r = subprocess.run([portcheck.host_cc()] + flags + ['-w', '-fsyntax-only', '-Xclang', '-ast-dump=json', p],
                            capture_output=True, text=True, cwd=root)
         out = {}
         if r.returncode: return out
@@ -107,7 +107,9 @@ def sizes(decls):
     out = {}
     probe = os.path.join(OUT, 'stubsizes.c')
     hs = [h for h in sorted(os.listdir(CFG.include)) if h.endswith('.h') and h not in P.size_probe_skip]
-    lines = [f'#include "{h}"' for h in hs] + ['#undef main', 'int main(void)', '{']
+    # portable.h first: the game's headers may use its widths (int16...) before the header that
+    # includes it, in this alphabetical order (BUMPY: anim.h before bumpy.h)
+    lines = ['#include "portable.h"'] + [f'#include "{h}"' for h in hs] + ['#undef main', 'int main(void)', '{']
     for n, t in sorted(vars_.items()):
         if re.search(r'\[\]', t) or not t: continue
         lines.append(f'    printf("%s %lu\\n", "{n}", (unsigned long)sizeof({t}));')
@@ -116,7 +118,7 @@ def sizes(decls):
     open(probe, 'w').write('\n'.join(lines) + '\n')
     exe = os.path.join(OUT, 'stubsizes')
     flags = [f for f in portcheck.FLAGS if not f.startswith('-W') and f != '-ferror-limit=0']
-    r = subprocess.run(['cc'] + flags + ['-w', '-o', exe, probe], capture_output=True, text=True, cwd=root)
+    r = subprocess.run([portcheck.host_cc()] + flags + ['-w', '-o', exe, probe], capture_output=True, text=True, cwd=root)
     if r.returncode: raise SystemExit('portstubs.py: the size probe does not build\n' + r.stderr[-3000:])
     for l in subprocess.run([exe], capture_output=True, text=True).stdout.split('\n'):
         if l.strip():
