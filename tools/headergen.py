@@ -246,10 +246,11 @@ class Gen:
         pdir = os.path.dirname(os.path.abspath(plan_path))
         self.base = os.path.abspath(base or cfg.src)
         inc_rel = os.path.relpath(cfg.include, cfg.src)
+        skip = [os.path.relpath(x, cfg.src) for x in cfg.exclude]   # [project] exclude: a port's own C
         self.files = {}      # relative path -> base path, for every .C source
         for p in sorted(glob.glob(os.path.join(self.base, '**', '*.[Cc]'), recursive=True)):
             r = os.path.relpath(p, self.base)
-            if r.startswith(inc_rel + os.sep): continue
+            if r.startswith(inc_rel + os.sep) or any(r == x or r.startswith(x + os.sep) for x in skip): continue
             self.files[r] = p
         binc = os.path.join(self.base, inc_rel)
         self.binc = binc if os.path.isdir(binc) else cfg.include; self.sight_cache = {}

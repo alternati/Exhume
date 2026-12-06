@@ -57,6 +57,8 @@ def main(argv):
     for p in glob.glob(os.path.join(src, '**', '*'), recursive=True):     # Subdirectories of src
         if not p.upper().endswith(('.C', '.H')) or os.path.isdir(p): continue
         if os.path.commonpath([os.path.abspath(p), os.path.abspath(inc)]) == os.path.abspath(inc): continue
+        r = os.path.relpath(p, src)   # [project] exclude (a port's own C) is not the DOS build's: left alone
+        if any(r == x or r.startswith(x + os.sep) for x in [os.path.relpath(e, cfg.src) for e in cfg.exclude]): continue
         s = open(p, encoding='latin1').read(); t = s
         for h, body in texts.items():
             t = re.sub(r'^\s*#\s*include\s+"%s"\s*\n' % re.escape(h), lambda m: body, t, flags=re.M)
