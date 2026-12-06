@@ -27,6 +27,21 @@
 #define OLDSTYLE(params) params
 #endif
 
+/* GAME_MAIN(ret, params): the head of the game's main, written `GAME_MAIN(void, (char argc, char
+   **argv))` for the original's `void main(char argc, char **argv)`. Under Turbo C it is exactly
+   those tokens, so the bytes do not change. On the host it is `int main(int argc, char *argv[])`,
+   which compat.h renames to PORT_GAME_MAIN and declares with that type, whatever the original
+   wrote: a char argc (BUMPY), a void return, or no parameters at all. The parameters must be
+   named argc and argv where the body uses them (unused ones may keep any name under Turbo C,
+   since the host form replaces the whole list). With a void ret the body has no return value:
+   the port's main must not use what PORT_GAME_MAIN returns (clang warns that control reaches the
+   end of a non-void function; the warning is expected there and nowhere else). */
+#ifdef __TURBOC__
+#define GAME_MAIN(ret, params) ret main params
+#else
+#define GAME_MAIN(ret, params) int main(int argc, char *argv[])
+#endif
+
 /* Explicit widths. Turbo C's int is 16 bits and its long 32; a modern host's int is 32 bits
    and its long 64. Declarations whose width matters (file records, structs laid over
    buffers, globals, and the locals the promotion audit lists) use these names, which are
