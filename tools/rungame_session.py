@@ -158,18 +158,21 @@ class Session:
         (or by an interrupt that happened to arrive at ADDR), and a b: step says nothing about being reached.
         Here every (ip, cs) pair for ADDR in the stack area is zeroed (both words), and after MS ms (up to TRIES times MS) the
         area is read again: a pair that is back was pushed by a timer interrupt since, so the CPU is at
-        ADDR now ('fresh'); a pair that stays away was stale and is not reported. The zeroed words lie under
+        ADDR now ('fresh'); a pair that stays away was stale and is not reported. s.stop_log then
+        holds, per break, (ADDR, pairs found, waits made, result). The zeroed words lie under
         the stack pointer of a held program. Not zeroed, and reported as 'seen' only: an ADDR that follows a
         far call (its pair could be a live return address; near calls no longer count). A break in code that runs with
         interrupts off is never seen."""
-        out = {}
+        out = {}; log = self.stop_log = []             # Per break (ADDR, pairs found, waits made, result)
         for addr in self.breaks():
-            a = int(addr, 16)
-            if not self._pairs(a, stack, length): continue
-            if self.clear_pairs(a, stack, length) is None: out[addr] = 'seen'; continue
+            a = int(addr, 16); n = len(self._pairs(a, stack, length))
+            if not n: log.append((addr, 0, 0, None)); continue
+            if self.clear_pairs(a, stack, length) is None: out[addr] = 'seen'; log.append((addr, n, 0, 'seen')); continue
+            w = 0
             for _ in range(tries):                     # A slow emulator may take longer than MS to tick;
-                self.step(f'w:{ms}')                   # a stale pair never comes back, so waiting on is safe
+                self.step(f'w:{ms}'); w += 1           # a stale pair never comes back, so waiting on is safe
                 if self._pairs(a, stack, length): out[addr] = 'fresh'; break
+            log.append((addr, n, w, out.get(addr)))
         return out
 
     def step_frame(self, addr, stack, length, ms=20):
