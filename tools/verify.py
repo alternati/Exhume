@@ -697,6 +697,16 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                     problems.append(f'{name}: only the offset half of its far address is referenced' +
                                     (f', and symbols.tsv has {v}' if v else ''))
     # _BSS has no bytes to compare; every reference must agree on one base
+    if bss is not None and segs[bss][2] and not bss_bases:
+        # Nothing in the file refers to its own _BSS (a file of definitions only, like
+        # GLOBALS.C): as for _DATA below, its publics already in symbols.tsv place it, and must agree.
+        # Without this the variables no other file refers to were never recorded (15 of 141).
+        known = read_symbols()
+        bases = {(int(known[n][3:], 16) - off) & 0xFFFF for n, (si, off) in o['pubs'].items()
+                 if si == bss and known.get(n, '').startswith('DS:')}
+        if len(bases) == 1: bss_bases = set(bases); print('_BSS placed by its publics in symbols.tsv')
+        elif bases: problems.append('_BSS: nothing in the file locates it, and its publics in symbols.tsv disagree: '
+                                    + ', '.join(f'DS:{b:X}' for b in sorted(bases)))
     if len(bss_bases) > 1:
         problems.append('_BSS references disagree on the base: ' + ', '.join(f'DS:{b:X}' for b in sorted(bss_bases)))
     elif bss_bases:
