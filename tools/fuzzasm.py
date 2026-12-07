@@ -23,7 +23,8 @@ are the same on both sides, with two scratch segments, E000 for data and F000 fo
 A divide that faults stops both (Unicorn takes the interrupt; the port stops where DOS would
 have run the handler), and that counts as agreement. Memory below the stack pointer at the
 end is not compared: it is what the routine pushed and popped, which hand-written C does not
-reproduce. Memory the original changes outside the targets file's REGIONS (the memory the
+always reproduce; a target with stack=True compares it too (C that keeps the original's stack
+bytes: a wrong return address pushed before a call shows only there). Memory the original changes outside the targets file's REGIONS (the memory the
 port has) is reported.
 
 Unicorn 2.1.4's emu_start, in 16-bit mode, takes a linear address and sets IP to it minus
@@ -254,12 +255,14 @@ class T:
     random generator and the case number giving registers and memory), and what to compare."""
 
     def __init__(self, name, seg, off, call, gen, port=None, regs=GPR, flags=ALLFLAGS, what='',
-                 mem=True, ignore=(), note='', heavy=False, ports=False):
+                 mem=True, ignore=(), note='', heavy=False, ports=False, stack=False):
         self.name, self.seg, self.off, self.call, self.gen = name, seg, off, call, gen
         self.port = port or call
         self.regs, self.flags, self.what, self.mem = regs, flags, what, mem
         self.ignore, self.note, self.heavy = ignore, note, heavy
         self.ports = ports      # Compare the port writes too (OUT, in order, value for value)
+        self.stack = stack      # Compare the memory below the final SP too (what was pushed
+                                # and popped: return addresses before calls), for C that keeps the stack bytes
 
 
 # ---- running ---------------------------------------------------------------------------------
@@ -333,6 +336,7 @@ def compare(t, regs_in, mem_in, dos, port):
         sp = dr['esp'] & 0xFFFF
         ss = dr['ss'] & 0xFFFF
         dead = (ss * 16, ss * 16 + sp)     # below the final SP: what was pushed and popped
+        if t.stack: dead = (0, 0)          # stack=True: compared too
         def keep(a): return not (dead[0] <= a < dead[1]) and not any(lo <= a < hi for lo, hi in t.ignore)
         dk = {a: v for a, v in dm.items() if keep(a)}
         pk = {a: v for a, v in pm.items() if keep(a)}
