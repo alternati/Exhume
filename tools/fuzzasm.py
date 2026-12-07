@@ -356,6 +356,7 @@ def compare(t, regs_in, mem_in, dos, port):
     ds, dr, dm = dos
     ps, pr, pm = port
     if ds.startswith('int ') and ps.startswith('halt'): return ''    # a fault in both
+    if ds == 'runaway' and ps == 'halt timeout': return ''           # a loop in both (fuzzhost's FUZZ_CASE_SECONDS)
     if ds != 'ret' or ps != 'ret': return f'DOS {ds}, port {ps}'
     bad = []
     for k in t.regs:

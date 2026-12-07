@@ -44,6 +44,8 @@
    translated code's machine (runtime/port/x86/asmrt.h): the translation there, or the
    hand-written C its glue sends the call to. */
 #include <setjmp.h>
+#include <signal.h>
+#include <unistd.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,12 +69,21 @@ void port_fatal(const char *fmt, ...)
     fputc('\n', stderr);
     exit(1);
 }
-static jmp_buf halted;
+static sigjmp_buf halted;
 static char halt_why[256];
 void port_halt(const char *why)
 {
     snprintf(halt_why, sizeof halt_why, "%s", why);
-    longjmp(halted, 1);
+    siglongjmp(halted, 1);
+}
+/* a case that runs past FUZZ_CASE_SECONDS (default 60) is stopped as a halt "timeout": a fault
+   that loops for ever in the port is reported, not a hung run (fuzzasm.py counts it as agreement
+   only when DOS ran away too). */
+static void on_alarm(int sig)
+{
+    (void)sig;
+    snprintf(halt_why, sizeof halt_why, "timeout");
+    siglongjmp(halted, 1);
 }
 void port_on_flip(void) {}
 
@@ -131,6 +142,7 @@ int main(int argc, char **argv)
     uint32_t r[14];
     int i;
     struct fuzz_region *R = fuzz_regions;
+    unsigned case_seconds = getenv("FUZZ_CASE_SECONDS") ? (unsigned)atoi(getenv("FUZZ_CASE_SECONDS")) : 60;
     if (argc < 2) { fprintf(stderr, "usage: fuzzhost EXE\n"); return 2; }
     if (fuzz_init(argv[1])) return 1;
     for (i = 0; i < fuzz_nregions; i++) {
@@ -175,7 +187,9 @@ int main(int argc, char **argv)
             asm_set_flags((uint16_t)r[13]);
             asm_level = 0;
             halt_why[0] = 0;
-            if (setjmp(halted)) status = 1;
+            signal(SIGALRM, on_alarm);
+            alarm(case_seconds);
+            if (sigsetjmp(halted, 1)) status = 1;
             else if (!strcmp(kind, "near")) c = asm_call(ASM_JMP(seg, off), (uint16_t)rip);
             else if (!strcmp(kind, "far")) c = asm_callf(ASM_JMP(seg, off), (uint16_t)rcs, (uint16_t)rip);
             else if (!fuzz_call(kind, seg, off, &c)
@@ -186,6 +200,7 @@ int main(int argc, char **argv)
                 status = 1; snprintf(halt_why, sizeof halt_why, "unknown kind %s", kind);
             }
             if (!status && c) { status = 1; snprintf(halt_why, sizeof halt_why, "returned past the call (%08X)", c); }
+            alarm(0);
             printf("R %x %x %x %x %x %x %x %x %x %x %x %x %x %x\n", EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP,
                    asm_ds, asm_es, asm_ss, asm_fs, asm_gs, asm_flags());
             printf("S %d %s\n", status, halt_why);
