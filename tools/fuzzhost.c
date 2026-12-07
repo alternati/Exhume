@@ -97,10 +97,20 @@ int fuzz_vector(const char *kind, unsigned char *block);
 static int hexval(int c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
 
 /* The port writes a case makes, in order (port << 8 | value), for fuzzasm */
-static uint32_t outs[1 << 17];
+static uint32_t outs[1 << 20];   /* INs are logged too (song_tick passed 1 << 17) */
 static int nouts;
-static void log_out(uint16_t port, uint8_t v) { if (nouts < (1 << 17)) outs[nouts++] = (uint32_t)port << 8 | v; }
-static int in_zero(uint16_t port) { (void)port; return 0; }
+static void log_out(uint16_t port, uint8_t v) { if (nouts < (1 << 20)) outs[nouts++] = (uint32_t)port << 8 | v; }
+/* Every IN reads 0 but the display status ports (3DAh, 3BAh), which follow a retrace
+   pattern counted per case (three reads out, three in: bit 3 on 3DAh, bit 7 on 3BAh), so a retrace wait ends; each
+   read is logged among the port writes as port | 10000h (fuzzasm.py's on_in, the same) */
+static int nin;
+static int in_zero(uint16_t port)
+{
+    int v = 0;
+    if (port == 0x3DA || port == 0x3BA) v = (nin++ / 3) % 2 ? (port == 0x3DA ? 0x08 : 0x80) : (port == 0x3DA ? 0x80 : 0x08);   /* the other bit in the opposite phase */
+    if (nouts < (1 << 20)) outs[nouts++] = ((uint32_t)port | 0x10000u) << 8 | (uint32_t)v;
+    return v;
+}
 
 int main(int argc, char **argv)
 {
@@ -168,6 +178,7 @@ int main(int argc, char **argv)
             }
             for (i = 0; i < nouts; i++) printf("O %x %x\n", outs[i] >> 8, outs[i] & 0xFF);
             nouts = 0;
+            nin = 0;
             printf("E\n");
             fflush(stdout);
         }

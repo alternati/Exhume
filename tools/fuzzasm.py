@@ -105,12 +105,26 @@ class Dos:
         self.mu.hook_add(UC_HOOK_INTR, self.on_int)
         self.outs = []
         self.mu.hook_add(UC_HOOK_INSN, self.on_out, None, 1, 0, X.UC_X86_INS_OUT)
-        self.mu.hook_add(UC_HOOK_INSN, lambda uc, port, size, ud: 0, None, 1, 0, X.UC_X86_INS_IN)
+        self.mu.hook_add(UC_HOOK_INSN, self.on_in, None, 1, 0, X.UC_X86_INS_IN)
+        self.nin = 0
         self.dirty = False
 
     def on_out(self, uc, port, size, v, ud):
         # The port writes, in order, a word as two bytes (as the port's asm_out16)
         for i in range(size): self.outs.append(((port + i) & 0xFFFF) << 8 | (v >> 8 * i) & 0xFF)
+
+    def on_in(self, uc, port, size, ud):
+        # Every IN reads 0 but the display status ports (3DAh colour, 3BAh mono),
+        # which follow a retrace pattern counted per case: three reads out of retrace, three in (bit 3
+        # on 3DAh, bit 7 on 3BAh), so a wait for the retrace ends; each read is logged among the port writes
+        # (port | 10000h), so a wait loop removed or changed shows (fuzzhost.c the same)
+        v = 0
+        if port in (0x3DA, 0x3BA):
+            on, off = (0x08, 0x80) if port == 0x3DA else (0x80, 0x08)
+            v = on if (self.nin // 3) % 2 else off   # the other bit in the opposite phase: a wait on the wrong bit ends elsewhere
+            self.nin += 1
+        self.outs.append(((port | 0x10000) << 8) | v)
+        return v
 
     def on_int(self, uc, n, ud):
         self.intr = n
@@ -140,6 +154,7 @@ class Dos:
         mu.reg_write(X.UC_X86_REG_CS, seg + LOAD)
         self.intr = None
         self.outs = []
+        self.nin = 0
         status = 'ret'
         try:
             mu.emu_start((seg + LOAD) * 16 + off, stop, count=600_000_000)
