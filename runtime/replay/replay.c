@@ -754,7 +754,10 @@ static void dump_far(unsigned char far *p, uint32 n)
    at srand + 7 (TC++ 1.01's CM.LIB, checked against UW2.EXE; profiles/borland-tc101). */
 static uint32 rand_seed(void)
 {
-#ifdef __TURBOC__
+#ifdef RP_RAND_SEED
+    /* a game with a generator of its own (BUMPY: RANDOM.ASM's state words), in both builds */
+    return RP_RAND_SEED();
+#elif defined(__TURBOC__)
     unsigned char far *code = (unsigned char far *)srand;
     unsigned off = code[7] | code[8] << 8;
     return *(uint32 *)off;
