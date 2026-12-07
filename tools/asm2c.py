@@ -191,7 +191,7 @@ def parse(path):
     lines = open(os.path.join(root, path), encoding='latin1').read().split('\n')
     text = '\n'.join(lines)
     target = re.search(r'/\*\s*target:\s*(\w+)\s*\*/', text).group(1)
-    items = []; incode = False; pending = []; block = []
+    items = []; incode = False; nested = None; pending = []; block = []
     # names declared in DGROUP's data (an extrn inside _DATA or .data): C objects in the port,
     # which an operand naming one cannot reach through a segment register (emit)
     indata = False; dgroup = set()
@@ -213,6 +213,14 @@ def parse(path):
             continue
         if re.match(r'\w+_TEXT\s+ends\b', s, re.I) or re.match(r'\.(data|data\?|fardata|fardata\?|const|stack)\b', s, re.I):
             incode = False; continue
+        # another segment opened inside the code segment (BUMPY's SPRITES: `_DATA segment`, its
+        # extrns, `_DATA ends`): no code until it ends
+        mseg = re.match(r'(\w+)\s+segment\b', s, re.I)
+        if mseg and not mseg.group(1).upper().endswith('_TEXT'):
+            nested = mseg.group(1).upper(); continue
+        if nested:
+            if re.match(re.escape(nested) + r'\s+ends\b', s, re.I): nested = None
+            continue
         if not s:
             if comment.strip() or raw.strip().startswith(';'): block.append(comment.rstrip())
             else: block = []
@@ -330,6 +338,17 @@ def layout(path, exe, hdr):
                         addr += 2
                         it.src = re.sub(r'^\s*' + re.escape(it.src.split()[0]), 'jmp', it.src, count=1)
                         continue
+                if want == 'call' and got == 'push' and ins.op_count == 1 and ins.op_kind(0) == OK_.REGISTER \
+                        and ins.op_register(0) == I.Register.CS and 'far' in it.src.lower():
+                    # TASM's `call far ptr` to a proc of the same segment: push cs, then a near
+                    # call (translated together as the far call, far_by_push below)
+                    pc = Item('ins', it.line, 'push cs', 'TASM: the far call\'s CS, pushed by hand')
+                    pc.ins = ins; pc.co = it.co; pc.len = ins.len; pc.addr = addr; pc.pos = pos
+                    pc.labels = [p for p in pend if p.addr == addr]
+                    pend = [p for p in pend if p.addr != addr]
+                    out.append(pc)
+                    addr += ins.len
+                    continue
                 if want != got and not (want == 'nop' and got == 'xchg'):
                     die(f'{path}:{it.line}: source says {want}, the bytes at {addr:04X} are {FMT.format(ins)}')
             it.kind = 'ins'
