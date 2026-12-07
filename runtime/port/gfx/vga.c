@@ -1,5 +1,6 @@
 /* vga.c: replaces the VGA (Exhume's docs/port.md, "The platform layer"; first written for
    UW2Decomp's port). The parts UW2 uses, which are most of what a mode 13h or mode X game uses:
+   (and, for BUMPY, the 16-colour planar mode 0Dh: its scan-out and write mode 2)
    256 KB of video memory in four planes, the sequencer (map mask, memory mode), the graphics
    controller (set/reset, logical function, read map, write mode, bit mask), the latches, the
    CRT controller (display start, offset, maximum scan line, line compare), the attribute
@@ -29,6 +30,22 @@ void vga_set_mode(int m)
 {
     int i;
     mode = m;
+    if (m == 0x0D) {
+        /* 320 by 200 in 16 colours, four planes (BUMPY's EGA and VGA modes): the registers a
+           game of that mode reads or relies on, the BIOS's 200-line palette registers, memory
+           cleared. Double scanning is given as a maximum scan line of 1 (200 rows of 2). */
+        static const uint8_t pal[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17 };
+        seq[2] = 0x0F; seq[4] = 0x06;
+        memset(gc, 0, sizeof gc);
+        gc[6] = 0x05; gc[7] = 0x0F; gc[8] = 0xFF;
+        memset(crtc, 0, sizeof crtc);
+        crtc[0x01] = 0x27; crtc[0x07] = 0x1F; crtc[0x09] = 0x01; crtc[0x12] = 0x8F;
+        crtc[0x13] = 0x14; crtc[0x17] = 0xE3; crtc[0x18] = 0xFF;
+        memcpy(attr, pal, 16);
+        attr[0x10] = 0x01; attr[0x12] = 0x0F; attr[0x13] = 0; attr[0x14] = 0;
+        for (i = 0; i < 4; i++) memset(mem[i], 0, sizeof mem[i]);
+        return;
+    }
     if (m != 0x13) return;
     seq[2] = 0x0F; seq[4] = 0x0E;
     memset(gc, 0, sizeof gc);
@@ -204,7 +221,8 @@ void vga_write(uint16_t off, uint8_t v)
         uint8_t d;
         if (!(mask & (1 << p))) continue;
         if (wm == 1) { mem[p][off] = latch[p]; continue; }
-        d = (gc[1] & (1 << p)) ? ((gc[0] & (1 << p)) ? 0xFF : 0) : v;
+        if (wm == 2) d = (v & (1 << p)) ? 0xFF : 0;    /* write mode 2: the value is a colour */
+        else d = (gc[1] & (1 << p)) ? ((gc[0] & (1 << p)) ? 0xFF : 0) : v;
         switch (fn) {
         case 1: d &= latch[p]; break;
         case 2: d |= latch[p]; break;
@@ -293,6 +311,23 @@ static void scan(uint8_t *pix, int *w, int *h, uint8_t rgb6[768], int latched)
     memcpy(rgb6, dac, sizeof dac);
     *w = 320;
     *h = rows > 480 ? 480 : rows;
+    if (mode == 0x0D) {
+        /* planar 16 colours: a pixel is one bit of each plane, most significant bit first,
+           through the palette registers (and the colour select register) to a DAC index */
+        addr = start;
+        for (y = 0; y < *h; y++) {
+            for (x = 0; x < 320; x++) {
+                unsigned a = (addr + ((unsigned)x >> 3)) & 0xFFFF, bit = 7 - ((unsigned)x & 7), c;
+                c = ((mem[0][a] >> bit) & 1) | ((mem[1][a] >> bit) & 1) << 1
+                    | ((mem[2][a] >> bit) & 1) << 2 | ((mem[3][a] >> bit) & 1) << 3;
+                c = attr[c & attr[0x12] & 15] & 0x3F;
+                if (attr[0x10] & 0x80) c = (c & 0x0F) | (attr[0x14] & 3) << 4;
+                pix[y * 320 + x] = (uint8_t)(c | (attr[0x14] & 0x0C) << 4);
+            }
+            addr += pitch;
+        }
+        return;
+    }
     if (mode != 0x13) { memset(pix, 0, (size_t)*w * (size_t)*h); return; }
     if (seq[4] & 8) {           /* chained: mode 13h as the BIOS set it */
         for (y = 0; y < *h; y++)
