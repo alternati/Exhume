@@ -1289,6 +1289,15 @@ static void snd_check_out(void)
 #endif
 }
 
+/* whether this run replays (portable.h): the hook of a routine that reads the world by itself
+   (a menu that polls the keyboard in assembly) then takes its result from the recording and
+   leaves the routine out */
+int far rp_replaying(void)
+{
+    rp_start();
+    return rp_mode == RP_REPLAY;
+}
+
 void far rp_joy(void)
 {
     struct Stream *p;

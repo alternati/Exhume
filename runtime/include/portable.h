@@ -251,7 +251,10 @@ void far rp_checkpoint(int n);
    effects timer): in DOS f itself, so the driver calls it at any instruction; under REPLAY and
    in the port, the replay code runs it instead, at reads of the game clock, as often as the
    driver's DDA would have by then, so that its effect on the game's state lands at the same
-   point in two runs. Both are the original tokens under Turbo C. */
+   point in two runs. Both are the original tokens under Turbo C. rp_replaying() says whether
+   this run replays: a game whose input is a whole routine (BUMPY's start-up menus, which poll
+   the keyboard inside assembly) records the routine's result with SND_READ and, replaying,
+   does not run the routine at all. */
 #if defined(__TURBOC__) && !defined(REPLAY)
 #define SND_READ(drv, x) (x)
 #define SLAVE_TIMER(f)  f
@@ -259,6 +262,7 @@ void far rp_checkpoint(int n);
 typedef void (far *RpTimerFn)(void);
 void far rp_sound_at(int drv);
 unsigned far rp_sound(int drv, unsigned v);
+int far rp_replaying(void);
 RpTimerFn far rp_slave_timer(RpTimerFn f, unsigned hz);
 #define SND_READ(drv, x) (rp_sound_at(drv), rp_sound(drv, x))
 #define SLAVE_TIMER(f)  rp_slave_timer(f, SLAVE_TIMER_HZ)
