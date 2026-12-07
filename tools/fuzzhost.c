@@ -97,9 +97,9 @@ int fuzz_vector(const char *kind, unsigned char *block);
 static int hexval(int c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
 
 /* The port writes a case makes, in order (port << 8 | value), for fuzzasm */
-static uint32_t outs[4096];
+static uint32_t outs[1 << 17];
 static int nouts;
-static void log_out(uint16_t port, uint8_t v) { if (nouts < 4096) outs[nouts++] = (uint32_t)port << 8 | v; }
+static void log_out(uint16_t port, uint8_t v) { if (nouts < (1 << 17)) outs[nouts++] = (uint32_t)port << 8 | v; }
 static int in_zero(uint16_t port) { (void)port; return 0; }
 
 int main(int argc, char **argv)
