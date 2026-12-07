@@ -81,7 +81,11 @@ mkdirSync(out, { recursive: true });
 const stage = mkdtempSync(join(tmpdir(), "exhume-replay-"));
 cpSync(data, stage, { recursive: true, filter: s => !skip.some(t => s.includes(t)) });
 cpSync(exe, join(stage, exeName));
-if (replay) cpSync(replay, join(stage, "REPLAY.IN"));
+// read and written, not cpSync: a session may be a link (a project's tests/replay/NAME.rec to its recording).
+// cpSync copies a link as a link by default; DOSBox-X, on the host's file system, follows it,
+// but js-dos's bundle of the stage has no file there, so the build did not replay and sat at
+// the game's first prompt until the timeout (BUMPY: `golden --check --backend jsdos`).
+if (replay) writeFileSync(join(stage, "REPLAY.IN"), readFileSync(replay));
 if (cfg) {
   if (!cfgPath) { console.error("replaydos: --cfg needs --cfg-path"); process.exit(2); }
   cpSync(cfg, join(stage, ...cfgPath.split(/[\\/]/)));
