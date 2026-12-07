@@ -478,6 +478,8 @@ static inline uint32_t asm_glue_retf(void) { SP = (uint16_t)(SP + 4); return ASM
 /* Ports. */
 uint8_t asm_in8(uint16_t port);
 void asm_out8(uint16_t port, uint8_t v);
+extern void (*asm_out_hook)(uint16_t port, uint8_t v);   /* each OUT, before it is done (a port-write log) */
+extern int (*asm_in_hook)(uint16_t port);               /* an IN's answer, or -1 for the machine's */
 void asm_out16(uint16_t port, uint16_t v);
 
 /* The string instructions' step. */

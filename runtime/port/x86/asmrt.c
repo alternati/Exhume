@@ -304,18 +304,25 @@ void asm_restore(const struct asm_state *s)
     CF = s->cf; ZF = s->zf; SF = s->sf; OF = s->of; DF = s->df;
 }
 
+/* Optional hooks on the translated code's port I/O (asmrt.h): a port-write log, or a harness that
+   gives every IN a fixed answer (tools/fuzzhost.c: fuzzasm's DOS side reads 0 from every port). */
+void (*asm_out_hook)(uint16_t port, uint8_t v);
+int (*asm_in_hook)(uint16_t port);
+
 uint8_t asm_in8(uint16_t port)
 {
+    if (asm_in_hook) { int v = asm_in_hook(port); if (v >= 0) return (uint8_t)v; }
     return port_inb(port);
 }
 
 void asm_out8(uint16_t port, uint8_t v)
 {
+    if (asm_out_hook) asm_out_hook(port, v);
     port_outb(port, v);
 }
 
 void asm_out16(uint16_t port, uint16_t v)
 {
-    port_outb(port, (uint8_t)v);
-    port_outb((uint16_t)(port + 1), (uint8_t)(v >> 8));
+    asm_out8(port, (uint8_t)v);
+    asm_out8((uint16_t)(port + 1), (uint8_t)(v >> 8));
 }

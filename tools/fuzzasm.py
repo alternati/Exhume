@@ -102,9 +102,14 @@ class Dos:
         self.mu.mem_map(0, MEMTOP)
         self.mu.mem_write(0, self.pristine)
         self.mu.hook_add(UC_HOOK_INTR, self.on_int)
-        self.mu.hook_add(UC_HOOK_INSN, lambda uc, port, size, v, ud: None, None, 1, 0, X.UC_X86_INS_OUT)
+        self.outs = []
+        self.mu.hook_add(UC_HOOK_INSN, self.on_out, None, 1, 0, X.UC_X86_INS_OUT)
         self.mu.hook_add(UC_HOOK_INSN, lambda uc, port, size, ud: 0, None, 1, 0, X.UC_X86_INS_IN)
         self.dirty = False
+
+    def on_out(self, uc, port, size, v, ud):
+        # The port writes, in order, a word as two bytes (as the port's asm_out16)
+        for i in range(size): self.outs.append(((port + i) & 0xFFFF) << 8 | (v >> 8 * i) & 0xFF)
 
     def on_int(self, uc, n, ud):
         self.intr = n
@@ -133,6 +138,7 @@ class Dos:
             mu.reg_write(u, r[k] | (0x2 if k == 'flags' else 0))
         mu.reg_write(X.UC_X86_REG_CS, seg + LOAD)
         self.intr = None
+        self.outs = []
         status = 'ret'
         try:
             mu.emu_start((seg + LOAD) * 16 + off, stop, count=600_000_000)
@@ -188,9 +194,12 @@ class Port:
         base = {}
         for lin, b in mem:
             for i, v in enumerate(b): base[lin + i] = v
+        self.outs = []
         while True:
             l = self.p.stdout.readline()
             if l.startswith('E') or not l: break
+            if l.startswith('O'):
+                _, a, v = l.split(); self.outs.append(int(a, 16) << 8 | int(v, 16)); continue
             _, a, h = l.split()
             a = int(a, 16); b = bytes.fromhex(h)
             for i, v in enumerate(b): mem_out[a + i] = v
@@ -245,11 +254,12 @@ class T:
     random generator and the case number giving registers and memory), and what to compare."""
 
     def __init__(self, name, seg, off, call, gen, port=None, regs=GPR, flags=ALLFLAGS, what='',
-                 mem=True, ignore=(), note='', heavy=False):
+                 mem=True, ignore=(), note='', heavy=False, ports=False):
         self.name, self.seg, self.off, self.call, self.gen = name, seg, off, call, gen
         self.port = port or call
         self.regs, self.flags, self.what, self.mem = regs, flags, what, mem
         self.ignore, self.note, self.heavy = ignore, note, heavy
+        self.ports = ports      # Compare the port writes too (OUT, in order, value for value)
 
 
 # ---- running ---------------------------------------------------------------------------------
@@ -389,6 +399,10 @@ def main(argv):
             sp_end = d[1]['ss'] * 16 + (d[1]['esp'] & 0xFFFF)
             if any(not (d[1]['ss'] * 16 <= x < sp_end) for x in d[2]): wrote += 1
             why = compare(t, regs, mem, d, p)
+            if not why and t.ports and dos.outs != port.outs:
+                n_ = next((i for i in range(min(len(dos.outs), len(port.outs))) if dos.outs[i] != port.outs[i]), min(len(dos.outs), len(port.outs)))
+                f_ = lambda o: ' '.join(f'{x >> 8:x}<{x & 0xFF:02x}' for x in o[n_:n_ + 4]) or 'none'
+                why = f'port writes: {len(dos.outs)} against {len(port.outs)}, from write {n_} (DOS {f_(dos.outs)}; port {f_(port.outs)})'
             if why:
                 bad += 1
                 if first is None:

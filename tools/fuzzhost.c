@@ -96,6 +96,12 @@ int fuzz_vector(const char *kind, unsigned char *block);
 
 static int hexval(int c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
 
+/* The port writes a case makes, in order (port << 8 | value), for fuzzasm */
+static uint32_t outs[4096];
+static int nouts;
+static void log_out(uint16_t port, uint8_t v) { if (nouts < 4096) outs[nouts++] = (uint32_t)port << 8 | v; }
+static int in_zero(uint16_t port) { (void)port; return 0; }
+
 int main(int argc, char **argv)
 {
     static char line[1 << 21];
@@ -108,6 +114,8 @@ int main(int argc, char **argv)
         R[i].saved = malloc(R[i].size);
         memcpy(R[i].saved, R[i].p, R[i].size);
     }
+    asm_out_hook = log_out;         /* fuzzasm compares the routine's port writes (`O port value` lines) */
+    asm_in_hook = in_zero;          /* and every IN reads 0, as on fuzzasm's DOS side */
     printf("READY\n");
     fflush(stdout);
     while (fgets(line, sizeof line, stdin)) {
@@ -158,6 +166,8 @@ int main(int argc, char **argv)
                     putchar('\n');
                 }
             }
+            for (i = 0; i < nouts; i++) printf("O %x %x\n", outs[i] >> 8, outs[i] & 0xFF);
+            nouts = 0;
             printf("E\n");
             fflush(stdout);
         }
