@@ -66,11 +66,14 @@ root = None
 EXE = None
 MODULES, MODTAB, CODESEGS, OVERRIDES, HANDWRITTEN, PATCH_OVERRIDDEN, EXTERNS = [], None, {}, {}, {}, set(), {}
 DGROUP_PARA = None
+# the spec's DGROUP = 'window' (BUMPY): the port keeps DGROUP as a 64 KB window of the emulated
+# machine (asmrt.h's ASM_DGROUP_WINDOW), so DGROUP's segment and offsets are translated as they are
+DGROUP_WINDOW = False
 
 
 def configure(cfg):
     """Read the project's spec ([asm2c] spec) into this module's tables."""
-    global root, EXE, MODULES, MODTAB, CODESEGS, OVERRIDES, HANDWRITTEN, PATCH_OVERRIDDEN, EXTERNS, DGROUP_PARA, TARGETS
+    global root, EXE, MODULES, MODTAB, CODESEGS, OVERRIDES, HANDWRITTEN, PATCH_OVERRIDDEN, EXTERNS, DGROUP_PARA, TARGETS, DGROUP_WINDOW
     a = portcfg.asm2c(cfg)
     if not a.spec: sys.exit('asm2c.py: [asm2c] spec is not set')
     m = portcfg.load_module(a.spec, 'asm2c_spec')
@@ -78,6 +81,7 @@ def configure(cfg):
     MODULES = m.MODULES; MODTAB = m.MODTAB; CODESEGS = m.CODESEGS; OVERRIDES = m.OVERRIDES
     HANDWRITTEN = m.HANDWRITTEN; PATCH_OVERRIDDEN = set(getattr(m, 'PATCH_OVERRIDDEN', ()))
     EXTERNS = getattr(m, 'EXTERNS', {})
+    DGROUP_WINDOW = getattr(m, 'DGROUP', None) == 'window'
     if a.overrides:             # [asm2c] overrides: the project's own file of them
         if not os.path.exists(a.overrides): sys.exit(f'asm2c.py: [asm2c] overrides: no {a.overrides}')
         o = portcfg.load_module(a.overrides, 'asm2c_overrides')
@@ -106,6 +110,10 @@ CCOND = {CC.O: ('OF', OF_), CC.NO: ('!OF', OF_), CC.B: ('CF', CF_), CC.AE: ('!CF
 SYN = {'retn': 'ret', 'xlatb': 'xlat', 'sal': 'shl', 'jc': 'jb', 'jnc': 'jae', 'jnb': 'jae', 'jz': 'je', 'jnz': 'jne',
        'jna': 'jbe', 'jnbe': 'ja', 'jnae': 'jb', 'jpe': 'jp', 'jpo': 'jnp', 'jnge': 'jl', 'jnl': 'jge', 'jng': 'jle',
        'jnle': 'jg', 'loopz': 'loope', 'loopnz': 'loopne', 'int3': 'int'}
+# a conditional jump and its opposite, for TASM's JUMPS (a jcc out of short range assembles as
+# the opposite jcc over a near jmp)
+INV_JCC = {a: b for x, y in [('je', 'jne'), ('jb', 'jae'), ('jbe', 'ja'), ('jl', 'jge'), ('jle', 'jg'),
+                             ('js', 'jns'), ('jo', 'jno'), ('jp', 'jnp')] for a, b in ((x, y), (y, x))}
 
 
 def die(msg):
@@ -305,6 +313,20 @@ def layout(path, exe, hdr):
                     addr += 1
                     it.ins = None
                     continue
+                want = SYN.get(want, want)
+                if want in INV_JCC and got == INV_JCC[want] and ins.len == 2 and ins.near_branch16 == addr + 5:
+                    # TASM's JUMPS: the source's jcc is out of short range, so TASM wrote the opposite
+                    # jcc over a near jmp to the target: both run, the first as its own instruction
+                    nxt = I.Decoder(16, exe[pos + 2:pos + 18], ip=addr + 2).decode()
+                    if MN[nxt.mnemonic] == 'jmp' and nxt.len == 3:
+                        inv = Item('ins', it.line, f'{got} $+5', f'TASM JUMPS: the opposite of the source\'s {want}, over the jmp')
+                        inv.ins = ins; inv.co = it.co; inv.len = 2; inv.addr = addr; inv.pos = pos
+                        inv.labels = [p for p in pend if p.addr == addr]
+                        pend = [p for p in pend if p.addr != addr]
+                        out.append(inv)
+                        addr += 2
+                        it.src = re.sub(r'^\s*' + re.escape(it.src.split()[0]), 'jmp', it.src, count=1)
+                        continue
                 if want != got and not (want == 'nop' and got == 'xchg'):
                     die(f'{path}:{it.line}: source says {want}, the bytes at {addr:04X} are {FMT.format(ins)}')
             it.kind = 'ins'
@@ -453,7 +475,7 @@ class Ctx:
             p = s.it.pos + co.immediate_offset
             if p in s.mod['rel']:
                 if co.immediate_size != 2: die(f"{s.mod['path']}:{s.it.line}: a relocated immediate not a word")
-                if v == DGROUP_PARA: die(f"{s.mod['path']}:{s.it.line}: DGROUP's segment: the port has no DGROUP segment (OVERRIDES)")
+                if v == DGROUP_PARA and not DGROUP_WINDOW: die(f"{s.mod['path']}:{s.it.line}: DGROUP's segment: the port has no DGROUP segment (OVERRIDES)")
                 return f'(uint16_t)(0x{v:04X} + PORT_LOAD_SEG)'
         return f'0x{v:X}'
 
@@ -618,8 +640,9 @@ def emit(mod, it, patched, entries):
         return [f'asm_halt_at(0x{seg:04X}, 0x{it.addr:04X}, "int 3, the debugger break");']
     key = (mod['name'], it.addr)
     if key in OVERRIDES: return OVERRIDES[key][0].split('\n')
-    if 'DGROUP:' in it.src: die(f"{mod['path']}:{it.line}: a DGROUP offset: the port's DGROUP is C objects (OVERRIDES)")
-    for n in DGROUP_NAMES.get(mod['path'], ()):
+    if DGROUP_WINDOW: pass
+    elif 'DGROUP:' in it.src: die(f"{mod['path']}:{it.line}: a DGROUP offset: the port's DGROUP is C objects (OVERRIDES)")
+    for n in (() if DGROUP_WINDOW else DGROUP_NAMES.get(mod['path'], ())):
         if re.search(r'(?<![\w@$?])' + re.escape(n) + r'(?![\w@$?])', it.src):
             die(f"{mod['path']}:{it.line}: {n} is DGROUP data: the port's DGROUP is C objects (OVERRIDES)")
     # a patched opcode byte

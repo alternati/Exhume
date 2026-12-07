@@ -101,33 +101,55 @@ extern uint8_t CF, ZF, SF, OF, DF;
 extern uint8_t *asm_vga_base;
 #define ASM_VGA(q) ((uintptr_t)(q) - (uintptr_t)asm_vga_base < 0x10000u)
 #define ASM_VGA_OFF(q) ((uint16_t)((uintptr_t)(q) - (uintptr_t)asm_vga_base))
+/* DGROUP as a window (a project whose asmgame.h defines ASM_DGROUP_WINDOW; BUMPY): the program's
+   assembly reaches near data at DS: offsets, and the same variables are C objects of the game's
+   C in the port. asm_segbase gives DGROUP's paragraph the address asm_dg_base (a 64 KB block
+   that holds nothing itself), and an access there goes, a byte at a time, to the project's
+   asm_dg_read and asm_dg_write, which send each offset to the C object at it, or to the rest
+   of DGROUP's bytes. */
+#ifdef ASM_DGROUP_WINDOW
+extern uint8_t *asm_dg_base;
+uint8_t asm_dg_read(uint16_t off);
+void asm_dg_write(uint16_t off, uint8_t v);
+#define ASM_DG(q) ((uintptr_t)(q) - (uintptr_t)asm_dg_base < 0x10000u)
+#define ASM_DG_OFF(q) ((uint16_t)((uintptr_t)(q) - (uintptr_t)asm_dg_base))
+#else
+#define ASM_DG(q) 0
+#define ASM_DG_OFF(q) 0
+#define asm_dg_read(o) 0
+#define asm_dg_write(o, v) ((void)0)
+#endif
 static inline uint8_t rb(const uint8_t *p, uint32_t a)
 {
     const uint8_t *q = p + (uint16_t)a;
+    if (ASM_DG(q)) return asm_dg_read(ASM_DG_OFF(q));
     if (ASM_VGA(q)) return vga_read(ASM_VGA_OFF(q));
     return *q;
 }
 static inline uint16_t rw(const uint8_t *p, uint32_t a)
 {
     const uint8_t *q = p + (uint16_t)a;
+    if (ASM_DG(q)) return (uint16_t)(asm_dg_read(ASM_DG_OFF(q)) | asm_dg_read((uint16_t)(ASM_DG_OFF(q) + 1)) << 8);
     if (ASM_VGA(q)) return (uint16_t)(vga_read(ASM_VGA_OFF(q)) | vga_read((uint16_t)(ASM_VGA_OFF(q) + 1)) << 8);
     return (uint16_t)(q[0] | q[1] << 8);
 }
 static inline uint32_t rd(const uint8_t *p, uint32_t a)
 {
     const uint8_t *q = p + (uint16_t)a;
-    if (ASM_VGA(q)) return (uint32_t)rw(p, a) | (uint32_t)rw(p, a + 2) << 16;
+    if (ASM_DG(q) || ASM_VGA(q)) return (uint32_t)rw(p, a) | (uint32_t)rw(p, a + 2) << 16;
     return (uint32_t)q[0] | (uint32_t)q[1] << 8 | (uint32_t)q[2] << 16 | (uint32_t)q[3] << 24;
 }
 static inline void wb(uint8_t *p, uint32_t a, uint8_t v)
 {
     uint8_t *q = p + (uint16_t)a;
+    if (ASM_DG(q)) { asm_dg_write(ASM_DG_OFF(q), v); return; }
     if (ASM_VGA(q)) { vga_write(ASM_VGA_OFF(q), v); return; }
     *q = v;
 }
 static inline void ww(uint8_t *p, uint32_t a, uint16_t v)
 {
     uint8_t *q = p + (uint16_t)a;
+    if (ASM_DG(q)) { asm_dg_write(ASM_DG_OFF(q), (uint8_t)v); asm_dg_write((uint16_t)(ASM_DG_OFF(q) + 1), (uint8_t)(v >> 8)); return; }
     if (ASM_VGA(q)) { vga_write(ASM_VGA_OFF(q), (uint8_t)v); vga_write((uint16_t)(ASM_VGA_OFF(q) + 1), (uint8_t)(v >> 8)); return; }
     q[0] = (uint8_t)v;
     q[1] = (uint8_t)(v >> 8);
@@ -135,7 +157,7 @@ static inline void ww(uint8_t *p, uint32_t a, uint16_t v)
 static inline void wd(uint8_t *p, uint32_t a, uint32_t v)
 {
     uint8_t *q = p + (uint16_t)a;
-    if (ASM_VGA(q)) { ww(p, a, (uint16_t)v); ww(p, a + 2, (uint16_t)(v >> 16)); return; }
+    if (ASM_DG(q) || ASM_VGA(q)) { ww(p, a, (uint16_t)v); ww(p, a + 2, (uint16_t)(v >> 16)); return; }
     q[0] = (uint8_t)v;
     q[1] = (uint8_t)(v >> 8);
     q[2] = (uint8_t)(v >> 16);
