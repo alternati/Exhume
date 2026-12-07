@@ -135,7 +135,7 @@ class Dos:
         self.intr = None
         status = 'ret'
         try:
-            mu.emu_start((seg + LOAD) * 16 + off, stop, count=50_000_000)
+            mu.emu_start((seg + LOAD) * 16 + off, stop, count=600_000_000)
         except UcError as e:
             status = f'error {e}'
         if self.intr is not None:
