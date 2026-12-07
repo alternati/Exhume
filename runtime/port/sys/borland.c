@@ -770,15 +770,22 @@ unsigned char inportb(unsigned port) { return port_inb(port & 0xFFFF); }
 void outport(unsigned port, unsigned v) { port_outb(port & 0xFFFF, v & 0xFF); port_outb((port + 1) & 0xFFFF, (v >> 8) & 0xFF); }
 unsigned inport(unsigned port) { return port_inb(port & 0xFFFF) | (unsigned)port_inb((port + 1) & 0xFFFF) << 8; }
 
+/* The PC's port B (61h): the speaker gate and the timer's gate in bits 0-1. A read gives back the
+   last value written, as on a PC (and in emu2), so a read-modify-write (in al,61h; and al,0FCh;
+   out 61h,al) writes the same value as in DOS (BUMPY's speaker; it read FFh before). */
+static uint8_t port_b;
+
 void port_outb(unsigned port, uint8_t v)
 {
     if (port >= 0x3C0 && port <= 0x3DF) { vga_outb(port, v); return; }
+    if (port == 0x61) { port_b = v; return; }
     port_log("out %03Xh, %02Xh ignored\n", port, v);
 }
 
 uint8_t port_inb(unsigned port)
 {
     if (port >= 0x3C0 && port <= 0x3DF) return vga_inb(port);
+    if (port == 0x61) return port_b;
     port_log("in %03Xh ignored\n", port);
     return 0xFF;
 }

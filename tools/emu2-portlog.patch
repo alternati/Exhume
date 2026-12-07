@@ -1,0 +1,34 @@
+diff --git a/src/main.c b/src/main.c
+index c40d330..d410331 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -39,8 +39,29 @@ uint8_t read_port(unsigned port)
+     return 0xFF;
+ }
+ 
++/* EMU2_PORTLOG=FILE (Exhume, tools/emu2-portlog.patch): every OUT to a sound device, one line each,
++   "DEVICE PORT VALUE" in hex, as BUMPY's port writes them (src/port/sys/portlog.c): spk (42h, 43h,
++   61h), adlib (388h, 389h), mpu (330h, 331h). */
++static void portlog(unsigned port, uint8_t value)
++{
++    static FILE *f;
++    static int init;
++    const char *d = port == 0x42 || port == 0x43 || port == 0x61 ? "spk"
++                  : port == 0x388 || port == 0x389 ? "adlib" : port == 0x330 || port == 0x331 ? "mpu" : 0;
++    if(!init)
++    {
++        const char *p = getenv("EMU2_PORTLOG");
++        init = 1;
++        if(p && *p && (f = fopen(p, "w")) != 0)
++            setvbuf(f, 0, _IOLBF, 0);
++    }
++    if(f && d)
++        fprintf(f, "%s %X %02X\n", d, port, value);
++}
++
+ void write_port(unsigned port, uint8_t value)
+ {
++    portlog(port, value);
+     if(port >= 0x40 && port <= 0x43)
+         port_timer_write(port, value);
+     else if(port == 0x03D4 || port == 0x03D5)

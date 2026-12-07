@@ -6,13 +6,14 @@
 # the later programs of the same run read it. tools/dosbackend.mjs uses only this patched build.
 # Needs git, make and a C compiler. Safe to run again.      usage: sh tools/setup-emu2.sh
 set -e
-here=$(cd "$(dirname "$0")" && pwd); dir="$here/emu2"; patch="$here/emu2-date.patch"
+here=$(cd "$(dirname "$0")" && pwd); dir="$here/emu2"; patch="$here/emu2-date.patch"; plog="$here/emu2-portlog.patch"
 commit=9d8698d06e67359bc8b230c2d19d5b1503e60819
 [ -d "$dir/.git" ] || git clone -q https://github.com/dmsc/emu2 "$dir"
 cd "$dir"
-if [ "$(git rev-parse HEAD)" != "$commit" ] || ! git diff | cmp -s - "$patch"; then
+cat "$patch" "$plog" > .exhume-want
+if [ "$(git rev-parse HEAD)" != "$commit" ] || ! git diff | cmp -s - .exhume-want; then
   git cat-file -e "$commit^{commit}" 2>/dev/null || git fetch -q origin
-  git checkout -q -f "$commit"; git apply "$patch"
+  git checkout -q -f "$commit"; git apply "$patch"; git apply "$plog"
 fi
 make -s >/dev/null 2>&1 || { echo "emu2: the build failed (run make in tools/emu2 to see why)"; exit 1; }
-echo "emu2: tools/emu2/emu2 (dmsc/emu2 at $(git rev-parse --short HEAD), with tools/emu2-date.patch)"
+echo "emu2: tools/emu2/emu2 (dmsc/emu2 at $(git rev-parse --short HEAD), with tools/emu2-date.patch and tools/emu2-portlog.patch: EMU2_PORTLOG=FILE logs every OUT to a sound device)"
