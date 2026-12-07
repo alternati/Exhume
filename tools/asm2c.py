@@ -223,13 +223,16 @@ def parse(path):
         m = re.match(r'(\w+)\s+proc\b', s, re.I)
         if m:
             it = Item('label', no, s); it.name = m.group(1); it.block = block; items.append(it); block = []; continue
+        # a constant (TASM's `name = value` or `name equ value` inside the code: BUMPY's stack
+        # argument offsets, `a_n = 4`): no bytes
+        if re.match(r'\w+\s*=\s*', s) or re.match(r'\w+\s+equ\s+(?!\$\+)', s, re.I): continue
         m = re.match(r'(\w+)\s+equ\s+\$\+(\d+)$', s, re.I)
         if m:
             it = Item('label', no, s); it.name = m.group(1); it.plus = int(m.group(2)); it.block = []; items.append(it); continue
         m = re.match(r'(\w+)\s+label\b', s, re.I)
         if m:
             it = Item('label', no, s); it.name = m.group(1); it.block = block; items.append(it); block = []; continue
-        m = re.match(r'(\w+):\s*(.*)$', s)
+        m = re.match(r'([\w@$?]+):\s*(.*)$', s)      # @@name: TASM's LOCALS
         if m:
             it = Item('label', no, s); it.name = m.group(1); it.block = block; items.append(it); block = []
             s = m.group(2).strip()
@@ -345,6 +348,18 @@ def layout(path, exe, hdr):
             out.append(it)
             addr += it.len; k += 1; continue
         die('item kind ' + it.kind)
+    # `push cs` then `call near ptr` a far proc of the same segment (BUMPY's GFXTEXT): a far call
+    # the source spells by hand. The callee returns with retf, so it is translated as a far call
+    # (the pushed CS taken back first, asm_callf pushing it again with the return offset).
+    prev = None
+    for x in out:
+        if x.kind != 'ins' or x.ins is None: continue
+        if prev is not None and MN[prev.ins.mnemonic] == 'push' and prev.ins.op_count == 1 \
+                and prev.ins.op_kind(0) == OK_.REGISTER and prev.ins.op_register(0) == I.Register.CS \
+                and MN[x.ins.mnemonic] == 'call' and x.ins.op_kind(0) == OK_.NEAR_BRANCH16 \
+                and prev.addr + prev.len == x.addr:
+            x.far_by_push = True
+        prev = x
     # A jump into the middle of an instruction (`L5EE9 equ $+1` after a `test ax,0FBD1h` whose
     # immediate runs as `sar bx,1`): the bytes from the target on are decoded as instructions of
     # their own until they meet the module's instruction stream again, and translated as well.
@@ -794,7 +809,11 @@ def emit(mod, it, patched, entries):
     elif m == 'popf': L.append('asm_set_flags(pop16());')
     elif m == 'call':
         k = ins.op_kind(0)
-        if k == OK_.NEAR_BRANCH16:
+        if k == OK_.NEAR_BRANCH16 and getattr(it, 'far_by_push', False):
+            note_hand(seg, ins.near_branch16)
+            L.append(f'SP = (uint16_t)(SP + 2);   /* the push cs before: a far call by hand */')
+            L.append(f'if ((c = asm_callf(ASM_JMP(0x{seg:04X}, 0x{ins.near_branch16:04X}), 0x{seg:04X} + PORT_LOAD_SEG, 0x{nxt:04X})) != 0) return c;')
+        elif k == OK_.NEAR_BRANCH16:
             note_hand(seg, ins.near_branch16)
             L.append(f'if ((c = asm_call(ASM_JMP(0x{seg:04X}, 0x{ins.near_branch16:04X}), 0x{nxt:04X})) != 0) return c;')
         elif k == OK_.FAR_BRANCH16:
