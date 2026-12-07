@@ -1230,13 +1230,18 @@ unsigned far rp_sound(int drv, unsigned v)
 {
     if (drv < 0) return v;          /* no driver: AIL answers 0, the same in every run */
     if (!begin()) return v;
+#ifdef RP_STOP_HELD
+    /* a game with no key event hook (BUMPY polls a key-down table through SND_READ) says
+       here whether the stop key is held: the recording ends at this call, as at rp_key's.
+       The call's value is recorded first, and its count not taken: a replay reads the value
+       in rp_sound_at and stops in this call's begin(), so both end dumps agree */
+    if (rp_mode == RP_RECORD && RP_STOP_HELD() && !BLACKBOX) {
+        record(S_SOUND, (uint16)v, 0);
+        rp_finish(CK_END);
+    }
+#endif
     calls[S_SOUND]++;
     if (rp_mode == RP_RECORD) {
-#ifdef RP_STOP_HELD
-        /* a game with no key event hook (BUMPY polls a key-down table through SND_READ) says
-           here whether the stop key is held: the recording ends at this call, as at rp_key's */
-        if (RP_STOP_HELD() && !BLACKBOX) rp_finish(CK_END);
-#endif
         record(S_SOUND, (uint16)v, 0);
     } else {
 #if !defined(__TURBOC__) && defined(RP_PORT_SOUND)
