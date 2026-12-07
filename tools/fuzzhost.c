@@ -107,7 +107,7 @@ static int nin;
 /* a case's scripted answers (fuzzasm.py's regs['ins'], `I port v1 v2 ...` lines after `R`): each
    port answers its values in order, the last one repeated */
 #define IN_PORTS 16
-#define IN_VALUES 256
+#define IN_VALUES 0x14000   /* 81920: past a 65536-read wait (fuzzasm.py refuses more) */
 static struct { unsigned port; int n, pos; uint8_t v[IN_VALUES]; } ins[IN_PORTS];
 static int nins;
 static int in_zero(uint16_t port)

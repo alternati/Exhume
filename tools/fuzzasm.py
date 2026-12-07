@@ -197,6 +197,9 @@ def changed(before, after, preset):
     return out
 
 
+IN_VALUES = 0x14000     # fuzzhost.c's IN_VALUES: the answers it holds per port
+
+
 class Port:
     """The port: tools/fuzzhost.c, linked with the port's objects."""
 
@@ -208,6 +211,8 @@ class Port:
         w = self.p.stdin
         w.write('R ' + ' '.join(f'{regs[k]:x}' for k in REGS) + '\n')
         for pt, seq in regs.get('ins', {}).items():
+            if len(seq) > IN_VALUES or len(regs['ins']) > 16:
+                sys.exit(f'fuzzasm.py: a case scripts {len(seq)} answers of port {pt:x} (fuzzhost holds {IN_VALUES} for 16 ports)')
             w.write(f'I {pt:x} ' + ' '.join(f'{v & 0xFF:x}' for v in seq) + '\n')
         for lin, b in mem:
             w.write(f'M {lin:x} {bytes(b).hex()}\n')
