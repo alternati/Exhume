@@ -24,6 +24,8 @@
 //                        EOF or a line `q`; after each step print `ready`, and a d: step also prints
 //                        `hex NAME HEXBYTES`, so a driver program reads the game's state and
 //                        computes its next keys in the same session (steps after `-` follow it)
+//           f:NAME       copy the guest's C:\NAME out to OUTPREFIX + NAME (the RECORD.OUT of a
+//                        replay build driven here, whose next keys depended on its memory)
 //           p:ADDR:HEX   write the bytes HEX (pairs of hex digits) to guest memory at ADDR (as d:),
 //                        e.g. to fix a random seed a timing-dependent question is drawn from
 //   Exit status 1 when a memory search found nothing, so a script can test for a marker a
@@ -109,6 +111,11 @@ try {
       writeFileSync(`${prefix}${m[1]}.bin`, b);
       console.log("dump", `${prefix}${m[1]}.bin`, "0x" + addr.toString(16).toUpperCase(), b.length);
       if (live) console.log("hex", m[1], b.toString("hex"));
+    }
+    else if (op === "f") {        // Copy the guest file C:\NAME out to OUTPREFIX + NAME (a recording a driven session made)
+      const b = await be.fsRead(arg);
+      if (!b) { console.log("no file " + arg); missing++; continue; }
+      writeFileSync(`${prefix}${arg}`, b); console.log("file", `${prefix}${arg}`, b.length);
     }
     else if (op === "s") { const r = await be.screenshot("png"); writeFileSync(`${prefix}${arg}.png`, r.bytes); console.log("shot", `${prefix}${arg}.png`); }
     else console.log("unknown step " + st);
