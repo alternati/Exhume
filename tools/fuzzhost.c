@@ -104,9 +104,22 @@ static void log_out(uint16_t port, uint8_t v) { if (nouts < (1 << 20)) outs[nout
    pattern counted per case (three reads out, three in: bit 3 on 3DAh, bit 7 on 3BAh), so a retrace wait ends; each
    read is logged among the port writes as port | 10000h (fuzzasm.py's on_in, the same) */
 static int nin;
+/* a case's scripted answers (fuzzasm.py's regs['ins'], `I port v1 v2 ...` lines after `R`): each
+   port answers its values in order, the last one repeated */
+#define IN_PORTS 16
+#define IN_VALUES 256
+static struct { unsigned port; int n, pos; uint8_t v[IN_VALUES]; } ins[IN_PORTS];
+static int nins;
 static int in_zero(uint16_t port)
 {
-    int v = 0;
+    int v = 0, i;
+    for (i = 0; i < nins; i++)
+        if (ins[i].port == port) {
+            v = ins[i].v[ins[i].pos < ins[i].n ? ins[i].pos : ins[i].n - 1];
+            ins[i].pos++;
+            if (nouts < (1 << 20)) outs[nouts++] = ((uint32_t)port | 0x10000u) << 8 | (uint32_t)v;
+            return v;
+        }
     if (port == 0x3DA || port == 0x3BA) v = (nin++ / 3) % 2 ? (port == 0x3DA ? 0x08 : 0x80) : (port == 0x3DA ? 0x80 : 0x08);   /* the other bit in the opposite phase */
     if (nouts < (1 << 20)) outs[nouts++] = ((uint32_t)port | 0x10000u) << 8 | (uint32_t)v;
     return v;
@@ -133,6 +146,17 @@ int main(int argc, char **argv)
             for (i = 0; i < fuzz_nregions; i++) memcpy(R[i].p, R[i].saved, R[i].size);
             sscanf(line + 1, "%x %x %x %x %x %x %x %x %x %x %x %x %x %x", &r[0], &r[1], &r[2], &r[3], &r[4],
                    &r[5], &r[6], &r[7], &r[8], &r[9], &r[10], &r[11], &r[12], &r[13]);
+            nins = 0;
+        } else if (line[0] == 'I' && nins < IN_PORTS) {
+            char *q = line + 2, *e;
+            ins[nins].port = (unsigned)strtoul(q, &e, 16);
+            ins[nins].n = 0; ins[nins].pos = 0;
+            for (q = e; ins[nins].n < IN_VALUES; q = e) {
+                unsigned long v = strtoul(q, &e, 16);
+                if (e == q) break;
+                ins[nins].v[ins[nins].n++] = (uint8_t)v;
+            }
+            if (ins[nins].n) nins++;
         } else if (line[0] == 'M') {
             uint32_t lin = (uint32_t)strtoul(line + 2, NULL, 16);
             char *h = strchr(line + 2, ' ');

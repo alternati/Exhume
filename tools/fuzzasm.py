@@ -36,6 +36,11 @@ The targets file imports this module (import fuzzasm) for T, the input helpers (
 setw, word, EDGE16) and the constants, and defines TARGETS (a list of T), REGIONS (the
 [lo, hi) linear ranges the port has) and any constants it changes (LOAD, SCRATCH, STACK, MEMTOP).
 
+A case may script the answers of IN: the generator puts regs['ins'] = {port:
+[values]} and the port's reads answer the values in order, the last one repeated (a device that
+acknowledges, times out or passes a probe); any other port reads 0, or the retrace pattern on
+3DAh/3BAh. Both sides answer the same, and every read is logged and compared with the port writes.
+
 Needs Unicorn (pip install unicorn==2.1.4; tools/requirements.txt) and the port's objects
 (tools/portbuild.py; --coverage uses the coverage build and writes a .profraw for
 tools/coverage.py).
@@ -107,6 +112,7 @@ class Dos:
         self.mu.hook_add(UC_HOOK_INSN, self.on_out, None, 1, 0, X.UC_X86_INS_OUT)
         self.mu.hook_add(UC_HOOK_INSN, self.on_in, None, 1, 0, X.UC_X86_INS_IN)
         self.nin = 0
+        self.ins = {}; self.inpos = {}
         self.dirty = False
 
     def on_out(self, uc, port, size, v, ud):
@@ -119,7 +125,11 @@ class Dos:
         # on 3DAh, bit 7 on 3BAh), so a wait for the retrace ends; each read is logged among the port writes
         # (port | 10000h), so a wait loop removed or changed shows (fuzzhost.c the same)
         v = 0
-        if port in (0x3DA, 0x3BA):
+        if port in self.ins:
+            # a case's own answers (regs['ins'] = {port: [values]}, the last one repeated)
+            seq = self.ins[port]; i = self.inpos.get(port, 0); self.inpos[port] = i + 1
+            v = seq[min(i, len(seq) - 1)] & 0xFF
+        elif port in (0x3DA, 0x3BA):
             on, off = (0x08, 0x80) if port == 0x3DA else (0x80, 0x08)
             v = on if (self.nin // 3) % 2 else off   # the other bit in the opposite phase: a wait on the wrong bit ends elsewhere
             self.nin += 1
@@ -155,6 +165,7 @@ class Dos:
         self.intr = None
         self.outs = []
         self.nin = 0
+        self.ins = {p: list(v) for p, v in regs.get('ins', {}).items()}; self.inpos = {}
         status = 'ret'
         try:
             mu.emu_start((seg + LOAD) * 16 + off, stop, count=600_000_000)
@@ -196,6 +207,8 @@ class Port:
     def run(self, regs, mem, kind, seg, off):
         w = self.p.stdin
         w.write('R ' + ' '.join(f'{regs[k]:x}' for k in REGS) + '\n')
+        for pt, seq in regs.get('ins', {}).items():
+            w.write(f'I {pt:x} ' + ' '.join(f'{v & 0xFF:x}' for v in seq) + '\n')
         for lin, b in mem:
             w.write(f'M {lin:x} {bytes(b).hex()}\n')
         rcs, rip = (RET_CS, RET_IP) if kind == 'far' else (0, RET_NEAR)
