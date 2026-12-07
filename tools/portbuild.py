@@ -154,7 +154,12 @@ def windows_resource(cc):
     icon; a release build stops)."""
     if not windows_target(cc): return []
     ico = portcfg.icon_ico(CFG)
-    tool = shutil.which('llvm-windres') or shutil.which('windres')
+    # MinGW's own, prefixed with the target (Ubuntu's mingw-w64: x86_64-w64-mingw32-windres), for a
+    # Windows build cross-compiled on Linux
+    m = subprocess.run([cc, '-dumpmachine'], capture_output=True, text=True).stdout.strip()
+    arch = m.split('-')[0] if m else ''
+    tool = shutil.which('llvm-windres') or shutil.which('windres') or (m and shutil.which(m + '-windres')) \
+        or (arch and shutil.which(arch + '-w64-mingw32-windres'))      # clang says x86_64-w64-windows-gnu
     print(f'portbuild.py: Windows target; icon {ico and os.path.relpath(ico, root)}, resource compiler {tool or "none"}')
     if not ico or not tool:
         if RELEASE: sys.exit('portbuild.py: a release build for Windows needs its icon (tools/icons.py) and llvm-windres or windres')
