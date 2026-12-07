@@ -19,6 +19,9 @@
      RP_MOUSE_READ(), RP_MOUSE_DX, RP_MOUSE_DY   the motion read and where it lands
      RP_BUTTONS_READ()   the buttons
      RP_JOY_READ(), RP_JOY_X, RP_JOY_Y, RP_JOYB_READ(), RP_JOYB_0, RP_JOYB_1   the joystick
+     RP_STOP_HELD()      optional: for a game that reads no key events (no KEY hook) but polls
+                         its keys through SND_READ, whether the stop key is held now; a recording
+                         then stops at that poll (BUMPY: its key-down table's entry for F12)
      RP_SHUTDOWN()       what main does at its end before exit (free_world(1))
      RP_TICK_US          the clock tick in microseconds, for SLAVE_TIMER's DDA (3906)
      RP_PIT_DIVISOR      the PIT divisor of that tick, for the moment of a sound read (4661)
@@ -1228,9 +1231,14 @@ unsigned far rp_sound(int drv, unsigned v)
     if (drv < 0) return v;          /* no driver: AIL answers 0, the same in every run */
     if (!begin()) return v;
     calls[S_SOUND]++;
-    if (rp_mode == RP_RECORD)
+    if (rp_mode == RP_RECORD) {
+#ifdef RP_STOP_HELD
+        /* a game with no key event hook (BUMPY polls a key-down table through SND_READ) says
+           here whether the stop key is held: the recording ends at this call, as at rp_key's */
+        if (RP_STOP_HELD() && !BLACKBOX) rp_finish(CK_END);
+#endif
         record(S_SOUND, (uint16)v, 0);
-    else {
+    } else {
 #if !defined(__TURBOC__) && defined(RP_PORT_SOUND)
         unsigned own = v;
 #endif
