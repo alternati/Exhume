@@ -33,16 +33,21 @@ void vga_set_mode(int m)
     if (m == 0x0D) {
         /* 320 by 200 in 16 colours, four planes (BUMPY's EGA and VGA modes): the registers a
            game of that mode reads or relies on, the BIOS's 200-line palette registers, memory
-           cleared. Double scanning is given as a maximum scan line of 1 (200 rows of 2). */
+           cleared. The maximum scan line register is the BIOS's C0h (double scanning, and bit 9 of
+           the line compare); the DAC's first 64 entries are the BIOS's for a 200-line mode
+           (the 16 CGA colours: 8 dark, 8 dark, 8 bright, 8 bright, twice). */
+        static const uint8_t lo[8][3] = { {0,0,0}, {0,0,0x2A}, {0,0x2A,0}, {0,0x2A,0x2A}, {0x2A,0,0}, {0x2A,0,0x2A}, {0x2A,0x15,0}, {0x2A,0x2A,0x2A} };
+        static const uint8_t hi[8][3] = { {0x15,0x15,0x15}, {0x15,0x15,0x3F}, {0x15,0x3F,0x15}, {0x15,0x3F,0x3F}, {0x3F,0x15,0x15}, {0x3F,0x15,0x3F}, {0x3F,0x3F,0x15}, {0x3F,0x3F,0x3F} };
         static const uint8_t pal[16] = { 0, 1, 2, 3, 4, 5, 6, 7, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17 };
         seq[2] = 0x0F; seq[4] = 0x06;
         memset(gc, 0, sizeof gc);
         gc[6] = 0x05; gc[7] = 0x0F; gc[8] = 0xFF;
         memset(crtc, 0, sizeof crtc);
-        crtc[0x01] = 0x27; crtc[0x07] = 0x1F; crtc[0x09] = 0x01; crtc[0x12] = 0x8F;
+        crtc[0x01] = 0x27; crtc[0x07] = 0x1F; crtc[0x09] = 0xC0; crtc[0x12] = 0x8F;
         crtc[0x13] = 0x14; crtc[0x17] = 0xE3; crtc[0x18] = 0xFF;
         memcpy(attr, pal, 16);
         attr[0x10] = 0x01; attr[0x12] = 0x0F; attr[0x13] = 0; attr[0x14] = 0;
+        for (i = 0; i < 64; i++) memcpy(dac + i * 3, (i & 16) ? hi[i & 7] : lo[i & 7], 3);
         for (i = 0; i < 4; i++) memset(mem[i], 0, sizeof mem[i]);
         return;
     }
@@ -301,7 +306,7 @@ uint8_t vga_reg_crtc(int i)
    black. */
 static void scan(uint8_t *pix, int *w, int *h, uint8_t rgb6[768], int latched)
 {
-    int msl = (crtc[9] & 0x1F) + 1, rows = 400 / msl, y, x;
+    int msl = ((crtc[9] & 0x1F) + 1) << (crtc[9] >> 7), rows = 400 / msl, y, x;   /* bit 7: each line twice */
     unsigned start = (unsigned)crtc[0x0C] << 8 | crtc[0x0D], pitch = (unsigned)crtc[0x13] * 2;
     unsigned lc = crtc[0x18] | (crtc[7] & 0x10) << 4 | (crtc[9] & 0x40) << 3;
     uint8_t pel = attr[0x13];
