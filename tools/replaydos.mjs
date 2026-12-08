@@ -41,7 +41,7 @@
 // Lessons kept here: js-dos refuses a second fsRead of a path, even one that failed because
 // the file was not there yet, so DONE.TXT is polled by listing the directory; and every call
 // into the emulator page is bounded, since a page whose emulator has stopped never answers.
-import { cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import { cpSync, realpathSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,7 +79,9 @@ if (!exe || !out || !data) {
 const OUTFILES = outFiles.length ? outFiles : ["RECORD.OUT", "STATE.OUT", "NULLTRAP.LOG", "TRACE.OUT", "SNDCHECK.OUT"];
 mkdirSync(out, { recursive: true });
 const stage = mkdtempSync(join(tmpdir(), "exhume-replay-"));
-cpSync(data, stage, { recursive: true, filter: s => !skip.some(t => s.includes(t)) });
+// The game's folder by its real path: given as a link (BUMPY_DATA naming a link to the
+// game), cpSync would copy the link itself onto the staging directory, which exists (EEXIST)
+cpSync(realpathSync(data), stage, { recursive: true, filter: s => !skip.some(t => s.includes(t)) });
 cpSync(exe, join(stage, exeName));
 // read and written, not cpSync: a session may be a link (a project's tests/replay/NAME.rec to its recording).
 // cpSync copies a link as a link by default; DOSBox-X, on the host's file system, follows it,
