@@ -67,7 +67,7 @@ EXHUME = os.path.dirname(here)
 # the targets file imports this module by name, also when it runs as a script
 sys.modules.setdefault('fuzzasm', sys.modules[__name__])
 try:
-    from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_16, UC_HOOK_INTR, UC_HOOK_INSN
+    from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_16, UC_HOOK_INTR, UC_HOOK_INSN, UC_HOOK_CODE
     from unicorn import x86_const as X
 except ImportError:
     sys.exit('fuzzasm.py: needs Unicorn (.venv/bin/pip install unicorn==2.1.4)')
@@ -85,6 +85,7 @@ RET_CS, RET_IP = 0x0010, 0x0000        # a far call's (linear 100h, never code)
 # changes is memory the port cannot model, and is reported; the targets file sets them
 REGIONS = []
 TARGETS = []
+AUDIT_CODE = False                     # --audit-code
 DOS_INTS = set()                       # (interrupt, AH) DOS calls modelled on the vector table
 REGS = ['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp', 'ds', 'es', 'ss', 'fs', 'gs', 'flags']
 UREG = [X.UC_X86_REG_EAX, X.UC_X86_REG_EBX, X.UC_X86_REG_ECX, X.UC_X86_REG_EDX, X.UC_X86_REG_ESI,
@@ -225,10 +226,25 @@ class Dos:
         self.ins = {p: list(v) for p, v in regs.get('ins', {}).items()}; self.inpos = {}
         self.stdin = list(regs.get('stdin', []))
         status = 'ret'
+        hooks = []
+        if AUDIT_CODE:
+            # --audit-code: an instruction run from bytes this case's memory changed in
+            # the program's code (below DGROUP): a generator that wrote over code the case runs
+            lo, hi = LOAD * 16, LOAD * 16 + (CFG.dgroup_para or 0x1000) * 16
+            set_code = {lin + i for lin, b in mem for i, v in enumerate(bytes(b))
+                        if lo <= lin + i < hi and v != self.pristine[lin + i]}
+            self.ran_set = []
+            def hit(uc, addr, size, ud):
+                if any(addr + i in set_code for i in range(size)): self.ran_set.append(addr)
+            for lin, b in mem:
+                a0, a1 = max(lin - 15, lo), min(lin + len(b), hi)
+                if a0 < a1 and any(lin + i in set_code for i in range(len(b))):
+                    hooks.append(mu.hook_add(UC_HOOK_CODE, hit, None, a0, a1 - 1))
         try:
             mu.emu_start((seg + LOAD) * 16 + off, stop, count=600_000_000)
         except UcError as e:
             status = f'error {e}'
+        for h in hooks: mu.hook_del(h)
         if self.intr is not None:
             status = f'int {self.intr:X}'
             self.fresh = True
@@ -475,6 +491,8 @@ def main(argv):
     ap.add_argument('--list', action='store_true')
     ap.add_argument('--coverage', action='store_true')
     ap.add_argument('-v', action='store_true')
+    ap.add_argument('--audit-code', action='store_true', help='report each case that runs code from bytes its own memory '
+                    'changed in the program\'s code (a generator writing over code); the port is not run')
     a = ap.parse_args(argv)
     sys.stdout.reconfigure(line_buffering=True)
     if a.list:
@@ -489,6 +507,26 @@ def main(argv):
         os.makedirs(os.path.dirname(env_cov), exist_ok=True)
         os.environ['LLVM_PROFILE_FILE'] = env_cov
     t0 = time.time()
+    if a.audit_code:
+        global AUDIT_CODE
+        AUDIT_CODE = True
+        dos = Dos(); found = 0
+        for t in targets:
+            rng = random.Random(seed ^ zlib.crc32(t.name.encode()))
+            nt = max(1, n // 5) if t.heavy and not a.cases else n
+            hits = []
+            for k in range(nt):
+                regs, mem = t.gen(rng, k)
+                dos.run(regs, mem, t.call, t.seg, t.off)
+                if dos.ran_set: hits.append((k, dos.ran_set[0]))
+            if hits:
+                found += 1
+                k, x = hits[0]
+                print(f'{t.name:22s} AUDIT {len(hits)} of {nt} cases run code their memory changed; first case {k}, '
+                      f'at {(x - LOAD * 16) >> 4 << 4:05X}+ (linear {x:X}, image offset {x - LOAD * 16:X})')
+            elif a.v: print(f'{t.name:22s} ok   {nt} cases')
+        print(f'fuzzasm --audit-code: {len(targets)} routines, {found} run code their cases changed, seed {seed}, {time.time() - t0:.1f} s')
+        return 1 if found else 0
     dos = Dos(); port = Port(host); Port.image = dos.pristine
     print(f'fuzzasm: {len(targets)} routines, {n} cases each ({max(1, n // 5)} for the decoders), seed {seed}' +
           (' (--coverage)' if a.coverage else ''))
