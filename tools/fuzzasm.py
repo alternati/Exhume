@@ -45,6 +45,10 @@ DOS_INTS, a set of (interrupt, AH): (0x21, 0x25) sets the vector of interrupt AL
 DS:DX and (0x21, 0x35) returns it in ES:BX, on the interrupt vector table at linear 0, as DOS does
 (nothing else: no flags, no other register), and the routine goes on. The port must model the same
 calls on its own vector table, and the host glue give that table as a region at linear 0.
+(0x21, 0x0B), (0x21, 0x07) and (0x21, 0x08) are standard input: the case's
+characters in regs['stdin'] (bytes), whose status 0Bh gives in AL (FFh: one waits; 0: none) and
+which 07h and 08h read into AL; the port's asm_int answers them from the runtime's asm_stdin, which
+fuzzhost fills (`S` line).
 
 A case may script the answers of IN: the generator puts regs['ins'] = {port:
 [values]} and the port's reads answer the values in order, the last one repeated (a device that
@@ -160,6 +164,13 @@ class Dos:
                 off, seg = struct.unpack('<HH', bytes(uc.mem_read(v, 4)))
                 uc.reg_write(X.UC_X86_REG_BX, off); uc.reg_write(X.UC_X86_REG_ES, seg)
             return
+        if (n, ah) in DOS_INTS and n == 0x21 and ah in (0x0B, 0x07, 0x08) and (ah == 0x0B or self.stdin):
+            # Standard input, the case's characters (regs['stdin']): 0Bh says whether
+            # one waits (AL FFh or 0), 07h and 08h read it; a read with none left would wait for
+            # ever in DOS, and stops the case as an interrupt not modelled
+            al = (0xFF if self.stdin else 0) if ah == 0x0B else self.stdin.pop(0)
+            uc.reg_write(X.UC_X86_REG_AL, al)
+            return
         self.intr = n
         uc.emu_stop()
 
@@ -200,6 +211,7 @@ class Dos:
         self.outs = []
         self.nin = 0
         self.ins = {p: list(v) for p, v in regs.get('ins', {}).items()}; self.inpos = {}
+        self.stdin = list(regs.get('stdin', []))
         status = 'ret'
         try:
             mu.emu_start((seg + LOAD) * 16 + off, stop, count=600_000_000)
@@ -250,6 +262,9 @@ class Port:
             if len(seq) > IN_VALUES or len(regs['ins']) > 16:
                 sys.exit(f'fuzzasm.py: a case scripts {len(seq)} answers of port {pt:x} (fuzzhost holds {IN_VALUES} for 16 ports)')
             w.write(f'I {pt:x} ' + ' '.join(f'{v & 0xFF:x}' for v in seq) + '\n')
+        if regs.get('stdin'):
+            if len(regs['stdin']) > 256: sys.exit('fuzzasm.py: a case scripts more than 256 characters of standard input')
+            w.write('S ' + ' '.join(f'{v & 0xFF:x}' for v in regs['stdin']) + '\n')
         for lin, b in mem:
             w.write(f'M {lin:x} {bytes(b).hex()}\n')
         rcs, rip = (RET_CS, RET_IP) if kind in ('far', 'int') else (0, RET_NEAR)

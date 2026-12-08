@@ -488,6 +488,13 @@ uint8_t asm_in8(uint16_t port);
 void asm_out8(uint16_t port, uint8_t v);
 extern void (*asm_out_hook)(uint16_t port, uint8_t v);   /* each OUT, before it is done (a port-write log) */
 extern int (*asm_in_hook)(uint16_t port);               /* an IN's answer, or -1 for the machine's */
+/* DOS's standard input as the assembly's int 21h reads it: the characters a fuzz
+   case scripts (fuzzhost's `S` line, fuzzasm's regs['stdin']), which a project's asm_int gives to
+   AH 0Bh (a character waiting?) and 07h/08h (read one). A port leaves it empty unless it fills it. */
+extern uint8_t asm_stdin[256];
+extern int asm_stdin_n, asm_stdin_pos;
+static inline int asm_stdin_ready(void) { return asm_stdin_pos < asm_stdin_n; }
+static inline int asm_stdin_getc(void) { return asm_stdin_ready() ? asm_stdin[asm_stdin_pos++] : -1; }
 void asm_out16(uint16_t port, uint16_t v);
 
 /* The string instructions' step. */

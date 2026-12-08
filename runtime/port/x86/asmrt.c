@@ -312,6 +312,8 @@ void asm_restore(const struct asm_state *s)
    gives every IN a fixed answer (tools/fuzzhost.c: fuzzasm's DOS side reads 0 from every port). */
 void (*asm_out_hook)(uint16_t port, uint8_t v);
 int (*asm_in_hook)(uint16_t port);
+uint8_t asm_stdin[256];
+int asm_stdin_n, asm_stdin_pos;
 
 uint8_t asm_in8(uint16_t port)
 {
