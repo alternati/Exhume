@@ -146,6 +146,12 @@ class Dos:
             self.__init__(self.pristine)
         mu = self.mu
         if self.dirty: mu.mem_write(0, self.pristine)
+        if getattr(self, 'flush', False):
+            # the last case ended abnormally and may have written over code: Unicorn keeps the code it
+            # translated from those bytes after the host's mem_write puts them back, so later cases ran
+            # the damaged code (BUMPY: an UNPACK case running wild failed every case after it)
+            mu.ctl_flush_tb()
+            self.flush = False
         self.dirty = True
         for lin, b in mem: mu.mem_write(lin, bytes(b))
         r = dict(regs)
@@ -176,6 +182,8 @@ class Dos:
             self.fresh = True
         elif status == 'ret' and (mu.reg_read(X.UC_X86_REG_CS) * 16 + mu.reg_read(X.UC_X86_REG_IP)) != stop:
             status = 'runaway'
+        if status != 'ret':
+            self.flush = True
         out = {k: mu.reg_read(u) for k, u in zip(REGS, UREG)}
         after = bytes(mu.mem_read(0, MEMTOP))
         return status, out, changed(self.pristine, after, mem)
