@@ -44,7 +44,7 @@
 
      R eax ebx ecx edx esi edi ebp esp ds es ss fs gs flags   the registers (hex)
      M linear hexbytes                                       memory to set first (any number)
-     C kind seg off retcs retip                              the call
+     C kind seg off retcs retip                              the call (near, far, int, or the glue's)
 
    and the answer is the registers in the same order after the call, `S status message` (0 the
    routine returned, 1 the port stopped: port_halt, as at a divide the port does not model), the
@@ -204,6 +204,17 @@ int main(int argc, char **argv)
             if (sigsetjmp(halted, 1)) status = 1;
             else if (!strcmp(kind, "near")) c = asm_call(ASM_JMP(seg, off), (uint16_t)rip);
             else if (!strcmp(kind, "far")) c = asm_callf(ASM_JMP(seg, off), (uint16_t)rcs, (uint16_t)rip);
+            else if (!strcmp(kind, "int")) {
+                /* An interrupt handler: the flags (the case's, as fuzzasm's DOS side
+                   pushes them), then the far return address. It ends by an iret (the runtime's
+                   run1 counts its flags), or by a retf after taking the flags itself: the runtime
+                   sees that as the return of an outer call (SP 6 bytes up, not 4), and it is this
+                   one's */
+                uint16_t sp0 = SP;
+                push16((uint16_t)(r[13] | 2));
+                c = asm_callf(ASM_JMP(seg, off), (uint16_t)rcs, (uint16_t)rip);
+                if (c && !ASM_IS_JMP(c) && ASM_RETKIND(c) == ASM_RETKIND(ASM_RETF) && SP == sp0) c = 0;
+            }
             else if (!fuzz_call(kind, seg, off, &c)
 #ifdef FUZZ_VECTORS
                      && !(at(seg * 16u + off) && fuzz_vector(kind, at(seg * 16u + off)))

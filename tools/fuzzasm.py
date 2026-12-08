@@ -36,6 +36,16 @@ The targets file imports this module (import fuzzasm) for T, the input helpers (
 setw, word, EDGE16) and the constants, and defines TARGETS (a list of T), REGIONS (the
 [lo, hi) linear ranges the port has) and any constants it changes (LOAD, SCRATCH, STACK, MEMTOP).
 
+A routine entered as an interrupt handler is called with kind 'int': the flags
+(the case's), RET_CS and RET_IP pushed, as an int instruction leaves them; it ends at RET_CS:RET_IP
+whether it leaves by an iret or, having taken the flags itself, by a retf (fuzzhost.c the same).
+
+DOS's own services are not there: an int stops the case ('int N') unless the targets file lists it in
+DOS_INTS, a set of (interrupt, AH): (0x21, 0x25) sets the vector of interrupt AL to
+DS:DX and (0x21, 0x35) returns it in ES:BX, on the interrupt vector table at linear 0, as DOS does
+(nothing else: no flags, no other register), and the routine goes on. The port must model the same
+calls on its own vector table, and the host glue give that table as a region at linear 0.
+
 A case may script the answers of IN: the generator puts regs['ins'] = {port:
 [values]} and the port's reads answer the values in order, the last one repeated (a device that
 acknowledges, times out or passes a probe); any other port reads 0, or the retrace pattern on
@@ -71,6 +81,7 @@ RET_CS, RET_IP = 0x0010, 0x0000        # a far call's (linear 100h, never code)
 # changes is memory the port cannot model, and is reported; the targets file sets them
 REGIONS = []
 TARGETS = []
+DOS_INTS = set()                       # (interrupt, AH) DOS calls modelled on the vector table
 REGS = ['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp', 'ds', 'es', 'ss', 'fs', 'gs', 'flags']
 UREG = [X.UC_X86_REG_EAX, X.UC_X86_REG_EBX, X.UC_X86_REG_ECX, X.UC_X86_REG_EDX, X.UC_X86_REG_ESI,
         X.UC_X86_REG_EDI, X.UC_X86_REG_EBP, X.UC_X86_REG_ESP, X.UC_X86_REG_DS, X.UC_X86_REG_ES,
@@ -137,6 +148,16 @@ class Dos:
         return v
 
     def on_int(self, uc, n, ud):
+        ah = uc.reg_read(X.UC_X86_REG_AH)
+        if (n, ah) in DOS_INTS and n == 0x21 and ah in (0x25, 0x35):
+            # DOS's set and get vector (Unicorn goes on after the int, with no frame pushed)
+            v = uc.reg_read(X.UC_X86_REG_AL) * 4
+            if ah == 0x25:
+                uc.mem_write(v, struct.pack('<HH', uc.reg_read(X.UC_X86_REG_DX), uc.reg_read(X.UC_X86_REG_DS)))
+            else:
+                off, seg = struct.unpack('<HH', bytes(uc.mem_read(v, 4)))
+                uc.reg_write(X.UC_X86_REG_BX, off); uc.reg_write(X.UC_X86_REG_ES, seg)
+            return
         self.intr = n
         uc.emu_stop()
 
@@ -156,7 +177,12 @@ class Dos:
         for lin, b in mem: mu.mem_write(lin, bytes(b))
         r = dict(regs)
         ss, sp = r['ss'], r['esp'] & 0xFFFF
-        if kind == 'far':
+        if kind == 'int':
+            # An interrupt's frame: the flags, then the return address
+            sp = (sp - 6) & 0xFFFF
+            mu.mem_write(ss * 16 + sp, struct.pack('<HHH', RET_IP, RET_CS, (r['flags'] | 2) & 0xFFFF))
+            stop = RET_CS * 16 + RET_IP
+        elif kind == 'far':
             sp = (sp - 4) & 0xFFFF
             mu.mem_write(ss * 16 + sp, struct.pack('<HH', RET_IP, RET_CS))
             stop = RET_CS * 16 + RET_IP
@@ -224,7 +250,7 @@ class Port:
             w.write(f'I {pt:x} ' + ' '.join(f'{v & 0xFF:x}' for v in seq) + '\n')
         for lin, b in mem:
             w.write(f'M {lin:x} {bytes(b).hex()}\n')
-        rcs, rip = (RET_CS, RET_IP) if kind == 'far' else (0, RET_NEAR)
+        rcs, rip = (RET_CS, RET_IP) if kind in ('far', 'int') else (0, RET_NEAR)
         w.write(f'C {kind} {seg:x} {off:x} {rcs:x} {rip:x}\n')
         w.flush()
         rl = self.p.stdout.readline().split()
@@ -398,7 +424,7 @@ def load_targets():
     F = portcfg.fuzz(CFG)
     if not F.targets: sys.exit('fuzzasm.py: [fuzz] targets is not set')
     m = portcfg.load_module(F.targets, 'fuzz_targets')
-    for k in ('REGIONS', 'LOAD', 'SCRATCH', 'STACK', 'MEMTOP', 'RET_NEAR', 'RET_CS', 'RET_IP'):
+    for k in ('REGIONS', 'LOAD', 'SCRATCH', 'STACK', 'MEMTOP', 'RET_NEAR', 'RET_CS', 'RET_IP', 'DOS_INTS'):
         if hasattr(m, k): globals()[k] = getattr(m, k)
     return m.TARGETS
 
@@ -440,7 +466,7 @@ def main(argv):
         for k in range(nt):
             regs, mem = t.gen(rng, k)
             d = dos.run(regs, mem, t.call, t.seg, t.off)
-            p = port.run(regs, mem, t.port if t.port in ('near', 'far') else t.port, t.seg, t.off)
+            p = port.run(regs, mem, t.port, t.seg, t.off)
             if d[0].startswith('int'): tf += 1
             sp_end = d[1]['ss'] * 16 + (d[1]['esp'] & 0xFFFF)
             if any(not (d[1]['ss'] * 16 <= x < sp_end) for x in d[2]): wrote += 1

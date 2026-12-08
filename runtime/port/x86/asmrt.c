@@ -250,7 +250,10 @@ static uint32_t run1(uint32_t target, uint16_t s, unsigned size)
         c = asm_exec(c);
         d = (int16_t)(uint16_t)(SP - s);
         if (!ASM_IS_JMP(c)) {
-            int want = (int)size + (int)ASM_RETEXTRA(c);
+            /* an iret takes the flags too: it ends a far call whose caller pushed
+               them first, as an interrupt or a pushf; call far does (TIMER's chain to the old
+               int 8; fuzzhost's "int" kind) */
+            int want = (int)size + (int)ASM_RETEXTRA(c) + (ASM_RETKIND(c) == ASM_IRET ? 2 : 0);
             if (d == want && (ASM_RETKIND(c) == ASM_RET) == (size == 2)) return 0;
             if (d > want) return c;                     /* a return of an outer call */
             {
