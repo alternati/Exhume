@@ -1,6 +1,12 @@
 """Redistribute a project's existing shared headers to a new headergen plan.
 
-    python3 tools/headermove.py [--config PATH] PLAN.toml --dissolve A.h,B.h [--loop N] [--write]
+    python3 tools/headermove.py [--config PATH] PLAN.toml --dissolve A.h,B.h [--loop N] [--write | --check]
+    python3 tools/headermove.py [--config PATH] --all [--write | --check]
+
+--all: the plan is [rename] headers_plan and every header of [project] include but [rename]
+headers_keep is dissolved, as tools/rename.py does after a rename. --check writes nothing: it
+exits 1, listing the files, when the result differs from the project's tree (BUMPY: the
+gate's check that the tree is at the header pass's fixed point, so a rename gives it back).
 
 tools/headergen.py's normal mode moves declarations that sources make themselves; headers that
 already exist are taken as given, so a new plan (one header per subsystem instead of two) finds
@@ -31,9 +37,15 @@ def main(argv):
         if flag in a: i = a.index(flag); v = a[i + 1]; del a[i:i + 2]; return v
         return default
     dissolve = [h for h in (take('--dissolve') or '').split(',') if h]
-    loop = take('--loop', '4'); write = '--write' in a
+    loop = take('--loop', '4'); write = '--write' in a; check = '--check' in a
     rest = [x for x in a if not x.startswith('--')]
-    if len(rest) != 1 or not dissolve: sys.exit(__doc__)
+    if '--all' in a:
+        rc = cfg.raw.get('rename', {})
+        if rest or dissolve or not rc.get('headers_plan'): sys.exit(__doc__ + '\n--all: needs [rename] headers_plan, and no PLAN or --dissolve')
+        rest = [os.path.join(cfg.root, rc['headers_plan'])]
+        keep = set(rc.get('headers_keep', []))
+        dissolve = sorted(h for h in os.listdir(cfg.include) if h.upper().endswith('.H') and h not in keep)
+    if len(rest) != 1 or not dissolve or (write and check): sys.exit(__doc__)
     plan = os.path.abspath(rest[0])
     inc_rel = os.path.relpath(cfg.include, cfg.src)
     if inc_rel.startswith('..'): sys.exit('[project] include must be inside [project] src')
@@ -79,6 +91,19 @@ def main(argv):
     print('\n'.join(l for l in out.splitlines() if re.search(r'round|names to headers|wrote|Error|Traceback', l)))
     if 'the fast gate passes' not in out:
         print('headergen did not end with the fast gate passing; nothing written to the project'); return 1
+    if check:
+        def files(top):
+            return {os.path.relpath(p, top) for p in glob.glob(os.path.join(top, '**', '*'), recursive=True)
+                    if os.path.isfile(p) and p.upper().endswith(('.C', '.H'))}
+        ex = [os.path.relpath(e, cfg.src) for e in cfg.exclude]
+        mine = {r for r in files(cfg.src) if not any(r == x or r.startswith(x + os.sep) for x in ex)}
+        theirs = {r for r in files(src) if not any(r == x or r.startswith(x + os.sep) for x in ex)}
+        diff = sorted(r for r in mine | theirs if r not in mine or r not in theirs or
+                      open(os.path.join(cfg.src, r), 'rb').read() != open(os.path.join(src, r), 'rb').read())
+        if diff:
+            print(f'the header pass changes {len(diff)} files: {", ".join(diff[:8])}' + (' ...' if len(diff) > 8 else '') +
+                  f' (its result: {os.path.relpath(src, cfg.root)})'); return 1
+        print(f'the header pass leaves the tree as it is ({len(dissolve)} headers)'); return 0
     if not write:
         print(f'not written (--write copies {os.path.relpath(src, cfg.root)} back)'); return 0
     for p in glob.glob(os.path.join(src, '**', '*'), recursive=True):

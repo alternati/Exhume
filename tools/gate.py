@@ -322,7 +322,9 @@ class Gate:
             # from the exact link (its map, its EXE) and keeps in the tree, each checked by its
             # generator's own --check (exit 0: up to date); run after the link they read
             subst = dict(python=self.py, exhume=EXHUME, config=self.cfg.file, root=self.cfg.root, build=self.cfg.build)
-            for gname, gcmd in self.g.get('generated', []):
+            # [gate] after, the same [name, command] form for the other checks of the
+            # tree a project runs after the link (the header pass's fixed point, the port compiling)
+            for gname, gcmd in self.g.get('generated', []) + self.g.get('after', []):
                 if d:
                     results[gname] = (False, 'skipped: the exact link failed'); continue
                 r = subprocess.run([x.format(**subst) for x in shlex.split(gcmd)], cwd=self.cfg.root,
