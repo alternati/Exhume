@@ -243,6 +243,15 @@ uint8_t vga_read(uint16_t off)
     int p;
     if (seq[4] & 8) return mem[off & 3][off & 0xFFFC];
     for (p = 0; p < 4; p++) latch[p] = mem[p][off];
+    if (gc[5] & 8) {
+        /* read mode 1 (BUMPY: found by its tests/bltvga.sh against DOSBox-X): the colour
+           compare: a bit is 1 where every plane the colour don't care register (GC 7) keeps
+           equals the colour compare register's (GC 2) bit for that plane */
+        uint8_t r = 0xFF;
+        for (p = 0; p < 4; p++)
+            if (gc[7] & (1 << p)) r &= (uint8_t)~(latch[p] ^ ((gc[2] & (1 << p)) ? 0xFF : 0));
+        return r;
+    }
     return mem[gc[4] & 3][off];
 }
 
