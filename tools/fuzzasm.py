@@ -67,7 +67,7 @@ EXHUME = os.path.dirname(here)
 # the targets file imports this module by name, also when it runs as a script
 sys.modules.setdefault('fuzzasm', sys.modules[__name__])
 try:
-    from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_16, UC_HOOK_INTR, UC_HOOK_INSN, UC_HOOK_CODE
+    from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_16, UC_HOOK_INTR, UC_HOOK_INSN, UC_HOOK_CODE, UC_HOOK_MEM_WRITE
     from unicorn import x86_const as X
 except ImportError:
     sys.exit('fuzzasm.py: needs Unicorn (.venv/bin/pip install unicorn==2.1.4)')
@@ -231,15 +231,21 @@ class Dos:
             # --audit-code: an instruction run from bytes this case's memory changed in
             # the program's code (below DGROUP): a generator that wrote over code the case runs
             lo, hi = LOAD * 16, LOAD * 16 + (CFG.dgroup_para or 0x1000) * 16
+            # Not counted: a byte once the routine itself writes it (self-modifying code, such as the
+            # blitters' patched opcode, which a case sets as an earlier call left it and the routine
+            # rewrites before it runs).
             set_code = {lin + i for lin, b in mem for i, v in enumerate(bytes(b))
                         if lo <= lin + i < hi and v != self.pristine[lin + i]}
             self.ran_set = []
             def hit(uc, addr, size, ud):
                 if any(addr + i in set_code for i in range(size)): self.ran_set.append(addr)
+            def wrote(uc, acc, addr, size, value, ud):
+                for i in range(size): set_code.discard(addr + i)
             for lin, b in mem:
                 a0, a1 = max(lin - 15, lo), min(lin + len(b), hi)
                 if a0 < a1 and any(lin + i in set_code for i in range(len(b))):
                     hooks.append(mu.hook_add(UC_HOOK_CODE, hit, None, a0, a1 - 1))
+                    hooks.append(mu.hook_add(UC_HOOK_MEM_WRITE, wrote, None, a0, a1 - 1))
         try:
             mu.emu_start((seg + LOAD) * 16 + off, stop, count=600_000_000)
         except UcError as e:
