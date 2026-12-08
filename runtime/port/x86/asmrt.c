@@ -15,7 +15,7 @@
 asm_reg asm_ax, asm_bx, asm_cx, asm_dx, asm_si, asm_di, asm_bp, asm_sp;
 uint16_t asm_ds, asm_es, asm_ss, asm_fs, asm_gs;
 uint8_t *pDS, *pES, *pSS, *pFS, *pGS;
-uint8_t CF, ZF, SF, OF, DF;
+uint8_t CF, ZF, SF, OF, DF, PF;
 
 extern const struct asm_module asm_modules[];
 extern const int asm_nmodules;
@@ -53,12 +53,13 @@ uint8_t *asm_segbase(uint16_t seg)
 
 uint16_t asm_flags(void)
 {
-    return (uint16_t)(0x7002 | CF | ZF << 6 | SF << 7 | 1u << 9 | DF << 10 | OF << 11);
+    return (uint16_t)(0x7002 | CF | PF << 2 | ZF << 6 | SF << 7 | 1u << 9 | DF << 10 | OF << 11);
 }
 
 void asm_set_flags(uint16_t f)
 {
     CF = f & 1;
+    PF = f >> 2 & 1;
     ZF = f >> 6 & 1;
     SF = f >> 7 & 1;
     DF = f >> 10 & 1;
@@ -296,7 +297,7 @@ void asm_save(struct asm_state *s)
 {
     s->ax = EAX; s->bx = EBX; s->cx = ECX; s->dx = EDX; s->si = ESI; s->di = EDI; s->bp = EBP;
     s->sp = SP; s->ds = asm_ds; s->es = asm_es; s->ss = asm_ss; s->fs = asm_fs; s->gs = asm_gs;
-    s->cf = CF; s->zf = ZF; s->sf = SF; s->of = OF; s->df = DF;
+    s->cf = CF; s->zf = ZF; s->sf = SF; s->of = OF; s->df = DF; s->pf = PF;
 }
 
 void asm_restore(const struct asm_state *s)
@@ -304,7 +305,7 @@ void asm_restore(const struct asm_state *s)
     EAX = s->ax; EBX = s->bx; ECX = s->cx; EDX = s->dx; ESI = s->si; EDI = s->di; EBP = s->bp;
     SP = s->sp;
     SET_DS(s->ds); SET_ES(s->es); SET_SS(s->ss); SET_FS(s->fs); SET_GS(s->gs);
-    CF = s->cf; ZF = s->zf; SF = s->sf; OF = s->of; DF = s->df;
+    CF = s->cf; ZF = s->zf; SF = s->sf; OF = s->of; DF = s->df; PF = s->pf;
 }
 
 /* Optional hooks on the translated code's port I/O (asmrt.h): a port-write log, or a harness that
