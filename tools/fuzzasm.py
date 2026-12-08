@@ -131,6 +131,7 @@ class Dos:
         self.nin = 0
         self.ins = {}; self.inpos = {}
         self.dirty = False
+        self.touched = []
 
     def on_out(self, uc, port, size, v, ud):
         # The port writes, in order, a word as two bytes (as the port's asm_out16)
@@ -178,8 +179,17 @@ class Dos:
         if getattr(self, 'fresh', False):
             # a machine stopped inside an interrupt does not always start cleanly again
             self.__init__(self.pristine)
+            self.fresh = False    # Once (it stayed set: every later case made a new machine)
         mu = self.mu
-        if self.dirty: mu.mem_write(0, self.pristine)
+        if self.dirty:
+            mu.mem_write(0, self.pristine)
+            # Unicorn keeps the code it translated from bytes the host then rewrites (a
+            # write through mem_write is not a store the CPU sees), so after putting the image back it
+            # would run what the last case left there, and after a case's own memory it would run what
+            # was there before: the translations of every page the last case changed, and of every
+            # range this case sets, are dropped (a case whose memory set code ran the image's code: an
+            # int 8 case that set two bytes of song_tick's passed when its DOS run faults)
+            for c in self.touched: mu.ctl_remove_cache(c, c + 4096)
         if getattr(self, 'flush', False):
             # the last case ended abnormally and may have written over code: Unicorn keeps the code it
             # translated from those bytes after the host's mem_write puts them back, so later cases ran
@@ -187,7 +197,9 @@ class Dos:
             mu.ctl_flush_tb()
             self.flush = False
         self.dirty = True
-        for lin, b in mem: mu.mem_write(lin, bytes(b))
+        for lin, b in mem:
+            mu.mem_write(lin, bytes(b))
+            if len(b) and lin < MEMTOP: mu.ctl_remove_cache(lin, min(lin + len(b), MEMTOP))
         r = dict(regs)
         ss, sp = r['ss'], r['esp'] & 0xFFFF
         if kind == 'int':
@@ -226,6 +238,7 @@ class Dos:
             self.flush = True
         out = {k: mu.reg_read(u) for k, u in zip(REGS, UREG)}
         after = bytes(mu.mem_read(0, MEMTOP))
+        self.touched = [c for c in range(0, MEMTOP, 4096) if after[c:c + 4096] != self.pristine[c:c + 4096]]
         return status, out, changed(self.pristine, after, mem)
 
 
