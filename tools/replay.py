@@ -4,8 +4,10 @@ r"""Record a session in DOS and replay it in DOS and in the port, comparing the 
     python3 tools/replay.py [--config PATH] build                    the replay DOS build: <work>/<exe_name>
     python3 tools/replay.py [--config PATH] record OUT [step ...]    record a session in DOS (steps: tools/replaydos.mjs)
     python3 tools/replay.py [--config PATH] record OUT --session NAME   ... with a session named in [replay.steps]
-    python3 tools/replay.py [--config PATH] dos REC OUT              replay REC (a RECORD.OUT) in DOS
-    python3 tools/replay.py [--config PATH] port REC OUT [--debug]   replay REC in the port (or its UBSan build)
+    python3 tools/replay.py [--config PATH] dos REC OUT [--backend B] [--timeout S]   replay REC (a RECORD.OUT) in DOS
+    python3 tools/replay.py [--config PATH] port REC OUT [--debug] [--timeout S]   replay REC in the port (or its UBSan build)
+                                                                     (REC by any path: its session's environment is
+                                                                     set on both sides)
     python3 tools/replay.py [--config PATH] compare A B [--same-build]  compare two STATE.OUT files (or their directories)
     python3 tools/replay.py [--config PATH] log REC                  what a recording holds
     python3 tools/replay.py [--config PATH] show STATE [PNGDIR]      list a dump's checkpoints; write each full one's screen as a PNG
@@ -531,8 +533,15 @@ def session_env(name):
 
 
 def rec_session(rec):
-    """The session a recording is: its file name without the extension (tests/replay/NAME.rec)."""
-    return os.path.splitext(os.path.basename(rec))[0]
+    """The session a recording is: its file name without the extension (tests/replay/NAME.rec), or,
+    for a recording by another path (BUMPY's sessions/sN/RECORD.OUT, which tests/replay/NAME.rec
+    links to), the session whose recording is the same file."""
+    name = os.path.splitext(os.path.basename(rec))[0]
+    if os.path.exists(os.path.join(RC.sessions, name + '.rec')) or not os.path.exists(rec): return name
+    real = os.path.realpath(rec)
+    for f in sorted(os.listdir(RC.sessions)) if os.path.isdir(RC.sessions) else []:
+        if f.endswith('.rec') and os.path.realpath(os.path.join(RC.sessions, f)) == real: return f[:-4]
+    return name
 
 
 def run_dos(out, rec=None, steps=(), timeout=900, cfg=None, stage=None, log=None, backend=None, exe=None, senv=None):
@@ -629,10 +638,10 @@ def exit_after(cmd):
     return cmd
 
 
-def run_port(rec, out, extra=(), stage=None, quiet=False, env=None):
+def run_port(rec, out, extra=(), stage=None, quiet=False, env=None, timeout=None):
     """Replays rec in the port into out. env: variables set (None: removed) for this run alone,
     on top of port_env(), so that runs side by side (tools/enhcheck.py) can each have their own
-    test switches."""
+    test switches. timeout: seconds, after which the run is stopped (exit 124, said in port.log)."""
     extra = list(extra)
     debug = '--debug' in extra
     if debug: extra.remove('--debug')
@@ -660,7 +669,11 @@ def run_port(rec, out, extra=(), stage=None, quiet=False, env=None):
     for k, v in (env or {}).items():
         if v is None: penv.pop(k, None)
         else: penv[k] = v
-    r = subprocess.run(exit_after(cmd), capture_output=True, text=True, errors='replace', env=penv)
+    try:
+        r = subprocess.run(exit_after(cmd), capture_output=True, text=True, errors='replace', env=penv, timeout=timeout)
+    except subprocess.TimeoutExpired as e:
+        dec = lambda b: b.decode(errors='replace') if isinstance(b, bytes) else (b or '')
+        r = subprocess.CompletedProcess(cmd, 124, dec(e.stdout), dec(e.stderr) + f'\nreplay.py: the port stopped after its {timeout} s limit\n')
     open(os.path.join(out, 'port.log'), 'w').write(r.stdout + r.stderr)
     for f in ('STATE.OUT',):
         if os.path.exists(os.path.join(out, f)): os.remove(os.path.join(out, f))
@@ -755,8 +768,19 @@ def main(argv):
             bad = max(bad, driver_check(d))
         return bad
     if cmd == 'log': print(log_summary(a[0])); return 0
-    if cmd == 'dos': return run_dos(a[1], a[0])
-    if cmd == 'port': return run_port(a[0], a[1], a[2:])
+    if cmd in ('dos', 'port'):
+        # --backend and --timeout, so that a control replays through here (its
+        # session's environment, the port's arguments from the config) rather than by its own runs
+        opts, rest, i = {}, [], 0
+        while i < len(a):
+            if a[i] in ('--backend', '--timeout') and i + 1 < len(a): opts[a[i]] = a[i + 1]; i += 2
+            else: rest.append(a[i]); i += 1
+        tm = int(opts['--timeout']) if '--timeout' in opts else None
+        if cmd == 'dos':
+            if len(rest) != 2: sys.exit(__doc__)
+            return run_dos(rest[1], rest[0], backend=opts.get('--backend'), **({'timeout': tm} if tm else {}))
+        if '--backend' in opts: sys.exit('replay.py port: --backend is for dos')
+        return run_port(rest[0], rest[1], rest[2:], timeout=tm)
     if cmd == 'compare': return compare(a[0], a[1], '--same-build' in a)
     if cmd == 'show': show(a[0], a[1] if len(a) > 1 else None); return 0
     if cmd == 'saves': return saves(a[0], a[1])
