@@ -524,7 +524,18 @@ def is_cheats(rec):
     return len(d) == 5 and d[4] == 6
 
 
-def run_dos(out, rec=None, steps=(), timeout=900, cfg=None, stage=None, log=None, backend=None, exe=None):
+def session_env(name):
+    """[replay] session_env: the variables session NAME is recorded and replayed with, in DOS (set in
+    its environment by replaydos.mjs) and in the port (its process environment)."""
+    return dict(RC.session_env.get(name, {}))
+
+
+def rec_session(rec):
+    """The session a recording is: its file name without the extension (tests/replay/NAME.rec)."""
+    return os.path.splitext(os.path.basename(rec))[0]
+
+
+def run_dos(out, rec=None, steps=(), timeout=900, cfg=None, stage=None, log=None, backend=None, exe=None, senv=None):
     """Runs the replay DOS build in tools/replaydos.mjs: records with steps, or replays rec.
     stage (default --stage's) is put into the game's directory first; log, a file the run's
     output goes to instead of the terminal; backend, replaydos's --backend (jsdos, dosbox-x;
@@ -536,10 +547,11 @@ def run_dos(out, rec=None, steps=(), timeout=900, cfg=None, stage=None, log=None
     stage = stage or STAGE
     if not backend and rec:            # [replay] dos_backend: a session that needs a particular DOS
         backend = RC.dos_backend.get(os.path.splitext(os.path.basename(rec))[0])
+    if senv is None: senv = session_env(rec_session(rec)) if rec else {}
     cmd = ['node', os.path.join(here, 'replaydos.mjs'), exe, out, '--timeout', str(timeout),
            '--data', DATA, '--exe-name', RC.exe_name]
     for s in RC.data_skip: cmd += ['--skip', s]
-    for e in RC.env: cmd += ['--env', e]
+    for e in RC.env + [k for k in senv if k not in RC.env]: cmd += ['--env', e]
     for f in RC.out_files: cmd += ['--out-file', f]
     for s in RC.saves: cmd += ['--save-dir', s]
     if RC.c0_signature: cmd += ['--sig', RC.c0_signature, '--sig-at', str(RC.c0_signature_at)]
@@ -550,9 +562,10 @@ def run_dos(out, rec=None, steps=(), timeout=900, cfg=None, stage=None, log=None
     cfg = cfg or (cfg_of(rec) if rec else None)
     if cfg: cmd += ['--cfg', cfg, '--cfg-path', RC.cfg_path]
     os.makedirs(out, exist_ok=True)
+    denv = dict(os.environ, **senv)
     if log:
-        with open(log, 'w') as f: r = subprocess.run(cmd + list(steps), stdout=f, stderr=subprocess.STDOUT)
-    else: r = subprocess.run(cmd + list(steps))
+        with open(log, 'w') as f: r = subprocess.run(cmd + list(steps), stdout=f, stderr=subprocess.STDOUT, env=denv)
+    else: r = subprocess.run(cmd + list(steps), env=denv)
     return r.returncode
 
 
@@ -643,6 +656,7 @@ def run_port(rec, out, extra=(), stage=None, quiet=False, env=None):
           [RC.port_replay_flag, os.path.abspath(rec)] + list(extra)
     penv = port_env()
     if is_cheats(rec): penv['EXHUME_TEST_CHEATS'] = '1'    # format 6: a test's cheats, which the port runs again
+    penv.update(session_env(rec_session(rec)))
     for k, v in (env or {}).items():
         if v is None: penv.pop(k, None)
         else: penv[k] = v
@@ -719,14 +733,14 @@ def main(argv):
         import golden
         return golden.main(cmd, a)
     if cmd == 'record':
-        out = a[0]; steps = a[1:]; cfg = None
+        out = a[0]; steps = a[1:]; cfg = None; name = None
         if steps[:1] == ['--session']:
             name = steps[1]; steps = SESSIONS[name]
             if name in CFGS:
                 os.makedirs(out, exist_ok=True)
                 cfg = os.path.join(out, CFG_NAME)
                 open(cfg, 'w', newline='').write(CFGS[name])
-        rc = run_dos(out, None, steps, cfg=cfg)
+        rc = run_dos(out, None, steps, cfg=cfg, senv=session_env(name) if name else None)
         if os.path.exists(os.path.join(out, 'RECORD.OUT')):
             print('recorded:', log_summary(os.path.join(out, 'RECORD.OUT')))
         return rc

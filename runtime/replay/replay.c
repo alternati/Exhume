@@ -1369,6 +1369,17 @@ void far rp_checkpoint(int n)
     rp_dump(CK_NAMED, n, 1);
 }
 
+/* A named checkpoint whose dump has the game's own sections only, not the screen (PAL, CRTC, VGA):
+   for a screen the two builds keep differently, which the game dumps itself (BUMPY: the
+   start-up menus' text screen, B800h in DOS and the port's text buffer, while the VGA's planes
+   hold DOS's text mode and nothing in the port). Recorded and replayed as CHECKPOINT is. */
+void far rp_checkpoint_state(int n)
+{
+    if (!begin()) return;
+    if (misc(M_CKPT, (unsigned)n, 0) != (unsigned)n) desync(S_MISC, M_CKPT);
+    rp_dump(CK_NAMED, n, 0);
+}
+
 #ifndef __TURBOC__
 /* The black box's end: the streams' last runs and chunks written, and the header's call count
    left at FFFFFFFFh (NO_STOP), so that a replay goes on to the end of the streams, and after a

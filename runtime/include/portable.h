@@ -187,7 +187,7 @@ void *port_ems_add(const void *p, long n);
    next key event with the key state it leaves, MOUSE() the mouse motion, MBUTTONS() the
    buttons, JOY_READ() and JOY_BUTTONS() the joystick, WALL_TIME(p) the time of day (UW2's
    callers all pass a null p), SRAND(s) a seed given to srand, and CHECKPOINT(n) a named point
-   where both builds dump the game state.
+   where both builds dump the game state (CHECKPOINT_STATE(n): without the screen sections).
 
    The project's hookgame.h defines the original tokens of each. UW2's (UW2Decomp's
    src/include/hookgame.h):
@@ -217,6 +217,7 @@ void *port_ems_add(const void *p, long n);
 #define WALL_TIME(p)    time(p)
 #define SRAND(s)        srand(s)
 #define CHECKPOINT(n)
+#define CHECKPOINT_STATE(n)
 #else
 uint32 far rp_time(void);
 int far rp_key(void);
@@ -227,6 +228,7 @@ void far rp_joyb(void);
 int32 far rp_walltime(void);
 void far rp_srand(unsigned seed);
 void far rp_checkpoint(int n);
+void far rp_checkpoint_state(int n);
 #define GAME_TIME()     rp_time()
 #define KEY()           rp_key()
 #define MOUSE()         rp_mouse()
@@ -236,6 +238,7 @@ void far rp_checkpoint(int n);
 #define WALL_TIME(p)    rp_walltime()
 #define SRAND(s)        rp_srand(s)
 #define CHECKPOINT(n)   rp_checkpoint(n)
+#define CHECKPOINT_STATE(n) rp_checkpoint_state(n)   /* the game's sections only, no screen (replay.c) */
 #endif
 
 /* The sound hardware's side of the replay (docs/port.md, "Sound"). With a sound card the game

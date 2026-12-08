@@ -217,7 +217,10 @@ def game_sources(cfg):
     shared C."""
     import sources
     srcs = [p for p in sources.all_sources(cfg) if p.upper().endswith('.C') and not dos_only(cfg, p)]
-    return srcs + shared_sources(cfg)
+    # a shared file the game's sources list too (BUMPY: src/replay/*.C) once only: before that
+    # its only one, RPSOUND.C, was empty in the port, so the second copy linked
+    seen = {os.path.realpath(p) for p in srcs}
+    return srcs + [p for p in shared_sources(cfg) if os.path.realpath(p) not in seen]
 
 
 def replay(cfg):
@@ -261,6 +264,9 @@ def replay(cfg):
         dos_jobs=dict(r.get('dos_jobs', {'dosbox-x': 8, 'jsdos': 4})),
         # sessions whose DOS replays need a particular DOS (UW1's sound session hangs in DOSBox-X)
         dos_backend=dict(r.get('dos_backend', {})),
+        # environment variables a session is recorded and replayed with, in DOS and in the port
+        # (BUMPY: the session that runs the start-up menus in its replays): {session: {NAME: value}}
+        session_env={k: {n: str(v) for n, v in d.items()} for k, d in r.get('session_env', {}).items()},
         dosbox_conf=_path(cfg, r['dosbox_conf']) if r.get('dosbox_conf') else None,
         c0_signature=r.get('c0_signature', cfg.profile.get('fingerprint', {}).get('dgroup_anchor', '')),
         c0_signature_at=int(r.get('c0_signature_at', cfg.profile.get('fingerprint', {}).get('dgroup_anchor_offset', 4))),
