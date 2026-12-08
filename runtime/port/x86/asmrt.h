@@ -90,11 +90,14 @@ uint8_t *asm_segbase(uint16_t seg);
 #define SET_FS(v) (asm_fs = (uint16_t)(v), pFS = asm_segbase(asm_fs))
 #define SET_GS(v) (asm_gs = (uint16_t)(v), pGS = asm_segbase(asm_gs))
 
-/* The flags the modules use. The auxiliary flag is never tested by them, nor is the parity flag,
-   but PF is kept: a pushf leaves it on the stack, where the fuzz compares the words
-   with DOS's (BUMPY's sound driver pushes the flags after a dec or a cmp). PF is set by every result the CPU sets it
-   from here (the even parity of the result's low byte); the multiplies and divides leave it. */
-extern uint8_t CF, ZF, SF, OF, DF, PF;
+/* The flags the modules use. None of them tests PF or AF, but both are kept: a pushf leaves them on
+   the stack, where the fuzz compares the words with DOS's (BUMPY's sound driver pushes the flags
+   after a dec or a cmp; PF and AF too). PF is the even parity of a
+   result's low byte, AF the carry or borrow out of bit 3, set where the CPU defines them; where it
+   leaves AF undefined (the logic operations, the shifts) it is cleared, as the fuzz's DOS side
+   (Unicorn) does. The multiplies and divides leave PF and AF (Unicorn sets PF, ZF and SF from a
+   multiply's low result and clears AF there: undefined on the CPU, and no module pushes them). */
+extern uint8_t CF, ZF, SF, OF, DF, PF, AF;
 static inline uint8_t asm_parity(uint32_t t)
 {
     unsigned x = (t ^ t >> 4) & 15;
@@ -188,7 +191,7 @@ static inline T add##N(T a, T b, unsigned c)                                    
     T t = (T)r;                                                                              \
     CF = (uint8_t)(r >> N & 1);                                                              \
     OF = (uint8_t)((((a ^ t) & (b ^ t)) >> (N - 1)) & 1);                                    \
-    ZF = t == 0; PF = asm_parity(t);                                                         \
+    ZF = t == 0; PF = asm_parity(t); AF = (uint8_t)((a ^ b ^ t) >> 4 & 1);                   \
     SF = (uint8_t)(t >> (N - 1) & 1);                                                        \
     return t;                                                                                \
 }                                                                                            \
@@ -198,7 +201,7 @@ static inline T sub##N(T a, T b, unsigned c)                                    
     T t = (T)r;                                                                              \
     CF = (uint8_t)(r >> N & 1);                                                              \
     OF = (uint8_t)((((a ^ b) & (a ^ t)) >> (N - 1)) & 1);                                    \
-    ZF = t == 0; PF = asm_parity(t);                                                         \
+    ZF = t == 0; PF = asm_parity(t); AF = (uint8_t)((a ^ b ^ t) >> 4 & 1);                   \
     SF = (uint8_t)(t >> (N - 1) & 1);                                                        \
     return t;                                                                                \
 }                                                                                            \
@@ -206,7 +209,7 @@ static inline T logic##N(T t)                                                   
 {                                                                                            \
     CF = 0;                                                                                  \
     OF = 0;                                                                                  \
-    ZF = t == 0; PF = asm_parity(t);                                                         \
+    ZF = t == 0; PF = asm_parity(t); AF = 0;                                                 \
     SF = (uint8_t)(t >> (N - 1) & 1);                                                        \
     return t;                                                                                \
 }                                                                                            \
@@ -214,7 +217,7 @@ static inline T inc##N(T a)                                                     
 {                                                                                            \
     T t = (T)(a + 1);                                                                        \
     OF = t == (T)MSB;                                                                        \
-    ZF = t == 0; PF = asm_parity(t);                                                         \
+    ZF = t == 0; PF = asm_parity(t); AF = (uint8_t)((a ^ t) >> 4 & 1);                       \
     SF = (uint8_t)(t >> (N - 1) & 1);                                                        \
     return t;                                                                                \
 }                                                                                            \
@@ -222,7 +225,7 @@ static inline T dec##N(T a)                                                     
 {                                                                                            \
     T t = (T)(a - 1);                                                                        \
     OF = a == (T)MSB;                                                                        \
-    ZF = t == 0; PF = asm_parity(t);                                                         \
+    ZF = t == 0; PF = asm_parity(t); AF = (uint8_t)((a ^ t) >> 4 & 1);                       \
     SF = (uint8_t)(t >> (N - 1) & 1);                                                        \
     return t;                                                                                \
 }                                                                                            \
@@ -235,7 +238,7 @@ static inline T shl##N(T a, unsigned n)                                         
     t = n >= N ? 0 : (T)(a << n);                                                            \
     CF = n > N ? 0 : (uint8_t)((W)a >> (N - n) & 1);                                         \
     OF = (uint8_t)(((t >> (N - 1)) & 1) ^ CF);                                               \
-    ZF = t == 0; PF = asm_parity(t);                                                         \
+    ZF = t == 0; PF = asm_parity(t); AF = 0;                                                 \
     SF = (uint8_t)(t >> (N - 1) & 1);                                                        \
     return t;                                                                                \
 }                                                                                            \
@@ -247,7 +250,7 @@ static inline T shr##N(T a, unsigned n)                                         
     t = n >= N ? 0 : (T)(a >> n);                                                            \
     CF = n > N ? 0 : (uint8_t)((W)a >> (n - 1) & 1);                                         \
     OF = (uint8_t)(a >> (N - 1) & 1);                                                        \
-    ZF = t == 0; PF = asm_parity(t);                                                         \
+    ZF = t == 0; PF = asm_parity(t); AF = 0;                                                 \
     SF = (uint8_t)(t >> (N - 1) & 1);                                                        \
     return t;                                                                                \
 }                                                                                            \
@@ -262,7 +265,7 @@ static inline T sar##N(T a, unsigned n)                                         
     if (n >= N) { t = (a >> (N - 1)) & 1 ? (T)~(T)0 : 0; CF = (uint8_t)(a >> (N - 1) & 1); } \
     else CF = (uint8_t)(s >> (n - 1) & 1);                                                   \
     OF = 0;                                                                                  \
-    ZF = t == 0; PF = asm_parity(t);                                                         \
+    ZF = t == 0; PF = asm_parity(t); AF = 0;                                                 \
     SF = (uint8_t)(t >> (N - 1) & 1);                                                        \
     return t;                                                                                \
 }                                                                                            \
@@ -326,7 +329,7 @@ static inline uint32_t shld32(uint32_t d, uint32_t s, unsigned n)
     t = d << n | s >> (32 - n);
     CF = (uint8_t)(d >> (32 - n) & 1);
     OF = (uint8_t)(((t ^ d) >> 31) & 1);
-    ZF = t == 0; PF = asm_parity(t);
+    ZF = t == 0; PF = asm_parity(t); AF = 0;
     SF = (uint8_t)(t >> 31);
     return t;
 }
@@ -338,7 +341,7 @@ static inline uint32_t shrd32(uint32_t d, uint32_t s, unsigned n)
     t = d >> n | s << (32 - n);
     CF = (uint8_t)(d >> (n - 1) & 1);
     OF = (uint8_t)(((t ^ d) >> 31) & 1);
-    ZF = t == 0; PF = asm_parity(t);
+    ZF = t == 0; PF = asm_parity(t); AF = 0;
     SF = (uint8_t)(t >> 31);
     return t;
 }
@@ -351,7 +354,7 @@ static inline uint16_t shld16(uint16_t d, uint16_t s, unsigned n)
     t = (uint32_t)(w << n >> 16) & 0xFFFF;
     CF = (uint8_t)(d >> (16 - n) & 1);
     OF = (uint8_t)(((t ^ d) >> 15) & 1);
-    ZF = t == 0; PF = asm_parity(t);
+    ZF = t == 0; PF = asm_parity(t); AF = 0;
     SF = (uint8_t)(t >> 15 & 1);
     return (uint16_t)t;
 }
@@ -364,7 +367,7 @@ static inline uint16_t shrd16(uint16_t d, uint16_t s, unsigned n)
     t = (w >> n) & 0xFFFF;
     CF = (uint8_t)(d >> (n - 1) & 1);
     OF = (uint8_t)(((t ^ d) >> 15) & 1);
-    ZF = t == 0; PF = asm_parity(t);
+    ZF = t == 0; PF = asm_parity(t); AF = 0;
     SF = (uint8_t)(t >> 15 & 1);
     return (uint16_t)t;
 }
@@ -473,7 +476,7 @@ void asm_run_near(uint16_t seg, uint16_t off);
 struct asm_state {
     uint32_t ax, bx, cx, dx, si, di, bp;
     uint16_t sp, ds, es, ss, fs, gs;
-    uint8_t cf, zf, sf, of, df, pf;
+    uint8_t cf, zf, sf, of, df, pf, af;
 };
 void asm_save(struct asm_state *s);
 void asm_restore(const struct asm_state *s);
