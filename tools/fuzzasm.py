@@ -86,7 +86,9 @@ REGS = ['eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp', 'ds', 'es', 'ss'
 UREG = [X.UC_X86_REG_EAX, X.UC_X86_REG_EBX, X.UC_X86_REG_ECX, X.UC_X86_REG_EDX, X.UC_X86_REG_ESI,
         X.UC_X86_REG_EDI, X.UC_X86_REG_EBP, X.UC_X86_REG_ESP, X.UC_X86_REG_DS, X.UC_X86_REG_ES,
         X.UC_X86_REG_SS, X.UC_X86_REG_FS, X.UC_X86_REG_GS, X.UC_X86_REG_EFLAGS]
-FLAGBITS = {'cf': 0, 'zf': 6, 'sf': 7, 'df': 10, 'of': 11}
+FLAGBITS = {'cf': 0, 'pf': 2, 'af': 4, 'zf': 6, 'sf': 7, 'df': 10, 'of': 11}
+# The flags a target compares unless it names its own (T's flags): [fuzz] flags sets them for a
+# project (BUMPY: PF and AF too, once its runtime set them), set before the targets load
 ALLFLAGS = ('cf', 'zf', 'sf', 'of', 'df')
 GPR = ('eax', 'ebx', 'ecx', 'edx', 'esi', 'edi', 'ebp', 'esp', 'ds', 'es', 'ss', 'fs', 'gs')
 
@@ -321,11 +323,12 @@ class T:
     (near, far) and in the port (the same, or a C entry's kind), its inputs (a function of the
     random generator and the case number giving registers and memory), and what to compare."""
 
-    def __init__(self, name, seg, off, call, gen, port=None, regs=GPR, flags=ALLFLAGS, what='',
+    def __init__(self, name, seg, off, call, gen, port=None, regs=GPR, flags=None, what='',
                  mem=True, ignore=(), note='', heavy=False, ports=False, stack=False):
         self.name, self.seg, self.off, self.call, self.gen = name, seg, off, call, gen
         self.port = port or call
-        self.regs, self.flags, self.what, self.mem = regs, flags, what, mem
+        self.regs, self.what, self.mem = regs, what, mem
+        self.flags = ALLFLAGS if flags is None else flags      # [fuzz] flags, as load_targets set it
         self.ignore, self.note, self.heavy = ignore, note, heavy
         self.ports = ports      # Compare the port writes too (OUT, in order, value for value)
         self.stack = stack      # Compare the memory below the final SP too (what was pushed
@@ -423,6 +426,10 @@ def load_targets():
     may change LOAD, SCRATCH, STACK and MEMTOP."""
     F = portcfg.fuzz(CFG)
     if not F.targets: sys.exit('fuzzasm.py: [fuzz] targets is not set')
+    if F.flags is not None:
+        bad = [f for f in F.flags if f not in FLAGBITS]
+        if bad: sys.exit(f'fuzzasm.py: [fuzz] flags: {bad} not in {sorted(FLAGBITS)}')
+        globals()['ALLFLAGS'] = tuple(F.flags)
     m = portcfg.load_module(F.targets, 'fuzz_targets')
     for k in ('REGIONS', 'LOAD', 'SCRATCH', 'STACK', 'MEMTOP', 'RET_NEAR', 'RET_CS', 'RET_IP', 'DOS_INTS'):
         if hasattr(m, k): globals()[k] = getattr(m, k)

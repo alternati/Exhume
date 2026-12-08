@@ -282,6 +282,9 @@ def fuzz(cfg):
         targets=_path(cfg, f['targets']) if f.get('targets') else None,
         host_glue=_path(cfg, f['host_glue']) if f.get('host_glue') else None,
         main=f.get('main', 'sys/main.c'),            # the port file fuzzhost replaces
+        # the flags every target compares unless it names its own (fuzzasm's ALLFLAGS: cf, zf, sf,
+        # of, df); a project whose runtime sets PF and AF adds them
+        flags=list(f['flags']) if 'flags' in f else None,
     )
 
 
