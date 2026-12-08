@@ -30,6 +30,15 @@
    and a call kind fuzz_call does not know goes to it, with block the memory at seg:off (a
    region's).
 
+   The glue may also define two macros, run around every call:
+
+     FUZZ_BEFORE_CALL()   after the case's memory is set, before the call
+     FUZZ_AFTER_CALL()    after the call (also when it halted), before the regions are compared
+
+   for host objects that stand for a region's bytes but are not that memory themselves (BUMPY's
+   assembly variables are C objects behind its DGROUP window): before, copy the region's bytes
+   into them; after, copy them back, so the case sets them and the comparison sees them.
+
    It then serves cases on its standard input, one at a time. Before each case every region is
    put back as it was after fuzz_init. A case is text lines:
 
@@ -187,6 +196,9 @@ int main(int argc, char **argv)
             asm_set_flags((uint16_t)r[13]);
             asm_level = 0;
             halt_why[0] = 0;
+#ifdef FUZZ_BEFORE_CALL
+            FUZZ_BEFORE_CALL();
+#endif
             signal(SIGALRM, on_alarm);
             alarm(case_seconds);
             if (sigsetjmp(halted, 1)) status = 1;
@@ -201,6 +213,9 @@ int main(int argc, char **argv)
             }
             if (!status && c) { status = 1; snprintf(halt_why, sizeof halt_why, "returned past the call (%08X)", c); }
             alarm(0);
+#ifdef FUZZ_AFTER_CALL
+            FUZZ_AFTER_CALL();
+#endif
             printf("R %x %x %x %x %x %x %x %x %x %x %x %x %x %x\n", EAX, EBX, ECX, EDX, ESI, EDI, EBP, ESP,
                    asm_ds, asm_es, asm_ss, asm_fs, asm_gs, asm_flags());
             printf("S %d %s\n", status, halt_why);
