@@ -60,6 +60,12 @@ port builds and that part is silent. Libraries tools/setup-libs.sh built into [p
 (default tools/libs) are found without setting PKG_CONFIG_PATH, and on Linux the normal build
 is linked to find them there when run.
 
+--check (BUMPY: a gate's step, which a fresh clone without SDL3 runs too): with the
+backend's library found, the normal build and link; without it, every source that does not need
+the backend (the game's C, the shared C, the port's own C but the backend's and the third-party
+parts) compiled into <build>/port-check and nothing linked, said as such, and the exit status is
+whether those compiled.
+
 For a Windows target (MinGW, MSYS2's CLANG64) the game's C and the port's are compiled with
 portcheck.layout_flags (-mno-ms-bitfields, Turbo C's bitfield layout), and the program gets
 its icon ([port] icon, else [package]'s .ico; tools/icons.py) as a resource, through
@@ -262,6 +268,28 @@ def compile_port(cc, path, dep_cflags=None):
     return path, r.returncode, r.stderr, obj if r.returncode == 0 else None
 
 
+def compile_check(cc):
+    """--check without the backend's library: what compiles without it, into <build>/port-check."""
+    global OUT
+    OUT = portcfg.variant_out(CFG, 'check')
+    portcheck.OUT = OUT
+    if not os.path.isfile(P.compat): sys.exit(f'portbuild.py: no runtime at {P.runtime} ([port] runtime)')
+    os.makedirs(OUT, exist_ok=True)
+    game = portcfg.game_sources(CFG)
+    own = [p for p in port_sources() if not is_backend(p) and not vendor_of(p)]
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
+        gres = list(ex.map(lambda p: portcheck.compile_one(cc, p, []), game))
+        pres = list(ex.map(lambda p: compile_port(cc, p), own))
+    bad = [(p, e) for p, rc, e, o in gres + pres if not o]
+    for p, e in bad:
+        print(f'{os.path.relpath(p, root)}: does not compile\n' + '\n'.join(l for l in e.split('\n') if 'error' in l)[:2000])
+    if bad: return 1
+    left = len(port_sources()) - len(own)
+    print(f'compiled {len(gres)} game sources and {len(own)} port sources; no {BACKEND} found (tools/setup-libs.sh), '
+          f'so its {left} sources not compiled and nothing linked')
+    return 0
+
+
 def link_shared(cc, v, objs):
     """A [[port.vendor]] library as a shared library of its own in OUT (the release build)."""
     lib = os.path.join(OUT, shared_name(v))
@@ -344,7 +372,15 @@ def main(argv):
     ap.add_argument('--release', action='store_true')
     ap.add_argument('--arch', action='append', default=[])
     ap.add_argument('--web', action='store_true', help='the WebAssembly build (emcc): the page\'s and a Node.js one')
+    ap.add_argument('--check', action='store_true', help='the normal build when the backend\'s library is found; else '
+                    'everything that does not need it compiled, nothing linked (a gate\'s step on a fresh clone)')
     a = ap.parse_args(argv)
+    if a.check:
+        if a.debug or a.coverage or a.release or a.arch or a.frame_single or a.web or a.run:
+            sys.exit('portbuild.py: --check takes no other build option')
+        if subprocess.run(['pkg-config', '--exists', BACKEND], env=pkg_env()).returncode == 0:
+            return main([x for x in argv if x != '--check'])
+        return compile_check(a.cc)
     global OUT, EXE, RELEASE, ARCHS, LIBS, WEB
     link_extra = []
     global OPT
