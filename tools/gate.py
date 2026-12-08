@@ -318,6 +318,18 @@ class Gate:
                 if md: fails.append('modding build: ' + md)
             elif 'mod_link' in self.g:
                 results['modding build = exact'] = (False, 'skipped: the exact link failed')
+            # [gate] generated, a list of [name, command]: files the project writes
+            # from the exact link (its map, its EXE) and keeps in the tree, each checked by its
+            # generator's own --check (exit 0: up to date); run after the link they read
+            subst = dict(python=self.py, exhume=EXHUME, config=self.cfg.file, root=self.cfg.root, build=self.cfg.build)
+            for gname, gcmd in self.g.get('generated', []):
+                if d:
+                    results[gname] = (False, 'skipped: the exact link failed'); continue
+                r = subprocess.run([x.format(**subst) for x in shlex.split(gcmd)], cwd=self.cfg.root,
+                                   capture_output=True, text=True)
+                out = (r.stdout + r.stderr).strip().splitlines()
+                results[gname] = (r.returncode == 0, out[-1] if out else f'exit {r.returncode}')
+                if r.returncode: fails.append(f'{gname}: ' + '\n    '.join(out[-5:]))
         print()
         for f in fails: print('FAIL', f)
         if fails: print()
