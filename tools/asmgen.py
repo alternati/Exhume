@@ -41,6 +41,18 @@ than match.py looks up, and table procs that fall inside an instruction.
   override is named from symbols.tsv where it names that exact DS address, otherwise left
   numeric; --no-near-names leaves it all numeric, for modules that point DS at their own
   segment (UW2's seg021).
+
+--plan FILE (tools/rebuild.py writes it): the unit need not be a segment of its own nor in a
+medium-model listing. The plan gives the unit's segment (name, alignment, class: a stretch of a
+small- or compact-model _TEXT, or a far segment), the listing as one that names labels by
+linear address (tools/listing.py), and the names of every address outside the unit that the
+unit refers to ({"PPPP:OOOO": name}), of a public in each other segment it takes the segment
+value of ({"PPPP": name}), and of the addresses inside it that others refer to (exports, made
+public). The source then declares its segments itself (no .model): a near call or jump out of
+the unit is to an extrn near name in the same segment, a segment value is `seg NAME`, DGROUP's is
+DGROUP, _TEXT's is _TEXT. An alignment gap of NOPs the listing marks is `even` or `align N`.
+--refs (with --plan) prints, instead of a source, the addresses outside the unit it refers to
+and the segments whose value it takes (JSON), so that the planner can name them first.
 """
 import sys, os, re, struct, subprocess, tempfile, shutil
 from iced_x86 import (Decoder, Formatter, FormatterSyntax, OpKind, Register, FlowControl,
@@ -50,6 +62,7 @@ sys.path.insert(0, here)
 import config
 from symbol_address import symbol_maps
 CFG = config.load(config.pop_config(sys.argv[1:])[0])
+PLAN = None             # --plan: tools/rebuild.py's description of the unit (see above)
 load_targets = CFG.load_targets
 
 ASM = CFG.listing
@@ -191,12 +204,38 @@ class Gen:
         s.rel = {o - s.segbase for o in relocs() if s.base <= o < s.base + s.size}
         s.dsyms, s.fsyms, s.bsyms = load_symbols()
         s.overlay_index = CFG.overlay_index(seg)
-        s.segnames, ranges = ida_segments()
-        s.procs_by = ida_procs()
-        if seg not in ranges: sys.exit(f'{seg}: not in the IDA listing')
-        s.code, s.data = parse_ida(seg, ranges[seg], s.segbase, s.lo, s.hi)
+        s.plan = PLAN
+        s.aligns = {}
+        if s.plan:
+            import listing
+            L = listing.walk(CFG); lin0 = s.para * 16
+            s.code = {a - lin0 for a in L.code if s.lo <= a - lin0 < s.hi}
+            s.data = [(a - lin0, n, t) for a, n, t in L.data if s.lo <= a - lin0 < s.hi]
+            # the assembler's own alignment inside the unit (NOPs; zero gaps are between modules)
+            s.aligns = {a - lin0: n for a, n in L.aligns.items() if s.lo <= a - lin0 and a - lin0 + n <= s.hi
+                        and all(x == 0x90 for x in exe[s.segbase + a - lin0:s.segbase + a - lin0 + n])}
+            s.segnames = {int(k, 16): v for k, v in s.plan.get('segsyms', {}).items()}
+            s.procs_by = {}
+            for k, v in s.plan.get('names', {}).items():
+                pp, oo = k.split(':'); s.fsyms[(int(pp, 16), int(oo, 16))] = v
+            s.exports = {int(k, 16): v for k, v in s.plan.get('exports', {}).items()}
+            s.refs = {'near': set(), 'far': set(), 'seg': set()}
+            # a table row the listing defines as data (a unit that starts with a table) is a
+            # label, not a proc: no code is decoded there
+            s.datarows = {r[2] + s.org for r in s.rows if r[2] + s.org not in s.code
+                          and any(st <= r[2] + s.org < st + n for st, n, t in s.data)}
+        else:
+            s.segnames, ranges = ida_segments()
+            s.procs_by = ida_procs()
+            if seg not in ranges: sys.exit(f'{seg}: not in the IDA listing')
+            s.code, s.data = parse_ida(seg, ranges[seg], s.segbase, s.lo, s.hi)
+            s.exports = {}
+            s.datarows = set()
         s.keep_db = keep_db
+        s.jumps = False
         s.fix = {}                            # segment offset -> 'db' | 'short' | 'plain'
+        s.evidence = {}                       # segment offset -> (original bytes, TASM's) when TASM differs
+        s.dbwhy = {}                          # segment offset -> why an instruction is written as bytes
         s.decode()
 
     def b(s, o, n=1): return exe[s.segbase + o:s.segbase + o + n]
@@ -204,7 +243,7 @@ class Gen:
     # ---------- decoding and classification
     def decode(s):
         starts = set(s.code)
-        starts.update(r[2] + s.org for r in s.rows)        # the table's procs are code
+        starts.update(r[2] + s.org for r in s.rows if r[2] + s.org not in s.datarows)   # the table's procs are code
         if not s.keep_db:
             # IDA's undefined byte runs (not dup fills) that decode cleanly to a return/jump
             # only at the start of a run: a named line, or one not continuing the previous
@@ -216,6 +255,40 @@ class Gen:
                 if s.b(st)[0] == 0 or any(st <= c < st + n for c in s.code): continue
                 s.try_code(st, starts)
         # decode every start, following fallthrough until a known start or data
+        s.decode_from(starts)
+        # plan mode: a branch from decoded code into bytes the listing left as data is code the
+        # listing missed (Bumpy: S0CEC+2683, 1111 bytes of a bit-plane routine IDA left
+        # undefined, reached by jmp short); follow such targets until nothing new is found
+        s.offtables = {}
+        while s.plan:
+            new = set()
+            for st, ws in s.find_offtables(starts).items():
+                if st in s.offtables: continue
+                s.offtables[st] = ws
+                for w in ws:
+                    if w and w not in s.ins and w not in starts:
+                        before = set(starts); s.try_code(w, starts); new |= starts - before
+            for o, i in s.ins.items():
+                t = s.branch_target(i)
+                if t is None or not (s.lo <= t < s.hi) or t in s.ins or t in starts: continue
+                if any(x < t < x + s.ins[x].len for x in range(max(s.lo, t - 6), t) if x in s.ins): continue
+                before = set(starts); s.try_code(t, starts); new |= starts - before
+            if not new: break
+            s.decode_from(starts)
+        s.offtables = {st: ws for st, ws in s.offtables.items() if all(w == 0 or w in s.ins for w in ws)}
+        # JUMPS (plan mode): a forward short jcc followed by exactly three NOPs, in 8086 code
+        if s.plan:
+            for o, i in s.ins.items():
+                t = s.branch_target(i)
+                if t is not None and t > o and i.len == 2 and 0x70 <= s.b(o)[0] <= 0x7F \
+                        and s.b(o + 2, 4) [:3] == b'\x90\x90\x90' and s.b(o + 5) != b'\x90':
+                    s.jumps = True; break
+        # instruction coverage
+        s.covered = {}
+        for o, i in s.ins.items():
+            for k in range(o, o + i.len): s.covered[k] = o
+
+    def decode_from(s, starts):
         s.ins = {}
         datastart = {st for st, n, t in s.data}
         todo = sorted(starts)
@@ -230,16 +303,49 @@ class Gen:
                 fc = i.flow_control
                 if fc in (FlowControl.RETURN, FlowControl.UNCONDITIONAL_BRANCH, FlowControl.INDIRECT_BRANCH, FlowControl.INTERRUPT) and i.mnemonic in (Mnemonic.IRET, Mnemonic.RET, Mnemonic.RETF, Mnemonic.JMP, Mnemonic.JMPE):
                     if o not in starts: break
-        # instruction coverage
-        s.covered = {}
+
+    def find_offtables(s, starts):
+        """Plan mode: tables of near code offsets in the listing's data, as a dispatch reads them
+        (`mov bx,2D09h ... call cs:[bx+di]`): a data place an instruction names
+        (a word immediate or a cs: displacement), from which run words that are each 0 or an
+        offset in the unit, at least two, half of them or more already known code. The
+        targets are code: tried as such, and written `dw Lxxxx`."""
+        named = set()
         for o, i in s.ins.items():
-            for k in range(o, o + i.len): s.covered[k] = o
+            for k in range(i.op_count):
+                if i.op_kind(k) == OpKind.IMMEDIATE16: named.add(i.immediate16)
+                elif i.op_kind(k) == OpKind.MEMORY and i.memory_segment == Register.CS and i.memory_displ_size:
+                    named.add(i.memory_displacement & 0xFFFF)
+        known = set(s.ins) | set(starts)
+        dstart = {st for st, n, t in s.data}
+        indata = lambda a: any(st <= a < st + n for st, n, t in s.data)
+        out = {}
+        for st in sorted(named):
+            if not (s.lo <= st < s.hi) or st not in dstart or st in s.ins or st in s.rel or st + 1 in s.rel: continue
+            ws = []; o = st
+            while o + 2 <= s.hi and o not in s.ins and (o == st or (o not in s.labels if hasattr(s, 'labels') else True)):
+                if o in s.rel or o + 1 in s.rel or not indata(o) or not indata(o + 1): break
+                if o != st and o in named: break
+                w = int.from_bytes(s.b(o, 2), 'little')
+                if w and not (s.lo <= w < s.hi): break
+                ws.append(w); o += 2
+            while ws and ws[-1] == 0: ws.pop()
+            nz = [w for w in ws if w]
+            if len(ws) >= 2 and len(nz) >= 2 and sum(w in known for w in nz) * 2 >= len(nz):
+                out[st] = ws
+        return out
 
     def try_code(s, st, starts):
         o = st; got = []
         while s.lo <= o < s.hi:
             i = next(iter(Decoder(16, s.b(o, s.hi - o), ip=o)))
             if not plausible(i) or s.b(o, 2) == b'\0\0': return
+            # an instruction that runs over a known start of code (a table proc, a listed
+            # instruction) is data that happens to decode (Bumpy: a table of near offsets
+            # before a far proc decoded as `push 0 ... call`, the call's operand over the proc's
+            # first byte); so is a near branch out of the unit from bytes IDA left undefined
+            if any(o < x < o + i.len for x in starts): return
+            if i.op_count and i.op_kind(0) == OpKind.NEAR_BRANCH16 and not (s.lo <= i.near_branch_target < s.hi): return
             got.append(o); o += i.len
             # jmp $+2 is an I/O delay, not the end of the code
             if i.mnemonic == Mnemonic.JMP and i.op_count and i.op_kind(0) == OpKind.NEAR_BRANCH16 and i.near_branch_target == o: continue
@@ -249,12 +355,23 @@ class Gen:
 
     # ---------- names
     def segname(s, para):
+        if s.plan:
+            if para == s.para: return s.plan['segment']
+            if para == DGROUP_PARA: return 'DGROUP'
+            if para == 0: s.uses_text = True; return '_TEXT'
+            s.refs['seg'].add(para)
+            return s.segnames.get(para, f'seg_{para:04X}')
         if para == s.para: return '@code'
         if para == DGROUP_PARA: return '@data'
         return s.segnames.get(para, f'seg_{para:04X}')
 
+    def direct(s, n):
+        """A name that is a segment or group itself (written as it is), not a symbol in one."""
+        return n.startswith('@') or (s.plan is not None and n in (s.plan['segment'], 'DGROUP', '_TEXT'))
+
     def farname(s, para, off):
         n = s.fsyms.get((para, off))
+        if s.plan and not (para == s.para and s.lo <= off < s.hi): s.refs['far'].add((para, off))
         if n: return n
         sn = s.segnames.get(para, f'seg_{para:04X}')
         p = s.procs_by.get(sn, {}).get(off)
@@ -263,7 +380,7 @@ class Gen:
     def segref(s, para, nearby):
         """A name for a relocated segment word: a known symbol in that segment whose offset
         appears nearby, else the segment's provisional name."""
-        if para in (s.para, DGROUP_PARA): return s.segname(para)
+        if para in (s.para, DGROUP_PARA) or (s.plan and para == 0): return s.segname(para)
         for v in nearby:
             n = s.fsyms.get((para, v))
             if n: s.externs[n] = 'far'; return n
@@ -311,6 +428,12 @@ class Gen:
             for m in re.finditer(r'offset\s+(\w+)', t):
                 mo = re.search(r'_([0-9A-F]+)$', m.group(1))
                 if mo and s.lo <= int(mo.group(1), 16) < s.hi: s.labels[int(mo.group(1), 16)] = s.lab(int(mo.group(1), 16))
+        for st, ws in s.offtables.items():
+            s.labels.setdefault(st, s.lab(st))
+            for w in ws:
+                if w and w not in procs: s.labels.setdefault(w, s.lab(w))
+        for o2, n2 in s.exports.items():
+            if o2 not in procs: s.labels[o2] = n2
         body = []
         o = s.lo; curproc = None
         fmt = Formatter(FormatterSyntax.MASM)
@@ -320,7 +443,12 @@ class Gen:
         fmt.show_branch_size = False
         s.fmt = fmt
         while o < s.hi:
-            if o in procs:
+            if o in procs and o in s.datarows:
+                if curproc is not None: body.append(f'{s.pname[curproc]} endp'); body.append('')
+                curproc = None; s.placed.add(o)
+                body.append(f'; {procs[o][1]}  (+{o:X}): data in the listing')
+                body.append(f'{s.pname[o]} label byte')
+            elif o in procs:
                 if curproc is not None: body.append(f'{s.pname[curproc]} endp'); body.append('')
                 curproc = o; r = procs[o]
                 body.append(f'; {r[1]}  (+{o:X})')
@@ -328,9 +456,18 @@ class Gen:
             elif o in s.labels and o not in procs:
                 body.append(f'{s.labels[o]}:')
             s.line0 = len(body)
+            if o in s.aligns and o not in s.ins:
+                n2 = s.aligns[o]; a2 = next(x for x in (2, 4, 16, 256) if (o + n2) % x == 0 and n2 < x)
+                body.append('        even' if a2 == 2 else f'        align   {a2}'); s.items.append(('multi', o, n2, s.line0))
+                o += n2; continue
             if o in s.special and s.fix.get(o) is None:
                 kind, n, txt = s.special[o]
                 body.append('        ' + txt); s.items.append(('multi', o, n, s.line0))
+            elif o in s.offtables and s.fix.get(o) is None:
+                ws = s.offtables[o]
+                body.append('        dw      ' + ','.join(s.lab(w) if w else '0' for w in ws))
+                s.items.append(('data', o, 2 * len(ws), s.line0))
+                o += 2 * len(ws); continue
             elif o in s.ins and s.fix.get(o) != 'data':
                 for t2 in sorted(x for x in s.labels if o < x < o + s.ins[o].len):
                     body.append(f'{s.labels[t2]} equ $+{t2 - o}')
@@ -339,6 +476,7 @@ class Gen:
                 n = s.emit_data(o, body)
             o += n
         if curproc is not None: body.append(f'{s.pname[curproc]} endp')
+        if s.plan: return s.run_plan(body, cpu, procs)
         out = [f'; /* target: {s.seg} */', '; /* opts: /ml */', ';', f'; First draft from tools/asmgen.py: {s.seg}, {s.size:#x} bytes at file {s.base:#x}, org {s.org:#x}.', '',
                '        .model  medium']
         if cpu: out.append(f'        {cpu}')
@@ -369,6 +507,38 @@ class Gen:
         out += ['', '        end']
         return '\n'.join(out) + '\n'
 
+    def run_plan(s, body, cpu, procs):
+        """The source with its own segment directives (--plan)."""
+        P = s.plan; sg = P['segment']
+        out = [f'; /* target: {s.seg} */', '; /* opts: /ml */', ';',
+               f'; Generated by tools/asmgen.py --plan (tools/rebuild.py): {s.seg}, {s.size:#x} bytes at file {s.base:#x},',
+               f'; {sg} offset {s.org:#x}. Never edited by hand: rebuild.py writes it again.', '']
+        if any(k == 'popf' for k, n, _ in s.special.values()):
+            out += ['POP_F   macro', '        local   iret_op', '        db      80h', 'iret_op:', '        db      0CFh,0',
+                    '        push    cs', '        call    near ptr iret_op', '        endm', '']
+        if sg != '_TEXT' and getattr(s, 'uses_text', False):
+            out += ["_TEXT   segment byte public 'CODE'", '_TEXT   ends']
+        out += ["_DATA   segment byte public 'DATA'"]
+        for n in sorted(n for n, k in s.externs.items() if k == 'near'): out.append(f'        extrn   {n}:byte')
+        out += ['_DATA   ends', 'DGROUP  group   _DATA', '']
+        fars = sorted(n for n, k in s.externs.items() if k == 'far')
+        for n in fars: out.append(f'        extrn   {n}:far')
+        out += ['', f"{sg:<8} segment {P.get('align', 'byte')} public '{P.get('class', 'CODE')}'",
+                f'        assume  cs:{sg}, ds:DGROUP']
+        if cpu: out.append(f'        {cpu}')
+        if s.jumps: out.append('        jumps')
+        for n in sorted(n for n, k in s.externs.items() if k == 'nearcode'): out.append(f'        extrn   {n}:near')
+        for o2 in sorted(procs):
+            if o2 in s.placed: out.append(f'        public  {s.pname[o2]}')
+            else: print(f'note: {s.pname[o2]} (+{o2:X}) falls inside an instruction or data item; not placed', file=sys.stderr)
+        for o2, n2 in sorted(s.exports.items()):
+            if o2 not in procs: out.append(f'        public  {n2}')
+        out.append('')
+        s.hdrlines = len(out)
+        out += body
+        out += ['', f'{sg:<8} ends', '        end']
+        return '\n'.join(out) + '\n'
+
     def find_special(s):
         """Byte patterns TASM generates from one source line."""
         sp = {}
@@ -381,7 +551,7 @@ class Gen:
                 v = b[7] | b[8] << 8
                 if o + 7 in s.rel:
                     para = word(s.segbase + o + 7); nm = s.segref(para, [])
-                    txt = f'push    {nm}' if nm.startswith('@') else f'push    seg {nm}'
+                    txt = f'push    {nm}' if s.direct(nm) else f'push    seg {nm}'
                 else:
                     txt = f'push    {hx(v)}'
                 sp[o] = ('pushimm', 10, txt)
@@ -415,6 +585,8 @@ class Gen:
         """A cs: memory reference to a place inside the segment."""
         for k in range(i.op_count):
             if i.op_kind(k) == OpKind.MEMORY and i.memory_segment == Register.CS and i.memory_base != Register.BP:
+                if i.memory_displ_size == 0 and (i.memory_base != Register.NONE or i.memory_index != Register.NONE):
+                    continue                     # [bx+di] has no displacement to name
                 d = i.memory_displacement & 0xFFFF
                 if s.lo <= d < s.hi and (d not in s.covered or s.covered[d] == d): return d
         return None
@@ -454,6 +626,7 @@ class Gen:
 
     def dataseg(s, para):
         if para == DGROUP_PARA: return 'DGROUP'
+        if s.plan and (para == s.para or para == 0): return s.segname(para)
         if para == s.para: return '@code'
         n = s.segname(para); s.externs[n] = 'far'; return f'seg {n}'
 
@@ -468,7 +641,15 @@ class Gen:
         t = s.branch_target(i)
         # padding nops after a forward jump
         pad = 0
-        if t is not None and t > o and mn != Mnemonic.CALL and not (Mnemonic.LOOP <= mn <= Mnemonic.LOOPNE) and mn not in (Mnemonic.JCXZ, Mnemonic.JECXZ):
+        loopish = Mnemonic.LOOP <= mn <= Mnemonic.LOOPNE or mn in (Mnemonic.JCXZ, Mnemonic.JECXZ)
+        if s.jumps and t is not None and t > o and mn != Mnemonic.CALL and s.lo <= t < s.hi and raw[0] not in (0xE9, 0x0F):
+            # TASM 2.0, JUMPS, 8086 (profiles/borland-tc101/assembler.md): a plain forward jcc
+            # is reserved as 5 bytes, jmp as 3, jcxz and loop as 7; a close target leaves NOPs
+            want = 1 if mn == Mnemonic.JMP else 5 if loopish else 3
+            while s.b(o + n + pad)[0] == 0x90 and o + n + pad in s.ins and o + n + pad not in s.labels and pad < want:
+                pad += 1
+            if pad < want: pad = 0
+        elif t is not None and t > o and mn != Mnemonic.CALL and not loopish:
             while s.b(o + n + pad)[0] == 0x90 and o + n + pad in s.ins and o + n + pad not in s.labels and pad < 2:
                 pad += 1
             want = 1 if mn == Mnemonic.JMP else 2
@@ -478,6 +659,7 @@ class Gen:
         # push cs; call near
         merged = 0
         if f == 'db':
+            s.dbwhy[o] = 'encoding' if o in s.evidence else 'assembly error'
             body.append(s.dbline(o, i)); s.items.append(('ins', o, n, s.line0)); return n
         if raw[0] == 0x0E and o + 1 in s.ins and s.ins[o + 1].mnemonic == Mnemonic.CALL and s.b(o + 1)[0] == 0xE8 and f != 'plain':
             c = s.ins[o + 1]; ct = c.near_branch_target
@@ -489,15 +671,21 @@ class Gen:
         if t is not None:
             name = s.labels.get(t) or s.pname.get(t)
             m = s.fmt.format_mnemonic(i)
+            if name is None and s.plan and not (s.lo <= t < s.hi):
+                s.refs['near'].add((s.para, t))
+                name = s.fsyms.get((s.para, t))
+                if name: s.externs[name] = 'nearcode'
             if name is None:
+                s.dbwhy[o] = 'target outside the unit, unnamed'
                 body.append(s.dbline(o, i, '; target outside the segment')); s.items.append(('ins', o, n, s.line0)); return n
             if mn == Mnemonic.CALL:
                 if t in s.pname and s.dist.get(t) == 'far': body.append(f'        call    near ptr {name}')
                 else: body.append(f'        call    {name}')
             elif Mnemonic.LOOP <= mn <= Mnemonic.LOOPNE or mn in (Mnemonic.JCXZ, Mnemonic.JECXZ):
-                body.append(f'        {m:<8}{name}')
+                body.append(f'        {m:<8}{"short " if s.jumps and t > o and pad == 0 else ""}{name}')
             else:
-                if f == 'nearbytes' or (t <= o and len(raw) > 2 and raw[0] in (0xE9, 0x0F) and -128 <= t - (o + 2) <= 127):
+                if f == 'nearbytes' or (t <= o and len(raw) > 2 and raw[0] in (0xE9, 0x0F) and -128 <= t - (o + 2) <= 127
+                                        and s.lo <= t < s.hi):
                     # TASM shortens backward jumps it can reach; a near one needs bytes
                     op = 'db      0E9h' if raw[0] == 0xE9 else f'db      0Fh,{hb(raw[1])}'
                     body.append(f'        {op}'); body.append(f'        dw      {name}-$-2')
@@ -508,6 +696,7 @@ class Gen:
             s.items.append(('ins', o, n + pad, s.line0)); return n + pad
         text = s.format(i, o)
         if text is None:
+            s.dbwhy[o] = 'relocated displacement'
             body.append(s.dbline(o, i)); s.items.append(('ins', o, n, s.line0)); return n
         body.append('        ' + text)
         s.items.append(('ins', o, n, s.line0)); return n
@@ -544,6 +733,7 @@ class Gen:
         fl = s.fields(i, o)
         if any(f[3] == 'relocdisp' for f in fl): return None
         if fl and fl[0][3] == 'self':
+            s.dbwhy[o] = 'far call into its own segment (TASM shortens it)'
             return f'db      {hb(s.b(o)[0])}                     ; far {s.fmt.format_mnemonic(i)} into this segment, which TASM would shorten\n        dw      offset {fl[0][2]}\n        dw      seg {fl[0][2]}'
         if i.mnemonic == Mnemonic.CALL and i.op_count and i.op_kind(0) == OpKind.FAR_BRANCH16:
             if not fl: return None
@@ -553,16 +743,22 @@ class Gen:
             return f'jmp     far ptr {fl[0][2]}'
         txt = s.fmt.format(i)
         mn = s.fmt.format_mnemonic(i)
+        if txt.startswith('notrack '):                     # iced's name for a DS prefix on an indirect branch
+            txt = txt[8:]; mn = mn.replace('notrack ', '')
         if i.mnemonic == Mnemonic.RET and s.curdist == 'far':
             # a plain ret in a far proc assembles as retf
             return 'retn' + txt[3:]
         ops = txt[len(mn):].strip()
         for f in fl:
             if f[3] == 'seg':
-                v = f'{i.immediate16:X}h'
+                v = f'{i.immediate16:X}h' if i.immediate16 > 9 else str(i.immediate16)   # iced writes 0-9 bare
                 nm = f[2]
-                rep = nm if nm.startswith('@') else f'seg {nm}'
+                rep = nm if s.direct(nm) else f'seg {nm}'
                 ops = re.sub(r'\b0?' + re.escape(v) + r'\b', rep, ops)
+        # the start of an offset table, named (mov bx,offset L2D09)
+        for k in range(i.op_count):
+            if i.op_kind(k) == OpKind.IMMEDIATE16 and i.immediate16 in s.offtables and not fl:
+                ops = re.sub(r'\b0?' + f'{i.immediate16:X}h' + r'\b', 'offset ' + s.lab(i.immediate16), ops)
         # a sign-extended byte immediate: TASM picks the short form only for a constant
         # written in -128..127, so 0FFFCh must be spelled -4
         for k in range(i.op_count):
@@ -580,6 +776,9 @@ class Gen:
                 suf = {1: 'b', 2: 'w', 4: 'd'}[i.memory_size_info if False else s.strsize(i)]
                 pre = 'rep ' if i.has_rep_prefix else 'repne ' if i.has_repne_prefix else ''
                 return f'{pre}{mn}{suf}'
+        if s.plan and i.mnemonic == Mnemonic.TEST and i.op_count == 2 and i.op_kind(0) == OpKind.REGISTER \
+                and i.op_kind(1) == OpKind.REGISTER and ',' in ops:
+            a1, a2 = ops.split(',', 1); ops = f'{a2},{a1}'
         line = f'{mn:<7} {ops}' if ops else mn
         return line
 
@@ -612,7 +811,7 @@ class Gen:
             if k < at: parts.append('db      ' + ','.join(hb(x) for x in raw[k:at]))
             if kind == 'far': parts.append(f'dd      {txt}')
             elif kind == 'self': parts.append(f'dw      offset {txt}'); parts.append(f'dw      seg {txt}')
-            elif kind == 'seg': parts.append(f'dw      {txt if txt.startswith("@") else "seg " + txt}')
+            elif kind == 'seg': parts.append(f'dw      {txt if s.direct(txt) else "seg " + txt}')
             else: parts.append('db      ' + ','.join(hb(x) for x in raw[at:at + sz]))
             k = at + sz
         if k < len(raw): parts.append('db      ' + ','.join(hb(x) for x in raw[k:]))
@@ -655,7 +854,7 @@ def check(g, text):
     shutil.rmtree(d, ignore_errors=True)
     if errs: return errs, None
     _, segs, data, mask, _ = module_masked(obj)
-    ci = next(k for k, (sn, cn, ln) in enumerate(segs, 1) if CFG.is_code_class(cn))
+    ci = next(k for k, (sn, cn, ln) in enumerate(segs, 1) if (sn == PLAN['segment'] if PLAN else CFG.is_code_class(cn)))
     return [], (bytes(data[ci]), bytes(mask[ci]))
 
 
@@ -667,7 +866,8 @@ def compare(g, obj, mask):
         want = g.b(o, n)
         if kind in ('data', 'multi'):
             got = obj[p:p + n]
-            if any(not mask[p + k] and got[k] != want[k] for k in range(min(n, len(got)))): bad[o] = 'data'
+            if any(not mask[p + k] and got[k] != want[k] for k in range(min(n, len(got)))):
+                bad[o] = 'data'; g.evidence[o] = (want.hex(), bytes(got).hex())
             p += n; continue
         i = next(iter(Decoder(16, obj[p:], ip=0)))
         L = i.len
@@ -685,15 +885,27 @@ def compare(g, obj, mask):
                 j = next(iter(Decoder(16, obj[p + 1:], ip=0))); L = 1 + j.len
                 if n > L and obj[p + L] == 0x90: L += 1
             got = obj[p:p + L]
-            if L != n or any(not mask[p + k] and got[k] != want[k] for k in range(L)): bad[o] = 'bytes'
+            if L != n or any(not mask[p + k] and got[k] != want[k] for k in range(L)):
+                bad[o] = 'bytes'; g.evidence.setdefault(o, (want.hex(), bytes(got).hex()))
         p += L
     return bad
 
 
 def main():
+    global PLAN
     a = config.pop_config(sys.argv[1:])[1]
+    if '--plan' in a:
+        import json
+        PLAN = json.load(open(a[a.index('--plan') + 1]))
+        del a[a.index('--plan'):a.index('--plan') + 2]
     g = Gen(a[0], keep_db='--keep-db' in a, no_near_names='--no-near-names' in a)
     text = g.run()
+    if '--refs' in a:
+        import json
+        print(json.dumps({'near': sorted(f'{p:04X}:{o:04X}' for p, o in g.refs['near']),
+                          'far': sorted(f'{p:04X}:{o:04X}' for p, o in g.refs['far']),
+                          'seg': sorted(f'{p:04X}' for p in g.refs['seg'])}))
+        return
     if '--fix' in a:
         for rnd in range(8):
             errs, res = check(g, text)
@@ -720,6 +932,31 @@ def main():
                 else: g.fix[o] = 'db'
             text = g.run()
     sys.stdout.write(text)
+    if '--items' in a:
+        import json
+        out = []
+        # what names each place in the unit: a branch, a word immediate, a cs: displacement
+        names = {}
+        for o, i in g.ins.items():
+            if g.fix.get(o) in ('db', 'data'): continue
+            t = g.branch_target(i)
+            if t is not None: names.setdefault(t, []).append(o)
+            for k in range(i.op_count):
+                if i.op_kind(k) == OpKind.IMMEDIATE16: names.setdefault(i.immediate16, []).append(o)
+                elif i.op_kind(k) == OpKind.MEMORY and i.memory_segment == Register.CS and i.memory_displ_size:
+                    names.setdefault(i.memory_displacement & 0xFFFF, []).append(o)
+        for kind, o, n, _ in g.items:
+            if kind == 'data':
+                how = 'data'
+                refs = sorted({r for t in range(o, o + n) for r in names.get(t, [])})
+                out.append({'off': o, 'len': n, 'how': how, 'evidence': None, 'refs': refs,
+                            'what': 'offset table' if o in g.offtables else None})
+                continue
+            elif kind == 'multi': how = 'directive'
+            elif o in g.dbwhy: how = 'bytes: ' + g.dbwhy[o]
+            else: how = 'instruction'
+            out.append({'off': o, 'len': n, 'how': how, 'evidence': g.evidence.get(o)})
+        json.dump({'segoff': g.lo, 'items': out}, open(a[a.index('--items') + 1], 'w'))
 
 
 def line_offset(g, lines, ln):
