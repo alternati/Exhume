@@ -37,7 +37,15 @@
 
    for host objects that stand for a region's bytes but are not that memory themselves (BUMPY's
    assembly variables are C objects behind its DGROUP window): before, copy the region's bytes
-   into them; after, copy them back, so the case sets them and the comparison sees them.
+   into them; after, copy them back, so the case sets them and the comparison sees them. And
+
+
+     FUZZ_BEFORE_CASE()   at the start of each case, after the regions are put back, before the
+                          case's memory is set
+
+   to put back the rest of the host state that stands for DOS's memory (what no region holds), so
+   that no case reads what an earlier one left: each case starts from the image, as on fuzzasm's
+   DOS side. The page asm_segbase gives the segments no region holds is cleared there too.
 
    It then serves cases on its standard input, one at a time. Before each case every region is
    put back as it was after fuzz_init. A case is text lines:
@@ -165,6 +173,10 @@ int main(int argc, char **argv)
     while (fgets(line, sizeof line, stdin)) {
         if (line[0] == 'R') {
             for (i = 0; i < fuzz_nregions; i++) memcpy(R[i].p, R[i].saved, R[i].size);
+            asm_nowhere_clear();    /* And the page of the segments no region holds */
+#ifdef FUZZ_BEFORE_CASE
+            FUZZ_BEFORE_CASE();
+#endif
             sscanf(line + 1, "%x %x %x %x %x %x %x %x %x %x %x %x %x %x", &r[0], &r[1], &r[2], &r[3], &r[4],
                    &r[5], &r[6], &r[7], &r[8], &r[9], &r[10], &r[11], &r[12], &r[13]);
             nins = 0;

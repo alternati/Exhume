@@ -2,7 +2,7 @@ r"""Differential fuzzing of single routines: the original's bytes against the po
 (docs/port.md, "Fuzzing single routines").
 
     python3 tools/fuzzasm.py [--config PATH] [--quick | --deep] [--seed N] [--only NAME[,NAME...]] [--list]
-                             [--coverage] [-v]
+                             [--coverage] [-v] [-j N]
 
 The replay sessions test the routines the program reaches in them. This tests routines one at a
 time, on inputs no session gives them: for each target ([fuzz] targets, a Python file of T()
@@ -16,6 +16,16 @@ so a run is reproducible: the seed is printed, and --seed repeats it) and edge c
 -1, 7FFFh, 8000h, FFFFh, the boundaries each routine has). --quick (the default, a few
 seconds) runs a few hundred cases of each target, --deep tens of thousands with a new seed.
 A difference is reported with its inputs, and the run exits 1.
+
+-j N (default: the machine's cores) spreads the targets over N processes, each with
+its own emulator and fuzzhost; each target draws its cases from its own generator, as in the serial
+run (-j 1), so the cases are the same and the report is the same but for the times. A case that left
+state behind for later ones would make the verdicts depend on which targets ran before in the same
+process: the two runs agreeing on a seed is the check that none does.
+
+A case in which the original, stopped with an error, ran bytes of the program's code it had written
+itself (BUMPY: UNPACK on a corrupted file, its output running over the program) is counted and
+not compared: the port's code is C, not those bytes.
 
 Both sides start each case from the same memory: the EXE's image loaded at the port's load
 segment (LOAD, the targets file's, default 800h, the port's PORT_LOAD_SEG), so segment values
@@ -176,14 +186,15 @@ class Dos:
         self.intr = n
         uc.emu_stop()
 
-    def run(self, regs, mem, kind, seg, off):
+    def run(self, regs, mem, kind, seg, off, watch=False):
         if getattr(self, 'fresh', False):
             # a machine stopped inside an interrupt does not always start cleanly again
             self.__init__(self.pristine)
             self.fresh = False    # Once (it stayed set: every later case made a new machine)
         mu = self.mu
         if self.dirty:
-            mu.mem_write(0, self.pristine)
+            # The pages the last case changed (the others are the image's already)
+            for c in self.touched: mu.mem_write(c, self.pristine[c:c + 4096])
             # Unicorn keeps the code it translated from bytes the host then rewrites (a
             # write through mem_write is not a store the CPU sees), so after putting the image back it
             # would run what the last case left there, and after a case's own memory it would run what
@@ -246,6 +257,16 @@ class Dos:
                 if a0 < a1 and any(lin + i in set_code for i in range(len(b))):
                     hooks.append(mu.hook_add(UC_HOOK_CODE, hit, None, a0, a1 - 1))
                     hooks.append(mu.hook_add(UC_HOOK_MEM_WRITE, wrote, None, a0, a1 - 1))
+        if watch:
+            # ran_own_code: every write into the code below DGROUP, and every instruction run there
+            lo, hi = LOAD * 16, LOAD * 16 + (CFG.dgroup_para or 0x1000) * 16
+            wrote, ran = set(), []
+            def w_hook(uc, acc, addr, size, value, ud):
+                for i in range(size): wrote.add(addr + i)
+            def c_hook(uc, addr, size, ud):
+                if not ran and any(addr + i in wrote for i in range(size)): ran.append(addr)
+            hooks.append(mu.hook_add(UC_HOOK_MEM_WRITE, w_hook, None, lo, hi - 1))
+            hooks.append(mu.hook_add(UC_HOOK_CODE, c_hook, None, lo, hi - 1))
         try:
             mu.emu_start((seg + LOAD) * 16 + off, stop, count=600_000_000)
         except UcError as e:
@@ -259,25 +280,64 @@ class Dos:
         if status != 'ret':
             self.flush = True
         out = {k: mu.reg_read(u) for k, u in zip(REGS, UREG)}
-        after = bytes(mu.mem_read(0, MEMTOP))
+        after = self.read_all()
         self.touched = [c for c in range(0, MEMTOP, 4096) if after[c:c + 4096] != self.pristine[c:c + 4096]]
-        return status, out, changed(self.pristine, after, mem)
+        ch = changed(self.pristine, after, mem, self.touched)
+        if watch: self.ran_own = bool(ran)
+        return status, out, ch
+
+    def read_all(self):
+        """The machine's memory up to MEMTOP. Into one buffer kept for every case
+        (Unicorn's mem_read makes and zeroes a new one each time, a megabyte a case)."""
+        try:
+            import ctypes
+            from unicorn.unicorn_py3.unicorn import uclib
+            if getattr(self, '_rbuf', None) is None: self._rbuf = ctypes.create_string_buffer(MEMTOP)
+            if uclib.uc_mem_read(self.mu._uch, 0, self._rbuf, MEMTOP) == 0: return self._rbuf.raw
+        except (ImportError, AttributeError):
+            pass
+        return bytes(self.mu.mem_read(0, MEMTOP))
+
+    def ran_own_code(self, regs, mem, kind, seg, off, d):
+        """Whether the original, stopped with an error, ran bytes of the program's code
+        that this run wrote itself (UNPACK on a corrupted file: its output ran past the buffer, through
+        the wrap at 1 MB, over the program and its own code, and then it ran them). The port's code is
+        C, not those bytes, so it cannot follow, and such a case is not compared. Only a case that
+        ended in an error after writing below DGROUP is run again, watched; the case's own memory is
+        not this run's writing (a generator writing over code is still a difference)."""
+        lo, hi = LOAD * 16, LOAD * 16 + (CFG.dgroup_para or 0x1000) * 16
+        if not d[0].startswith('error') or not any(lo <= a < hi for a in d[2]): return False
+        self.run(regs, mem, kind, seg, off, watch=True)
+        return self.ran_own
 
 
-def changed(before, after, preset):
+def changed(before, after, preset, pages=None):
     """{linear: byte} of the bytes that differ, before being the image with the case's own
-    memory laid over it."""
-    base = bytearray(before)
-    for lin, b in preset: base[lin:lin + len(b)] = b
-    out = {}
-    if bytes(base) == after: return out
+    memory laid over it. pages: the 4 KB pages where after differs from before, if known.
+    Only those pages and the ones the case's memory falls in are looked at, and
+    each a whole page at a time (the bytes that differ found in C, not one by one in Python): the
+    same answer, for a fraction of the memory traffic that kept parallel runs from scaling."""
     C = 4096
-    for c in range(0, MEMTOP, C):
-        x, y = base[c:c + C], after[c:c + C]
-        if x != y:
-            for i in range(len(x)):
-                if x[i] != y[i]: out[c + i] = y[i]
+    over = {}           # page -> the image's page with the case's memory laid over it, in order
+    for lin, b in preset:
+        b = bytes(b); hi = min(lin + len(b), MEMTOP)
+        for c in range(lin - lin % C, hi, C):
+            e = over.get(c)
+            if e is None: e = over[c] = bytearray(before[c:c + C])
+            s0, s1 = max(lin, c), min(hi, c + C)
+            e[s0 - c:s1 - c] = b[s0 - lin:s1 - lin]
+    if pages is None:
+        pages = [c for c in range(0, MEMTOP, C) if after[c:c + C] != before[c:c + C]]
+    out = {}
+    for c in sorted(set(pages) | set(over)):
+        x, y = over.get(c, before[c:c + C]), after[c:c + C]
+        if x == y: continue
+        d = (int.from_bytes(x, 'little') ^ int.from_bytes(y, 'little')).to_bytes(len(y), 'little')
+        for m in _NONZERO.finditer(d): out[c + m.start()] = y[m.start()]
     return out
+
+
+_NONZERO = re.compile(rb'[^\x00]')
 
 
 IN_VALUES = 0x14000     # fuzzhost.c's IN_VALUES: the answers it holds per port
@@ -497,6 +557,8 @@ def main(argv):
     ap.add_argument('--list', action='store_true')
     ap.add_argument('--coverage', action='store_true')
     ap.add_argument('-v', action='store_true')
+    ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 1,
+                    help='processes to spread the cases over (default: the cores, %(default)s); -j 1 runs them in this one')
     ap.add_argument('--audit-code', action='store_true', help='report each case that runs code from bytes its own memory '
                     'changed in the program\'s code (a generator writing over code); the port is not run')
     a = ap.parse_args(argv)
@@ -506,6 +568,7 @@ def main(argv):
         return 0
     n = a.cases or (10000 if a.deep else 200)
     seed = a.seed if a.seed is not None else (random.SystemRandom().getrandbits(31) if a.deep else 1)
+    jobs = max(1, a.jobs)
     targets = [t for t in targets_all if not a.only or any(t.name.startswith(o) for o in a.only.split(','))]
     host = build_host(a.coverage)
     env_cov = os.path.join(CFG.build, 'coverage', 'fuzz-%p.profraw')
@@ -533,42 +596,96 @@ def main(argv):
             elif a.v: print(f'{t.name:22s} ok   {nt} cases')
         print(f'fuzzasm --audit-code: {len(targets)} routines, {found} run code their cases changed, seed {seed}, {time.time() - t0:.1f} s')
         return 1 if found else 0
-    dos = Dos(); port = Port(host); Port.image = dos.pristine
     print(f'fuzzasm: {len(targets)} routines, {n} cases each ({max(1, n // 5)} for the decoders), seed {seed}' +
-          (' (--coverage)' if a.coverage else ''))
-    total_bad = 0; faults = 0; cases_run = 0
-    for t in targets:
-        rng = random.Random(seed ^ zlib.crc32(t.name.encode()))
-        bad = 0; tf = 0; wrote = 0; first = None; t1 = time.time()
-        nt = max(1, n // 5) if t.heavy and not a.cases else n     # the decoders write up to 64 KB a case
+          (' (--coverage)' if a.coverage else '') + (f', {jobs} processes' if jobs > 1 else ''))
+    total_bad = 0; cases_run = 0
+    for t, nt, st in (run_parallel(targets, n, a, seed, host, jobs) if jobs > 1 else run_serial(targets, n, a, seed, host)):
         cases_run += nt
-        for k in range(nt):
-            regs, mem = t.gen(rng, k)
-            d = dos.run(regs, mem, t.call, t.seg, t.off)
-            p = port.run(regs, mem, t.port, t.seg, t.off)
-            if d[0].startswith('int'): tf += 1
-            sp_end = d[1]['ss'] * 16 + (d[1]['esp'] & 0xFFFF)
-            if any(not (d[1]['ss'] * 16 <= x < sp_end) for x in d[2]): wrote += 1
-            why = compare(t, regs, mem, d, p)
-            if not why and t.ports and dos.outs != port.outs:
-                n_ = next((i for i in range(min(len(dos.outs), len(port.outs))) if dos.outs[i] != port.outs[i]), min(len(dos.outs), len(port.outs)))
-                f_ = lambda o: ' '.join(f'{x >> 8:x}<{x & 0xFF:02x}' for x in o[n_:n_ + 4]) or 'none'
-                why = f'port writes: {len(dos.outs)} against {len(port.outs)}, from write {n_} (DOS {f_(dos.outs)}; port {f_(port.outs)})'
-            if why:
-                bad += 1
-                if first is None:
-                    first = f'case {k}: in {fmt_regs(regs, ("eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"))}' + \
-                            (f', {sum(len(b) for _, b in mem)} bytes of memory' if mem else '') + f': {why}'
-                if a.v: print(f'  {t.name} case {k}: {why}')
-        faults += tf
-        total_bad += bad
+        total_bad += st['bad']
+        for _, line in sorted(st['lines']): print(line)
+        bad, tf, wrote, own, first = st['bad'], st['tf'], st['wrote'], st['own'], st['first']
         print(f'{t.name:22s} {"ok  " if not bad else "DIFF"} {nt} cases{f", {tf} faulted in both" if tf else ""}'
               f'{f", {wrote} wrote memory" if wrote else ""}'
-              f'{f", {bad} differ; first {first}" if bad else ""}  ({time.time() - t1:.1f} s)')
-    port.close()
+              f'{f", {own} ran over their own code in DOS (not compared)" if own else ""}'
+              f'{f", {bad} differ; first {first}" if bad else ""}  ({st["secs"]:.1f} s)')
     print(f'fuzzasm: {len(targets)} routines, {cases_run} cases, {total_bad} differ, seed {seed}, '
           f'{time.time() - t0:.1f} s')
     return 1 if total_bad else 0
+
+
+def cases_of(t, n, a):
+    return max(1, n // 5) if t.heavy and not a.cases else n     # the decoders write up to 64 KB a case
+
+
+def run_chunk(t, rng, k0, k1, dos, port, verbose):
+    """Cases k0 to k1 - 1 of target t, rng as it stands before case k0: the counts, the first case
+    that differs (the lowest) and, with verbose, a line for each case that differs."""
+    st = dict(bad=0, tf=0, wrote=0, own=0, first=None, first_k=None, lines=[], secs=0.0)
+    t1 = time.time()
+    for k in range(k0, k1):
+        regs, mem = t.gen(rng, k)
+        d = dos.run(regs, mem, t.call, t.seg, t.off)
+        if dos.ran_own_code(regs, mem, t.call, t.seg, t.off, d):
+            st['own'] += 1
+            if verbose: st['lines'].append((k, f'  {t.name} case {k}: DOS ran over its own code ({d[0]}), not compared'))
+            continue
+        p = port.run(regs, mem, t.port, t.seg, t.off)
+        if d[0].startswith('int'): st['tf'] += 1
+        sp_end = d[1]['ss'] * 16 + (d[1]['esp'] & 0xFFFF)
+        if any(not (d[1]['ss'] * 16 <= x < sp_end) for x in d[2]): st['wrote'] += 1
+        why = compare(t, regs, mem, d, p)
+        if not why and t.ports and dos.outs != port.outs:
+            n_ = next((i for i in range(min(len(dos.outs), len(port.outs))) if dos.outs[i] != port.outs[i]), min(len(dos.outs), len(port.outs)))
+            f_ = lambda o: ' '.join(f'{x >> 8:x}<{x & 0xFF:02x}' for x in o[n_:n_ + 4]) or 'none'
+            why = f'port writes: {len(dos.outs)} against {len(port.outs)}, from write {n_} (DOS {f_(dos.outs)}; port {f_(port.outs)})'
+        if why:
+            st['bad'] += 1
+            if st['first'] is None:
+                st['first_k'] = k
+                st['first'] = f'case {k}: in {fmt_regs(regs, ("eax", "ebx", "ecx", "edx", "esi", "edi", "ebp"))}' + \
+                              (f', {sum(len(b) for _, b in mem)} bytes of memory' if mem else '') + f': {why}'
+            if verbose: st['lines'].append((k, f'  {t.name} case {k}: {why}'))
+    st['secs'] = time.time() - t1
+    return st
+
+
+def run_serial(targets, n, a, seed, host):
+    """One process: every target's cases in order, one machine and one fuzzhost for all."""
+    dos = Dos(); port = Port(host); Port.image = dos.pristine
+    for t in targets:
+        nt = cases_of(t, n, a)
+        yield t, nt, run_chunk(t, random.Random(seed ^ zlib.crc32(t.name.encode())), 0, nt, dos, port, a.v)
+    port.close()
+
+
+# -j N, the targets spread over N processes, each with its own machine and fuzzhost.
+# A worker runs a whole target, drawing its cases from the target's own generator as the serial run
+# does (the cases are the same: drawing them is a large part of the work, about 6,500 s of BUMPY's
+# 4-hour deep set, so it is done in the workers, not by the parent). The results come back in the
+# targets' order.
+_W = {}
+
+
+def _w_init(host):
+    import multiprocessing.util
+    _W['targets'] = {t.name: t for t in (TARGETS or load_targets())}
+    _W['dos'] = Dos(); _W['port'] = Port(host); Port.image = _W['dos'].pristine
+    multiprocessing.util.Finalize(None, _W['port'].close, exitpriority=10)   # fuzzhost ends (coverage: its .profraw)
+
+
+def _w_target(name, seed, nt, verbose):
+    t = _W['targets'][name]
+    return run_chunk(t, random.Random(seed ^ zlib.crc32(t.name.encode())), 0, nt, _W['dos'], _W['port'], verbose)
+
+
+def run_parallel(targets, n, a, seed, host, jobs):
+    import multiprocessing as mp
+    from concurrent.futures import ProcessPoolExecutor
+    ctx = mp.get_context('fork' if 'fork' in mp.get_all_start_methods() else 'spawn')
+    with ProcessPoolExecutor(min(jobs, len(targets)), mp_context=ctx, initializer=_w_init, initargs=(host,)) as ex:
+        work = [(t, cases_of(t, n, a), ex.submit(_w_target, t.name, seed, cases_of(t, n, a), a.v)) for t in targets]
+        for t, nt, f in work:
+            yield t, nt, f.result()
 
 
 if __name__ == '__main__':

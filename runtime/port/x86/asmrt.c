@@ -3,6 +3,7 @@
    project's. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "asmrt.h"
 
 #ifndef ASM_TRACE_ENV
@@ -29,6 +30,8 @@ extern const int asm_nhand_calls;
 /* A segment no region holds: what DOS would read there (upper memory, ROM) is not known, so
    the port gives zeros and says so once per segment. Writes land in this page too. */
 static uint8_t nowhere[0x10010];
+
+void asm_nowhere_clear(void) { memset(nowhere, 0, sizeof nowhere); }
 
 uint8_t *asm_segbase(uint16_t seg)
 {

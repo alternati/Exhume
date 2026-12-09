@@ -84,6 +84,9 @@ extern asm_reg asm_ax, asm_bx, asm_cx, asm_dx, asm_si, asm_di, asm_bp, asm_sp;
 extern uint16_t asm_ds, asm_es, asm_ss, asm_fs, asm_gs;
 extern uint8_t *pDS, *pES, *pSS, *pFS, *pGS;
 uint8_t *asm_segbase(uint16_t seg);
+/* The page asm_segbase gives a segment no region holds back to zeros (tools/fuzzhost.c
+   before each case: a case's writes there were read by later cases) */
+void asm_nowhere_clear(void);
 #define SET_DS(v) (asm_ds = (uint16_t)(v), pDS = asm_segbase(asm_ds))
 #define SET_ES(v) (asm_es = (uint16_t)(v), pES = asm_segbase(asm_es))
 #define SET_SS(v) (asm_ss = (uint16_t)(v), pSS = asm_segbase(asm_ss))
