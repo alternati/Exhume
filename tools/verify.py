@@ -487,7 +487,10 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
     cblp, cp = struct.unpack_from('<HH', exe, 2); mzend = (cp - 1) * 512 + cblp if cblp else cp * 512
     # CPP.EXE (cpp20): no FBOV block, no overlays; segtab is then never read
     segtab = struct.unpack_from('<I', exe, mzend + 8)[0] if exe[mzend:mzend + 4] == b'FBOV' else None
-    para_of = lambda v: word(exe, segtab + v) if base >= mzend else v
+    # Turbo C++ 1.01's TCC.EXE names a segment by its entry's offset plus 4 (7273 overlay
+    # far calls, all of them; BCC.EXE's 7603 are multiples of 8), so the entry is the
+    # offset rounded down to 8: reading at offset+4 gave the flags word (3) as the paragraph
+    para_of = lambda v: word(exe, segtab + (v & ~7)) if base >= mzend else v
     if code_frame_resident_ds:
         base,size,rows,org = (code_frame_transaction.base,code_frame_transaction.size,
                               list(code_frame_transaction.rows),code_frame_transaction.org)
