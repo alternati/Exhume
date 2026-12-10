@@ -109,6 +109,9 @@ class Config:
         prof_c = self.profile.get('c', {}); prof_a = self.profile.get('asm', {})
         self.c_opts = t.get('c_opts', prof_c.get('default_opts', ''))
         self.asm_opts = t.get('asm_opts', prof_a.get('default_opts', ''))
+        # the floating-point library the program was linked with (tools/fpu.py): "emulator"
+        # (EMU.LIB, the default) or "8087" (FP87.LIB); it fixes the FIxRQQ/FJxRQQ values
+        self.fpu = t.get('fpu', 'emulator')
         # how match/merge/gate see a build: "omf-masked" (Borland: masked objects, then verify) or
         # "linked-image" (armcc5: link at the real addresses, compare finished bytes)
         self.object_model = self.profile.get('link', {}).get('object_model', 'omf-masked')

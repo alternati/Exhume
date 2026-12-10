@@ -41,7 +41,7 @@ addresses (examples/uw2/extract.py). It never touches sys.argv."""
 import sys, os, re, struct
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, here)
-import config
+import config, fpu
 from fixups import fixups, target_name
 from symbol_address import parse as parse_address, format_address, overlay_location
 
@@ -484,6 +484,27 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
         if val[0] == 'FAR' and val[1] == CFG.dgroup_para: val = ('DS', val[2])
         note_reference(syms, problems, name, val, where, aliases)
 
+    fpu_mode = fpu.mode(CFG)
+
+    fpu_checked = [0]
+
+    def fpu_check(name, at, loc, obj, base, disp):
+        fpu_checked[0] += 1
+        def expect(m):
+            b = bytearray(obj[at:at + 2])
+            return bytes(b[:fpu.apply(b, 0, loc, fpu.MODES[m][name], disp if loc in (1, 5) else 0)])
+        want = expect(fpu_mode)
+        if not want:
+            problems.append(f'+{at:X}: {name} loc {loc} not handled'); return
+        got = exe[base + at:base + at + len(want)]
+        if got == want: return
+        other = [m for m in fpu.MODES if m != fpu_mode and expect(m) == got]
+        if other:
+            problems.append(f'+{at:X}: {name} adds {fpu.MODES[other[0]][name]:04X}, the value of {fpu.LIBRARY[other[0]]}: '
+                            f'set [toolchain] fpu = "{other[0]}" (this project says "{fpu_mode}", {fpu.MODES[fpu_mode][name]:04X})')
+        else:
+            problems.append(f'+{at:X}: {name}: the EXE has {got.hex()}, the object with {fpu.LIBRARY[fpu_mode]} gives {want.hex()}')
+
     def note_body(name, index, offset, where, addends=(0,)):
         from near_entries import resolve
         try:
@@ -505,6 +526,12 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
             problems.append(f'fixup in segment {segs[f["seg"]][0]} not checked'); continue
         at = f['off']; obj = o['data'][code]; loc = f['loc']; tm, ti = f['target']
         add = word(obj, at) + f['disp']
+        if tm == 2 and o['ext'][ti] in fpu.NAMES:
+            # a floating-point fixup: an absolute symbol whose value the program's library
+            # fixes (tools/fpu.py), not an address; the EXE must hold the object's bytes plus
+            # exactly that value
+            fpu_check(o['ext'][ti], at, loc, obj, base, f['disp'])
+            continue
         cs_program_ds = (tm == 2 and base < mzend and at >= 3 and
                          (obj[at-3:at] == b'\x2e\x8e\x1e' or
                           exe[base+at-3:base+at] == b'\x2e\x8e\x1e'))
@@ -850,7 +877,8 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
         elif si == code and stub:
             if off + org in stub[1]: pubs[name] = ('FAR', stub[0], stub[1][off + org])
             else: problems.append(f'{name} is public, but the overlay stub has no entry for +{off + org:X}: the original had it static')
-    print(f'{len(o["fixups"])} fixups: {len(syms)} externs resolved, {internal} internal references, {len(pubs)} publics placed')
+    print(f'{len(o["fixups"])} fixups: {len(syms)} externs resolved, {internal} internal references, {len(pubs)} publics placed'
+          + (f', {fpu_checked[0]} floating-point fixups checked ({fpu.LIBRARY[fpu_mode]})' if fpu_checked[0] else ''))
     # an overlay's stub entries follow the order the compiler lists its publics, which for
     # Turbo C is set by a hash of each name (the profile's bssorder.py): so the names of an
     # overlay's functions must give the EXE's stub order, which the masked compare cannot see

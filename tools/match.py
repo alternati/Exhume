@@ -25,30 +25,21 @@ here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 import config
 from omf import module_masked, publics
 from build import build
+import fpu
 
-# The floating-point emulator's fixups: absolute values the linker adds to an 8087
-# instruction's bytes, turning WAIT/ESC (9B D8..DF) into INT 34h-3Dh (Borland and Microsoft
-# libraries alike). FI* fixups add to a word, FJ* to the byte after a segment override.
-EMULATOR = {'FIDRQQ': 0x5C32, 'FIWRQQ': 0xA23D, 'FIERQQ': 0x1632, 'FICRQQ': 0x0E32,
-            'FISRQQ': 0x0632, 'FIARQQ': 0xFE32, 'FJCRQQ': 0xC000, 'FJSRQQ': 0x8000,
-            'FJARQQ': 0x4000}
-
-
-def apply_emulator(obj, ci, code, mask):
-    """Add the emulator fixups' values into code segment ci's bytes and unmask them, so that
-    floating-point code compares (and disassembles) as the linked program has it."""
+def apply_fpu(obj, ci, code, mask, values):
+    """Add the floating-point fixups' values (tools/fpu.py: the emulator's, or 0 for a program
+    linked with FP87.LIB) into code segment ci's bytes and unmask them, so that floating-point
+    code compares (and disassembles) as the linked program has it."""
     from fixups import fixups
     o = fixups(obj)
     for f in o['fixups']:
         if f['seg'] != ci or f['target'][0] != 2: continue
-        v = EMULATOR.get(o['ext'][f['target'][1]])
+        v = values.get(o['ext'][f['target'][1]])
         if v is None: continue
         at = f['off']
-        if f['loc'] in (1, 5):
-            w = (code[at] | code[at + 1] << 8) + v + f['disp']
-            code[at] = w & 0xFF; code[at + 1] = w >> 8 & 0xFF; mask[at] = mask[at + 1] = 0
-        elif f['loc'] in (0, 4):
-            code[at] = (code[at] + ((v >> 8) if f['loc'] == 4 else v)) & 0xFF; mask[at] = 0
+        n = fpu.apply(code, at, f['loc'], v, f['disp'] if f['loc'] in (1, 5) else 0)
+        for k in range(n): mask[at + k] = 0
 
 
 def compare(b, m, o, rewrite=True):
@@ -133,9 +124,20 @@ def main(argv):
         print('object has no code segment'); return 1
     ci = ci[0]; pubs = publics(d)
     code, cm = data[ci], mask[ci]
-    apply_emulator(d, ci, code, cm)
+    raw_code, raw_mask = bytearray(code), list(cm)
+    mode = fpu.mode(cfg)
+    apply_fpu(d, ci, code, cm, fpu.MODES[mode])
     base, size, rows, org = cfg.load_targets(seg); exe = cfg.exe
     whole = len(code) >= size and not compare(code, cm, exe[base:base + len(code)], rewrite)
+    if not whole:
+        # the other floating-point library's values: say so if they would make it match
+        for other in fpu.MODES:
+            if other == mode: continue
+            c2, m2 = bytearray(raw_code), list(raw_mask)
+            apply_fpu(d, ci, c2, m2, fpu.MODES[other])
+            if c2 != code and len(c2) >= size and not compare(c2, m2, exe[base:base + len(c2)], rewrite):
+                print(f'note: the code matches with [toolchain] fpu = "{other}" ({fpu.LIBRARY[other]}); '
+                      f'this project says "{mode}"')
     done = 0
     for c, ida, off, sz in rows:
         p = pubs.get(cfg.mangle(c))
