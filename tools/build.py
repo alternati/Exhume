@@ -19,8 +19,9 @@ C:\\ beside the sources for every session, where `#include "name.h"` finds them;
 the name of a file the toolchain stages stops the build, since it would replace that file.
 Sources are found in every directory under src (tools/sources.py).
 
-With [toolchain] native = "bcc20" on the Borland C++ 2.0 profile, C sources compile in-process
-instead (below); --jobs then also caps those compiles at once.
+With [toolchain] native = "bcc20" on the Borland C++ 2.0 profile, or native = "tcc101" on a
+Turbo C++ 1.01 profile, C sources compile in-process instead (below); --jobs then also caps
+those compiles at once.
 
 The old object is deleted before a build, so a failed compile never leaves a stale object
 behind for match or verify to read. Each source's log is <build>/<STEM>/BUILD.LOG.
@@ -124,7 +125,7 @@ def _session(cfg, srcs, timeout):
     return logs
 
 
-# ---- in-process compiles (the bcc20 port's compile servers) ----
+# ---- in-process compiles (the bcc20 and tc101 ports' compile servers) ----
 # With [toolchain] native = "bcc20" (or EXHUME_NATIVE=bcc20) on the Borland C++ 2.0 profile,
 # C sources of the default compiler are compiled by the bcc20 port (tools/bcc20.py's Pool of
 # bcc20run --serve processes) instead of in DOS: the same command line, C:\ staged the same way
@@ -134,12 +135,35 @@ def _session(cfg, srcs, timeout):
 # one fewer than the cores), at native_nice priority.  A compile that has BCC run TASM (-B,
 # inline assembly) stays in-process when an emu2 is at hand (EXHUME_EMU2, or tools/emu2/emu2):
 # the port runs TASM in it on the job's files (BCC_DOS_RUNNER); without one it goes to DOS.
+# native = "tcc101" does the same with the tc101 port (tools/tcc101.py, tcc101run --serve,
+# TCC_DOS_RUNNER) on a Turbo C++ 1.01 profile: Exhume's borland-tc101, or a project's own
+# whose name starts "Borland Turbo C++ 1.01" (borland-reborn's TCC.EXE project, Pascal names).
 
 last_in_process = 0             # how many of the last build()'s sources compiled in-process
 
+NATIVE_COMPILERS = ('bcc20', 'tcc101')
+
+
+def native_module(cfg):
+    """the module of cfg's native compiler (tools/bcc20.py or tools/tcc101.py)"""
+    if cfg.native not in NATIVE_COMPILERS:
+        sys.exit(f'[toolchain] native = "{cfg.native}": not one of {", ".join(NATIVE_COMPILERS)}')
+    import importlib
+    return importlib.import_module(cfg.native)
+
+
+def _native_profile(cfg):
+    """whether cfg's profile is the native compiler's"""
+    if cfg.native == 'bcc20':
+        return cfg.profile_name == 'borland-bc20'
+    if cfg.native == 'tcc101':
+        return (os.path.basename(os.path.normpath(cfg.profile_name)) == 'borland-tc101'
+                or cfg.profile.get('name', '').startswith('Borland Turbo C++ 1.01'))
+    return False
+
 
 def native_wanted(cfg, src):
-    return (cfg.native == 'bcc20' and cfg.profile_name == 'borland-bc20'
+    return (_native_profile(cfg)
             and src.upper().endswith('.C') and getattr(cfg, 'compiler', lambda s: None)(src) is None)
 
 
@@ -168,10 +192,10 @@ def _dos_runner():
 def build_native(cfg, srcs, workers=None, timeout=300):
     """Compile srcs in-process; returns ({stem: (ok, problem lines)}, sources left for DOS)."""
     import shlex
-    import bcc20
+    native = native_module(cfg)
     runner = _dos_runner()
-    if runner and not os.environ.get('BCC_DOS_RUNNER'):
-        os.environ['BCC_DOS_RUNNER'] = runner       # the compile servers inherit it
+    if runner and not os.environ.get(native.DOS_RUNNER):
+        os.environ[native.DOS_RUNNER] = runner      # the compile servers inherit it
     root = _native_root(cfg)
     work = []
     for src in srcs:
@@ -184,9 +208,9 @@ def build_native(cfg, srcs, workers=None, timeout=300):
         line = cfg.profile['c']['command'].format(opts=opts, file=stem + '.C')
         work.append((src, stem, shlex.split(line.replace('\\', '\\\\'))[1:], {stem + '.C': text}))
     res, to_dos = {}, []
-    workers = workers or cfg.native_workers or bcc20.default_workers()
+    workers = workers or cfg.native_workers or native.default_workers()
     try:
-        with bcc20.Pool(workers=min(workers, max(1, len(work))), root=root,
+        with native.Pool(workers=min(workers, max(1, len(work))), root=root,
                         nice=cfg.native_nice, timeout=timeout) as pool:
             pool.keep({name: Path(h).read_bytes() for h, name in shared_headers(cfg)})
             results = pool.map([(args, files) for _, _, args, files in work])

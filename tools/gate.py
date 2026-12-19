@@ -129,9 +129,10 @@ class Gate:
             if os.path.isdir(s): files += sorted(glob.glob(os.path.join(s, '*.EXE')) + glob.glob(os.path.join(s, '*.exe')))
             else: files.append(s)
         if getattr(self.cfg, 'native', None):      # the in-process compiler (tools/build.py)
-            import bcc20
+            import build
             h.update(('native=' + self.cfg.native).encode())
-            files.append(str(bcc20.default_library()))
+            native = build.native_module(self.cfg)       # tools/bcc20.py or tools/tcc101.py
+            files.append(str(native.default_library()))
         for p in files:
             if os.path.exists(p): h.update(os.path.basename(p).encode() + sha1(p).encode())
         return h.hexdigest()

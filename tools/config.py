@@ -119,7 +119,8 @@ class Config:
         # (tools/dosbatch.py); the environment's EXHUME_DOS and EXHUME_DOS_SESSIONS win, and
         # setting them here passes the choice to every tool and DOS run this one starts
         # a native compiler for this profile's C sources ("bcc20": the bcc20 port's library,
-        # tools/build.py); the environment's EXHUME_NATIVE wins ("0" turns it off)
+        # "tcc101": the tc101 port's; tools/build.py); the environment's EXHUME_NATIVE wins
+        # ("0" turns it off)
         self.native = os.environ.get('EXHUME_NATIVE', t.get('native')) or None
         if self.native == '0': self.native = None
         # its compiles at once (default: one fewer than the cores) and their priority (nice)

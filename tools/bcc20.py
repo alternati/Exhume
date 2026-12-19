@@ -16,10 +16,16 @@ Pool runs compiles on several bcc20run --serve processes at once, capped (worker
 one fewer than the cores) and restarted when one crashes or hangs, and on POSIX hosts can
 pause every server in one compile and finish variants of the rest on copies of it
 (snapshot, resume_map, release); see its docstring.
+
+tools/tcc101.py is the same for Turbo C++ 1.01's compiler (borland-reborn's tc101 port), on
+these classes: the library's interface and the server protocol are the same.
 """
 import ctypes
 import os
 from pathlib import Path
+
+NAME = "bcc20"                      # the library's functions' prefix, and the messages'
+DOS_RUNNER = "BCC_DOS_RUNNER"       # the environment variable naming the emu2 TASM runs in
 
 
 class _File(ctypes.Structure):
@@ -59,11 +65,15 @@ def default_library():
 
 
 class Compiler:
+    prefix = NAME                   # tcc101.Compiler: "tcc101"
+
     def __init__(self, library=None):
         self.lib = ctypes.CDLL(str(library or default_library()))
-        self.lib.bcc20_compile.argtypes = [ctypes.POINTER(_Job), ctypes.POINTER(_Result)]
-        self.lib.bcc20_compile.restype = ctypes.c_int
-        self.lib.bcc20_free.argtypes = [ctypes.POINTER(_Result)]
+        self._compile = getattr(self.lib, self.prefix + "_compile")
+        self._free = getattr(self.lib, self.prefix + "_free")
+        self._compile.argtypes = [ctypes.POINTER(_Job), ctypes.POINTER(_Result)]
+        self._compile.restype = ctypes.c_int
+        self._free.argtypes = [ctypes.POINTER(_Result)]
 
     def compile(self, args, files=None, root=None, time=0, stack_limit=True, explain=False):
         files = files or {}
@@ -80,13 +90,13 @@ class Compiler:
                    int(time), 1 if stack_limit else 0,
                    callback if explain else _EXPLAIN(), None)
         result = _Result()
-        self.lib.bcc20_compile(ctypes.byref(job), ctypes.byref(result))
+        self._compile(ctypes.byref(job), ctypes.byref(result))
         console = ctypes.string_at(result.console, result.console_size).decode("latin1") if result.console else ""
         outputs = {result.outputs[i].name.decode("latin1"):
                    ctypes.string_at(result.outputs[i].data, result.outputs[i].size)
                    for i in range(result.n_outputs)}
         status = result.status
-        self.lib.bcc20_free(ctypes.byref(result))
+        self._free(ctypes.byref(result))
         return Result(status, console, outputs, lines)
 
 
@@ -195,6 +205,8 @@ class Pool:
     map() and compile() may be called from several threads.
     """
 
+    name = NAME                     # tcc101.Pool: "tcc101"
+
     def __init__(self, workers=None, program=None, root=None, time=0, stack_limit=True,
                  nice=0, timeout=60):
         import queue
@@ -255,12 +267,12 @@ class Pool:
         if self.snap is not None:
             answer, _ = self._exchange(fresh, self.snap)
             if answer != "PAUSED":
-                raise RuntimeError("bcc20: a restarted server could not take the snapshot again")
+                raise RuntimeError(f"{self.name}: a restarted server could not take the snapshot again")
         return fresh
 
     def compile(self, args, files=None, explain=False):
         if self.snap is not None:
-            raise RuntimeError("bcc20: release() the snapshot before compiling other jobs")
+            raise RuntimeError(f"{self.name}: release() the snapshot before compiling other jobs")
         server = self.free.get()
         job = (f"EXPLAIN {1 if explain else 0}\n".encode()
                + b"".join(_record("ARG", a) for a in args)
@@ -268,7 +280,7 @@ class Pool:
         result, why = self._exchange(server, job)
         if result is None:
             server = self._replace(server)
-            result = Result(-2, f"bcc20: the compile {why}\n", {}, [])
+            result = Result(-2, f"{self.name}: the compile {why}\n", {}, [])
         self.free.put(server)
         return result
 
@@ -305,7 +317,7 @@ class Pool:
         result, why = self._exchange(server, data)
         if result is None or result == "PAUSED":
             server = self._replace(server)
-            result = Result(-2, f"bcc20: the compile {why or 'failed'}\n", {}, [])
+            result = Result(-2, f"{self.name}: the compile {why or 'failed'}\n", {}, [])
         self.free.put(server)
         return result
 

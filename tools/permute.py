@@ -1,10 +1,15 @@
-"""Permuter for Borland C++ 2.0 code: tries small rewrites of one function's C source until
-it compiles to the target bytes, using the bcc20 port's compile servers (tools/bcc20.py's
-Pool), several variants at once.
+"""Permuter for Borland C++ 2.0 and Turbo C++ 1.01 code: tries small rewrites of one
+function's C source until it compiles to the target bytes, using the bcc20 port's compile
+servers (tools/bcc20.py's Pool), or with --compiler tcc101 the tc101 port's (tools/tcc101.py),
+several variants at once.
 
     python3 tools/permute.py FILE.C FUNCTION (--target-obj T.OBJ | --target-bin F.BIN)
-        [--opts "-ml -O -G"] [--root DIR] [--headers DIR]... [--jobs N] [--nice N]
-        [--iterations N] [--seed S] [--whole-file] [--no-snapshot] [--out BEST.C]
+        [--compiler bcc20|tcc101] [--opts "-ml -O -G"] [--root DIR] [--headers DIR]...
+        [--jobs N] [--nice N] [--iterations N] [--seed S] [--whole-file] [--no-snapshot]
+        [--out BEST.C]
+
+--compiler defaults to the environment's EXHUME_NATIVE when that names one, else bcc20.
+For tcc101, --root may hold a TURBOC.CFG, which TCC reads as it does in DOS.
 
 --jobs caps the compiles at once (default: BCC20_WORKERS, else one fewer than the cores) and
 --nice lowers their priority.  --headers DIR gives the .H files of DIR to every compile
@@ -37,14 +42,17 @@ names in one declaration, adding or dropping `register` on a local declaration,
 search can cross plateaus); the best source so far is written to --out.
 """
 import argparse
+import importlib
+import os
 import random
 import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import bcc20   # noqa: E402
 import omf     # noqa: E402
+
+COMPILERS = ("bcc20", "tcc101")     # tools/bcc20.py, tools/tcc101.py
 
 TOKEN = re.compile(r"\s+|/\*.*?\*/|//[^\n]*|[A-Za-z_]\w*|0[xX][0-9A-Fa-f]+[uUlL]*|\d+[uUlL]*|"
                    r"'(?:\\.|[^'])'|\"(?:\\.|[^\"])*\"|->|\+\+|--|<<=|>>=|<<|>>|<=|>=|==|!=|&&|"
@@ -334,6 +342,9 @@ def main():
     ap.add_argument("function")
     ap.add_argument("--target-obj")
     ap.add_argument("--target-bin")
+    ap.add_argument("--compiler", choices=COMPILERS,
+                    default=os.environ.get("EXHUME_NATIVE") if os.environ.get("EXHUME_NATIVE") in COMPILERS else "bcc20",
+                    help="the in-process compiler: bcc20 (Borland C++ 2.0) or tcc101 (Turbo C++ 1.01)")
     ap.add_argument("--opts", default="-ml -O -G")
     ap.add_argument("--root", help="directory standing for C:\\ (the toolchain's headers)")
     ap.add_argument("--headers", action="append", default=[], help="a directory of the project's headers")
@@ -360,7 +371,8 @@ def main():
     line = text.rfind("\n", 0, named) + 1          # the snapshot's #include goes before this line
     compiled_tail = tail
     cmd = ["-c", *args.opts.split(), "T.C"]
-    pool = bcc20.Pool(workers=args.jobs, root=args.root, time=1, nice=args.nice)
+    native = importlib.import_module(args.compiler)
+    pool = native.Pool(workers=args.jobs, root=args.root, time=1, nice=args.nice)
     headers = {}
     for d in args.headers:
         for h in sorted(Path(d).iterdir()):
