@@ -32,7 +32,7 @@ strings     the compiler puts a file's strings after all its initialised variabl
             the order the file has them. So strings come in the order of the functions using them,
             and a variable between two strings means two files.
 modules     besides that: a switch is a file's, so two functions that show different ones are of two
-            files, and a zero byte that only aligns the next string is a file's end.
+            files.
 
 Names: _sub_1XXXX and _g_XXXX (capitals and no underscore for a pascal function), the library's own
 where it is the library's. A string has no name, nor have the values a local array begins with.
@@ -51,7 +51,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('gaps', 'use', 'headers', 'data', 'pairs', 'records', 'pad', 'lonely')
+RULES = ('gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -936,7 +936,6 @@ class Program:
             if g <= f: continue
             q = bisect.bisect_right(V, a)
             if q < len(V) and V[q] < b: out.append((f + 1, g, 'a variable between two strings'))
-            elif 'pad' in s.rules and b - (a + s.strings[a]) == 1 and b % 2 == 0: out.append((f + 1, g, 'a byte that aligns'))
         return out
 
     def settings(s, f):
