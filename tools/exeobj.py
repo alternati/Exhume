@@ -241,9 +241,9 @@ class Program:
         lib = [(off, v) for off, v in sorted(s.libmods.items()) if off]
         d = [v[2]['_DATA'][0] for _, v in lib if v[2].get('_DATA', (0, 0))[1]]
         b = [v[2]['_BSS'][0] for _, v in lib if v[2].get('_BSS', (0, 0))[1]]
-        s.lib_data = min(d, default=s.bss_start); s.lib_bss = min(b, default=s.bss_end)
-        for x in s.libdata:
-            if s.c0_data <= x < s.lib_data: pass
+        # a base outside its segment is of a module that only looks like the library's
+        s.lib_data = min((x for x in d if s.c0_data <= x < s.bss_start), default=s.bss_start)
+        s.lib_bss = min((x for x in b if s.bss_start <= x < s.bss_end), default=s.bss_end)
         s.data_end = min(s.bss_start, img_end)
         s.ds = bytes(s.image[s.dg:s.dg + min(0x10000, len(s.image) - s.dg)]).ljust(0x10000, b'\0')
 
@@ -700,8 +700,14 @@ class Program:
         return None
 
     def chain(s):
-        """a constant that nothing tells about and that is just where a known string ends, with a
-        string (an empty one, too) there: the next string"""
+        """a constant that nothing tells about: the same as one that is an address in two other places, or
+        just where a known string ends, with a string (an empty one, too) there: the next string"""
+        times = Counter(r.val for r in s.refs if r.space == 'data' and r.sure); known = {v for v, n in times.items() if n > 1 and v >= 0x100}
+        for d in s.doubts:
+            if d['taken'] == 'number' and 'nothing shows' in d['why'] and d['val'] in known and d['val'] & (d['val'] - 1):
+                f = s.at[d['fn']]; n = next(n for n, (i, c) in enumerate(f.code) if i.ip <= d['at'] < i.ip + i.len); i = f.code[n][0]
+                # only an argument, and no power of two: those are sizes and flags
+                if i.mnemonic == M.MOV and n + 1 < len(f.code) and f.code[n + 1][0].mnemonic == M.PUSH and f.code[n + 1][0].op_register(0) == i.op_register(0): d['taken'], d['why'] = 'address', 'the same value is an address elsewhere'; s.refs.append(Ref(d['at'], d['val'], 'data', 'imm', False, d['why'], f.start, i.ip))
         ends = {r.val + s.text(r.val) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val) > 1}
         go = True
         while go:
@@ -745,19 +751,33 @@ class Program:
             v = w16(s.ds, o)
             if v in s.at and v >= 0x100: cand[o] = 'code'
             elif not s.far_data and s.user_data(v) and v > o and s.text(v) > 1 and (s.ds[v - 1] == 0 or v in used): cand[o] = 'data'
-        # a function nothing calls and no code points to: a word of the data equal to its start
+        # a word that is a function's start, alone in the data: a pointer in a structure, or chance.
+        # A function that no code calls or points to has its address there, or it would not be in the
+        # program's use. For the others: pointers are at the starts exactly, and what is there by
+        # chance (pictures, sound) is as often a few bytes away; so twice at least, and more often
+        # than the sixteen values around it together
         if 'lonely' in s.rules:
-            known = {r.val for r in s.refs if r.space == 'code' and r.form != 'table'}
-            for f in s.fns:
-                if f.start in known or f.start < 0x100: continue
-                b = struct.pack('<H', f.start); o = s.ds.find(b, s.c0_data, s.lib_data)
-                while o >= 0:
-                    if o not in taken:
-                        s.dref.append(Ref(s.dg + o, f.start, 'code', 'pointer', False, 'a function nothing calls')); taken |= {o, o + 1}
-                        s.doubts.append(dict(at=s.dg + o, fn=None, val=f.start, kind='address or number', taken='address', why='in data: a function nothing calls begins there'))
-                    o = s.ds.find(b, o + 1, s.lib_data)
+            known = {r.val for r in s.refs if r.space == 'code' and r.form != 'table'}; many = Counter(); near = {}
+            intext = {o for a, n in texts.items() for o in range(a, a + n)}
+            for o in range(s.c0_data, s.lib_data - 1):
+                if o not in taken and o not in intext: many[w16(s.ds, o)] += 1; near.setdefault(w16(s.ds, o), []).append(o)
+            for v in sorted(s.at):
+                n = many[v]
+                if v < 0x100 or not n or v in known and (n < 2 or n <= sum(many[x] for x in range(v - 8, v + 9) if x not in s.at)): continue
+                for o in near[v]:
+                    if o in taken or o + 1 in taken: continue
+                    why = 'a function begins there, and the values around it are rarer' if v in known else 'a function nothing calls begins there'
+                    s.dref.append(Ref(s.dg + o, v, 'code', 'pointer', False, why)); taken |= {o, o + 1}
+                    s.doubts.append(dict(at=s.dg + o, fn=None, val=v, kind='address or number', taken='address', why='in data: ' + why))
         # words side by side that are all such addresses, or one an instruction reads as a pointer
-        runs = [];
+        # members of structures side by side: the strings of one initialiser are in the pool in the
+        # order it has them, so one pointer is the one before it plus the length of its string
+        chained = set(); D = [o for o in sorted(set(cand) - taken) if cand[o] == 'data' and not any(a <= o < a + n for a, n in texts.items())]
+        for k, o in enumerate(D):
+            v = w16(s.ds, o); q = next((x for x in D[k + 1:k + 33] if x - o <= 64 and w16(s.ds, x) == v + s.text(v)), None)
+            if q is not None: chained |= {o, q}
+        for o in sorted(chained): s.dref.append(Ref(s.dg + o, w16(s.ds, o), 'data', 'pointer', True, 'strings end to end')); taken |= {o, o + 1}
+        runs = []
         for o in sorted(set(cand) - taken):
             if runs and o - runs[-1][-1] == 2 and cand[o] == cand[runs[-1][-1]]: runs[-1].append(o)
             else: runs.append([o])
@@ -1073,6 +1093,10 @@ class Program:
         n = s.at[v].name if v in s.at else s.lib.get(v) or f'_sub_{s.base + v:X}'
         s.given[n] = f'0000:{v:04X}'; return n
 
+    def routine(s, r):
+        """the name of a routine in another segment"""
+        n = f'_sub_{s.base + r.val:X}'; s.given[n] = f'{r.add:04X}:{r.val - r.add * 16:04X}'; return n
+
     def write(s):
         d = os.path.join(s.out, 'objects'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
         s.nfix = 0; s.given = {}; s.names()
@@ -1082,6 +1106,31 @@ class Program:
             b = s.module_object(m, code[m.name], [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]])
             open(os.path.join(d, m.name + '.OBJ'), 'wb').write(b)
         s.tables()
+
+    # ---- the control: faults planted in the object of one function's module
+    FAULTS = ('missing', 'invented', 'elsewhere')
+
+    def fault(s, f, kind):
+        """(the object of f's module with one fault in f, what was planted), or None when f has no
+        place for it. missing: one address without its fixup. invented: a constant of the code with a
+        fixup it does not have. elsewhere: a fixup that points to the next variable"""
+        m = f.module; refs = [r for r in s.refs if s.at[r.fn].module is m]; mine = [r for r in refs if r.fn == f.start and r.space == 'data' and r.form in ('direct', 'indexed') and s.mine(r.val) and r.val not in s.early]
+        if kind == 'invented':
+            held = {r.at for r in refs}
+            for i, c in f.code:
+                if not (c.has_immediate and c.immediate_size == 2) or i.op_count and i.op0_kind == OpKind.REGISTER and i.op0_register == R.SP or i.mnemonic in (M.RET, M.ENTER) or i.op_kind(i.op_count - 1) != OpKind.IMMEDIATE16: continue
+                at = i.ip + c.immediate_offset; v = i.immediate(i.op_count - 1) & 0xFFFF
+                if at not in held and at not in s.rel: refs.append(Ref(at, v, 'data', 'imm', True, 'planted', f.start, i.ip)); what = f'{at:04X}: {v:04X}'; break
+            else: return None
+        else:
+            if not mine: return None
+            r = mine[len(mine) // 2]; refs.remove(r); what = f'{r.at:04X}: {r.val:04X}'
+            if kind == 'elsewhere':
+                k = bisect.bisect_right(s.starts, r.val)
+                if k >= len(s.starts): return None
+                q = Ref(r.at, s.starts[k], r.space, r.form, r.sure, r.why, r.fn, r.ip, r.size); refs.append(q); what += f' to {q.val:04X}'
+        n = s.nfix; b = s.module_object(m, refs, [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]]); s.nfix = n
+        return b, what
 
     def module_object(s, m, refs, drefs):
         ext = []; fx = {1: {}, 2: {}}
@@ -1108,7 +1157,7 @@ class Program:
                 if m.start <= r.val < m.end: struct.pack_into('<H', text, at, (r.val - r.at - 2) & 0xFFFF); continue
                 fx[1][at] = (1, False, CS, (2, E(s.func(r.val)))); struct.pack_into('<H', text, at, 0); continue
             if r.space == 'far':
-                fx[1][at] = (3, True, CS, (2, E(f'_sub_{s.base + r.val:X}'))); struct.pack_into('<HH', text, at, 0, 0); continue
+                fx[1][at] = (3, True, CS, (2, E(s.routine(r)))); struct.pack_into('<HH', text, at, 0, 0); continue
             if r.space == 'seg':
                 if r.val == s.r.dgroup: fx[1][at] = (2, True, DS, (1, 1))
                 else: fx[1][at] = (2, True, CS, (2, E(f'_seg_{r.val:04X}')))
@@ -1117,7 +1166,7 @@ class Program:
         for r in drefs:
             at = r.at - s.dg - m.data[0]; size = 4 if r.loc == 3 else 2
             if at + size > len(dat): continue
-            if r.space == 'far': fx[2][at] = (3, True, CS, (2, E(f'_sub_{s.base + r.val:X}'))); dat[at:at + 4] = bytes(4); continue
+            if r.space == 'far': fx[2][at] = (3, True, CS, (2, E(s.routine(r)))); dat[at:at + 4] = bytes(4); continue
             fr, t, held = target(r); fx[2][at] = (r.loc, True, fr, t); struct.pack_into('<H', dat, at, held)
             if size == 4: dat[at + 2:at + 4] = b'\0\0'
         s.nfix += len(fx[1]) + len(fx[2])
