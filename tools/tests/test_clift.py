@@ -34,6 +34,8 @@ CASES = [
     ('initialised local', 'init', 'void F(void) { unsigned char v[6] = {1, 2, 3, 4, 5, 6}; g(v[a]); }'),
     ('registers kept into a block', 'block', 'void F(void) { unsigned char v; v = p[1]; if (v != 0) { a = v; h(); } }'),
     ('loop before a jump', 'loop', 'void F(void) { unsigned char v; v = 0; if (n) { while (v == 0) h(); return; } b = 1; h(); }'),
+    ('a copy merged with its twin', 'tail', 'void F(void) { if (a == 4) { h(); return; } if (b > 7) { if (c == 14) { f(5); return; } } if (d) { g(1); return; } f(5); }'),
+    ('branch then jump', 'order', 'void F(void) { do { a = f(1); if (a == 255) { do { a = f(2); } while (a != 0 && a != 255); if (a != 0) return; goto L; } } while (b != c); L: b = c; h(); }'),
     ('dead value', 'cond', 'void F(void) { a ? b++ : (b = 0); h(); }'),
     ('bit field', 'bits', 'struct B { unsigned char x:4, y:1, z:3; }; void F(void) { ((struct B *)p)->y = 1; }'),
     ('step in a for', 'for', 'void F(void) { unsigned char v, u[9]; for (v = 0; v <= a; u[v++] = 32) ; g(u[b]); }'),
