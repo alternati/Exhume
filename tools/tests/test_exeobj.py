@@ -1,0 +1,207 @@
+"""tools/exeobj.py and tools/exe2c.py: a program written for the test, four files under different
+switches, compiled in-process by Turbo C++ 1.01 (the tc101 port's library), linked by TLINK in DOS,
+and recovered from the EXE alone. The recovered objects are compared with the compiler's
+(objtruth.py). The decompiler is no part of Exhume: a stand-in that knows the test's C takes its
+place, so that what is tested is what comes before and after it.
+
+Needs TCC101_LIB (or borland-reborn's tc101/port/build beside this checkout), EXHUME_TC (default
+<Exhume>/toolchain/borland-tc101/TC), node and a DOS (tools/setup-emu2.sh); skipped without them.
+
+    .venv/bin/python -m unittest tools.tests.test_exeobj
+"""
+import json, os, re, shutil, subprocess, sys, tempfile, unittest
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+EXHUME = os.path.dirname(TOOLS)
+sys.path.insert(0, TOOLS); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+TC = os.environ.get('EXHUME_TC') or os.path.join(EXHUME, 'toolchain', 'borland-tc101', 'TC')
+
+HEAD = 'extern int total; extern char line[]; extern int table[]; extern char *names[];\n'
+FILES = {
+    'MAIN': ('-G -O', '#include <stdio.h>\n#include <string.h>\n' + HEAD + """int total = 3; char line[40]; static long big;
+extern int pick(int n); extern void show(char *s); extern int walk(int (*f)(int), int n);
+int main(void) { strcpy(line, "a line"); strcat(line, " of text"); show(line); show("another"); total = walk(pick, 5); big += total; printf("%d %ld\\n", total, big); return 0; }
+"""),
+    'TABLE': ('-O -N', HEAD + """int table[6] = { 7, 9, 2, 300, 5, 6 }; char *names[3] = { "first", "second", "third" }; static int seen[8];
+struct pair { int key; char *text; int more; }; struct pair pairs[3] = { { 1, "one", 5 }, { 2, "two hundred", 6 }, { 3, "three", 7 } };
+int pick(int n) { int i; for (i = 0; i < 6; i++) if (table[i] == n) return i; seen[n & 7]++; return -1; }
+char *title(int n) { if (n > 2) return "none of them"; return names[n]; }
+char *other(int k) { int i; for (i = 0; i < 3; i++) if (pairs[i].key == k) return pairs[i].text; return "no pair"; }
+"""),
+    'SHOW': ('-G -O -k-', '#include <stdio.h>\n' + HEAD + """extern char *title(int); extern char *other(int); static int shown;
+void none(void) { shown = 0; }
+void show(char *s) { printf("<%s> %s %s\\n", s, title(shown), other(shown)); shown++; }
+"""),
+    'WALK': ('', HEAD + """static int depth;
+int walk(int (*f)(int), int n) { int s; s = 0; while (n-- > 0) { s += (*f)(n); depth = depth + 2; } return s; }
+int last(void) { switch (depth) { case 1: return 4; case 2: return 7; case 3: return 1; case 4: return 12; case 5: return total; } return 0; }
+"""),
+}
+STUB = '''import json, os
+class Object:
+    def __init__(s, data, opts): s.data, s.opts = data, opts
+class Result:
+    def __init__(s, v, t): s.verdict, s.text, s.score, s.why, s.gotos, s.compiles = v, t, 0 if v == "EXACT" else None, [], 0, 0
+def decompile(ob, name, opts, budget):
+    t = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "answers.json"))).get(name)
+    return Result("EXACT", t) if t else Result("INCOMPLETE", "")
+'''
+
+
+def missing():
+    if not os.path.isdir(os.path.join(TC, 'LIB')) and not os.path.isdir(TC): return f'no Turbo C++ 1.01 in {TC} (EXHUME_TC)'
+    if not shutil.which('node'): return 'no node'
+    import tcc101
+    try: tcc101.default_library()
+    except SystemExit: return 'no tc101 port library (TCC101_LIB)'
+
+
+def build(d, model, files=FILES):
+    """compile and link `files` in d: the objects, their assembly, P.EXE, P.MAP and an exhume.toml"""
+    import tcc101
+    C = tcc101.Compiler(); M = model.upper()
+    for n, (opts, src) in files.items():
+        for kind, ext in (('-c', '.OBJ'), ('-S', '.ASM')):
+            r = C.compile([kind, '-w-', '-m' + model, *opts.split(), n + '.C'], files={n + '.C': src.encode()}, root=TC)
+            b = r.outputs.get(n + ext)
+            if not b: raise AssertionError(f'{n}: {r.console}')
+            open(os.path.join(d, n + ext), 'wb').write(b)
+    open(os.path.join(d, 'L.RSP'), 'w', newline='').write(f'/c /m /s C0{M} {" ".join(files)}\r\nP.EXE\r\nP.MAP\r\nC{M}.LIB\r\n')
+    cmd = ['node', os.path.join(TOOLS, 'dosrun.mjs'), d, '-t', '120', '--stage', TC]
+    for n in files: cmd += ['-f', os.path.join(d, n + '.OBJ')]
+    r = subprocess.run(cmd + ['-f', os.path.join(d, 'L.RSP'), '-c', 'TLINK @L.RSP', '-o', 'P.EXE', '-O', 'P.MAP'], capture_output=True, text=True)
+    if not os.path.exists(os.path.join(d, 'P.EXE')): raise unittest.SkipTest('no DOS to link in: ' + (r.stdout + r.stderr)[-200:])
+    open(os.path.join(d, 'exhume.toml'), 'w').write(f'''[project]
+name = "P"
+root = "."
+build = "build"
+[binary]
+exe = "P.EXE"
+[toolchain]
+profile = "borland-tc101"
+home = "{TC}"
+stage = ["{TC}"]
+native = "tcc101"
+c_opts = "-m{model} -O"
+[exe2c]
+decompiler = "stub"
+''')
+
+
+@unittest.skipIf(missing(), missing())
+class Recovered(unittest.TestCase):
+    model = 's'
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp(prefix='exeobj'); cls.addClassCleanup(shutil.rmtree, cls.d, True); build(cls.d, cls.model)
+        import exeobj, objtruth
+        cls.P = exeobj.Program(os.path.join(cls.d, 'exhume.toml'), os.path.join(cls.d, 'rec')).analyse(); cls.P.write()
+        cls.counts, cls.T, cls.R = objtruth.compare(os.path.join(cls.d, 'rec'), cls.d)
+
+    def test_functions(self):
+        want = sorted(a for n, a in self.T['publics'].items() if n in ('_main', '_pick', '_title', '_other', '_none', '_show', '_walk', '_last'))
+        self.assertEqual([f.start for f in self.P.fns], want)
+
+    def test_fixups(self):
+        self.assertEqual((self.counts['fixups: missed'], self.counts['fixups: invented'], self.counts['fixups: of another kind'], self.counts['calls: missed']), (0, 0, 0, 0))
+        self.assertGreater(self.counts['fixups: found'], 35)
+
+    def test_strings(self):
+        """the pool of each file, the strings only its data points to among them"""
+        self.assertEqual((self.counts['strings: not seen'], self.counts['strings: taken for variables'], self.counts['variables: taken for strings']), (0, 0, 0))
+
+    def test_modules(self):
+        self.assertEqual((self.counts['modules: limits missed'], self.counts['modules: limits invented']), (0, 0))
+
+    def test_switches(self):
+        """what the code alone shows: never the wrong setting"""
+        for m, (n, (opts, _)) in zip(self.P.mods, FILES.items()):
+            for x, s in (('G', '-G'), ('N', '-N'), ('k', '-k-')):
+                v = {f.sw[x] for f in m.fns if x in f.sw}
+                self.assertLessEqual(v, {s in opts.split()}, f'{n} {s}')
+
+    def test_library_names(self):
+        """a helper of the compiler has its own name, and so have the library's functions"""
+        got = {self.P.lib.get(r.val) for r in self.P.refs if r.space == 'code' and r.form == 'call'}
+        self.assertLessEqual({'_printf', '_strcpy'}, got)
+
+    def test_names(self):
+        """the form: an underscore before sub_ and g_, no name that begins with sub_ or @"""
+        import fixups
+        for m in self.P.mods:
+            o = fixups.fixups(open(os.path.join(self.d, 'rec', 'objects', m.name + '.OBJ'), 'rb').read())
+            for n in [*o['pubs'], *filter(None, o['ext'])]: self.assertNotRegex(n, r'^(sub_|g_|@)')
+
+    def test_faults(self):
+        """each planted fault is in the object: the comparison counts it"""
+        import fixups
+        f = next(f for f in self.P.fns if f.start == self.T['publics']['_last']); base = {1: f.module.start}
+        read = lambda b: {x['off']: x['target'] for x in fixups.fixups(b)['fixups'] if x['seg'] == 1}
+        good = read(open(os.path.join(self.d, 'rec', 'objects', f.module.name + '.OBJ'), 'rb').read())
+        for kind, more in (('missing', -1), ('elsewhere', 0)):
+            b, what = self.P.fault(f, kind); self.assertEqual(len(read(b)) - len(good), more, kind)
+        g = next(f for f in self.P.fns if f.start == self.T['publics']['_main']); b, what = self.P.fault(g, 'invented') or (None, None)
+        if b: self.assertTrue(what)
+
+
+class RecoveredCompact(Recovered):
+    model = 'c'
+
+
+@unittest.skipIf(missing(), missing())
+class Stage(unittest.TestCase):
+    """exe2c.py with the stand-in: two right answers, one that names the wrong variable, one that has
+    an address as a number"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.d = tempfile.mkdtemp(prefix='exe2c'); cls.addClassCleanup(shutil.rmtree, cls.d, True); build(cls.d, 's')
+        import exe2c, objtruth
+        from unittest import mock
+        e = mock.patch.dict(os.environ); e.start(); cls.addClassCleanup(e.stop); os.environ.pop('EXHUME_DECOMPILER', None)
+        t = os.path.join(cls.d, 'stub', 'tools'); os.makedirs(t)
+        open(os.path.join(t, 'decompile.py'), 'w').write(STUB); open(os.path.join(t, 'objview.py'), 'w').write('from decompile import Object\n')
+        T = objtruth.true_program(cls.d)['publics']; dg = objtruth.true_program(cls.d)['dg']
+        cls.fn = staticmethod(lambda n: f'_sub_{0x10000 + T[n]:X}'); g = lambda n: f'g_{T[n] - dg:04X}'
+        S = exe2c.Stage(os.path.join(cls.d, 'exhume.toml')); S.step_objects(); cls.S = S
+        shown = next(r.val for r in S.P.refs if r.fn == T['_none'] and r.space == 'data'); depth = next(r.val for r in S.P.refs if r.fn == T['_last'] and r.space == 'data')
+        n = {k: cls.fn(k)[1:] for k in T}
+        last = 'extern int {0};\nextern int {1};\nint ' + n['_last'] + '(void)\n{{\n    switch ({0}) {{ case 1: return 4; case 2: return 7; case 3: return 1; case 4: return 12; case 5: return {1}; }} return 0;\n}}\n'
+        A = {cls.fn('_none'): f'extern int g_{shown:04X};\nvoid {n["_none"]}(void)\n{{\n    g_{shown:04X} = 0;\n}}\n',
+             cls.fn('_last'): last.format(f'g_{depth:04X}', g('_table')),
+             cls.fn('_title'): f'extern char *{g("_names")}[];\nchar *{n["_title"]}(int n)\n{{\n    if (n > 2) return "none of them"; return {g("_names")}[n];\n}}\n',
+             cls.fn('_pick'): f'extern int {g("_table")}[];\nint {n["_pick"]}(int n) {{ int i; for (i = 0; i < 6; i++) if ({g("_table")}[i] == n) return i; ((int *){next(r.val for r in S.P.refs if r.fn == T["_pick"] and r.form == "indexed" and r.space == "data" and r.val != T["_table"] - dg)})[n & 7]++; return -1; }}\n'}
+        json.dump(A, open(os.path.join(t, 'answers.json'), 'w'))
+        S.step_switches(); S.step_decompile(); S.step_judge(); cls.by = {f['name']: f for f in S.fns}; cls.last, cls.table, cls.total = last.format(f'g_{depth:04X}', g('_total')), g('_table'), g('_total')
+
+    def test_match(self):
+        for n in ('_none', '_title'): self.assertTrue(self.by[self.fn(n)]['match'], self.by[self.fn(n)]['judge'])
+
+    def test_wrong_name_refused(self):
+        self.assertFalse(self.by[self.fn('_last')]['match']); self.assertRegex(self.by[self.fn('_last')]['judge'], '^verify')
+
+    def test_number_reported(self):
+        f = self.by[self.fn('_pick')]; self.assertTrue(f['match'], f['judge']); self.assertEqual(len(f['numbers']), 1)
+
+    def test_no_answer(self): self.assertEqual(self.by[self.fn('_main')]['verdict'], 'INCOMPLETE')
+
+    def test_name_without_address(self):
+        """verify.py takes an unknown name as a new one; the judge does not"""
+        e = dict(self.by[self.fn('_none')]); t = open(os.path.join(self.S.out, 'src', e['stem'] + '.C'), encoding='latin1').read()
+        p = self.S.source(e, re.sub(r'\bg_[0-9A-F]{4}\b', 'g_FFF0', t.split('*/\n', 3)[3]), 'other'); ok, why = self.S.judge([p])[p]
+        self.assertFalse(ok); self.assertIn('without an address', why)
+
+    def test_nothing_built(self):
+        """an object of an earlier build is not judged for a source that does not compile"""
+        e = dict(self.by[self.fn('_none')]); p = self.S.source(e, 'void broken(void) { this is no C }\n', 'other')
+        q = self.S.source(self.by[self.fn('_title')], open(os.path.join(self.S.out, 'src', self.by[self.fn('_title')]['stem'] + '.C'), encoding='latin1').read(), 'other')
+        r = self.S.judge([p, q]); self.assertFalse(r[p][0]); self.assertTrue(r[q][0], r[q][1])
+
+    def test_declarations(self):
+        """the bodies the decompiler stands in for the file's other functions become declarations"""
+        p = self.S.source(dict(self.by[self.fn('_none')], stem='FXXXX'), 'int other(int a) { return 0; }\nvoid ' + self.fn('_none')[1:] + '(void)\n{\n    other(1);\n}\n', 'other')
+        t = open(p).read(); self.assertIn('int other(int a);', t); self.assertIn('    other(1);', t)
+
+
+if __name__ == '__main__':
+    unittest.main()
