@@ -21,10 +21,8 @@ What a stripped EXE still says, and what is made of it:
 
 functions   mapsmall.py's (a descent from the entry, calls, `push bp; mov bp,sp`), the listing's
             procs, and what stands between two functions of the compiler: it leaves no byte there.
-library     mapsmall.py's modules, then the ones their own fixups lead to (a library module names
-            the functions it calls and the variables it uses: at each such place of the EXE is the
-            address), and the ones that fill exactly what is left between two of them: the linker
-            puts modules end to end. The library's variables get their names in the same way.
+library     mapsmall.py's modules. A library module names the functions it calls and the variables
+            it uses: at each such place of the EXE is the address, so they have their names.
 addresses   a relocation marks a segment, never an offset. The offset of a direct operand is an
             address. So is a constant the compiler wrote as a word though it fits in a byte: with
             no fixup it writes the byte. In far data an address goes with DS (`push ds; mov ax,X;
@@ -53,7 +51,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('closure', 'fill', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'pad', 'lonely')
+RULES = ('gaps', 'use', 'headers', 'data', 'pairs', 'records', 'pad', 'lonely')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -151,23 +149,16 @@ class Program:
         s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set()
         for off, size, what, objb in s.r.library_modules(): s.place(off, what, objb)
         s.found_by = {'mapsmall': len(s.libmods)}
-        # every module of the C and mathematics libraries, by the names it defines in its code
-        s.index = defaultdict(list); s.bysize = defaultdict(list); holds = {}
+        # the variables every module of the C and mathematics libraries defines
+        holds = {}
         for lib in (f'C{s.model.upper()}.LIB', f'MATH{s.model.upper()}.LIB'):
             d = open(s.r.lib_file(lib), 'rb').read(); page = w16(d, 1) + 3; p = page
             while p < len(d) and d[p] == 0x80:
                 name, segs, data, mask, end = omf.module_masked(d, p); objb = d[p:end]
-                ci = next((i for i, g in enumerate(segs, 1) if s.cfg.is_code_class(g[1]) and g[2]), None)
-                for n, (sg, a) in omf.publics(objb).items():
-                    if sg and segs[sg - 1][0] in ('_DATA', '_BSS'): holds.setdefault(n, (a, segs[sg - 1][2], sg, omf.publics(objb)))
-                if ci:
-                    m = (f'{lib}:{name}', objb, bytes(data[ci]), bytes(mask[ci]))
-                    s.bysize[len(m[2])].append(m)
-                    for n, (sg, a) in omf.publics(objb).items():
-                        if sg == ci: s.index[n].append((a, m))
+                pubs = omf.publics(objb)
+                for n, (sg, a) in pubs.items():
+                    if sg and segs[sg - 1][0] in ('_DATA', '_BSS'): holds.setdefault(n, (a, segs[sg - 1][2], sg, pubs))
                 p = ((end + page - 1) // page) * page
-        if 'closure' in s.rules: s.closure()
-        if 'fill' in s.rules: s.fill()
         # an address with several names: the one the compiler calls a helper by (N_ in near code),
         # then the shortest
         def key(n): return (not n.startswith('N_'), not n.endswith('@'), len(n), n)
@@ -186,48 +177,6 @@ class Program:
         for off, (_, _, segs, o) in s.libmods.items():
             s.ranges += [(b, b + n) for g, (b, n) in segs.items() if g in ('_DATA', '_BSS') and n]
         s.regions()
-
-    def fits(s, m, at):
-        code, mask = m[2], m[3]
-        return at >= 0 and at + len(code) <= s.text_end and all(x or s.image[at + k] == c for k, (c, x) in enumerate(zip(code, mask)))
-
-    def covered(s, a): return any(o <= a < o + v[0] for o, v in s.libmods.items())
-
-    def closure(s):
-        """the library modules the ones already placed call, by name"""
-        todo = [(a, n) for a, ns in s.libcode.items() for n in ns]; k = 0
-        while todo:
-            a, n = todo.pop()
-            if s.covered(a): continue
-            placed = {v[1] for v in s.libmods.values()}         # a module is linked once
-            hit = [(at, m) for at, m in s.index.get(n, []) if m[0] not in placed and s.fits(m, a - at)]
-            if len(hit) != 1: continue
-            at, m = hit[0]; k += 1
-            todo += [(x, y) for x, ys in s.place(a - at, m[0], m[1]).items() for y in ys]
-        s.found_by['closure'] = k
-
-    def fill(s):
-        """the stretches between library modules, when modules of the library fill them exactly"""
-        placed = {v[1] for v in s.libmods.values()}; k = 0; spans = sorted((a, a + v[0]) for a, v in s.libmods.items())
-        for (_, a), (b, _) in zip(spans, spans[1:]):
-            if not 0 < b - a <= 0x400 or a < 0x100: continue
-            memo = {}
-            def chains(p):
-                """the ways to fill [p, b): lists of (address, module), at most two are looked for"""
-                if p == b: return [[]]
-                if p not in memo:
-                    memo[p] = []
-                    for n in s.bysize:
-                        if p + n > b: continue
-                        for m in s.bysize[n]:
-                            if m[0] in placed or n < 3 or all(m[3]) or not s.fits(m, p): continue
-                            memo[p] += [[(p, m)] + c for c in chains(p + n)]
-                            if len(memo[p]) > 1: return memo[p]
-                return memo[p]
-            c = chains(a)
-            if len(c) == 1:
-                for at, m in c[0]: s.place(at, m[0], m[1]); placed.add(m[0]); k += 1
-        s.found_by['fill'] = k
 
     def regions(s):
         """DGROUP: C0's data, the C files' _DATA, the library's, _BSS. C0 names the last two's limits"""

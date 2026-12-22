@@ -305,7 +305,7 @@ class Stage:
         rows = [('match', A), ('exact for the decompiler, refused by match.py or verify.py', R)] + [(v.lower(), [f for f in fns if f['verdict'] == v]) for v in ('NEAR', 'INCOMPLETE')]
         L = [f'# The C of {s.cfg.raw["project"]["name"]} from its EXE', '', f'Decompiler: {s.tool_commit()}. Listing: {"used" if sm["listing"] else "none"}.', '', '| result | functions | bytes | share |', '|---|---|---|---|']
         L += [f'| {n} | {len(x)} | {size(x)} | {100 * size(x) / tot:.1f}% |' for n, x in rows] + [f'| all | {len(fns)} | {size(fns)} | 100% |', '']
-        L += [f'{sum(bool(f["gotos"]) for f in A)} of the matching functions have a goto.', '', f"Objects: {sm['modules']} modules, {sm['fixups']} fixups, {sm['variables']} variables ({sm['one_witness']} held by one instruction only), {sm['strings']} strings."]
+        L += [f'{sum(bool(f["gotos"]) for f in A)} of the matching functions have a goto.', '', f"Objects: {sm['modules']} modules, {sm['fixups']} fixups, {sm['variables']} variables ({sm["one_witness"]} held in one place only, code or data), {sm['strings']} strings."]
         L += [f'- {k}: {n}' for k, n in sm['doubts'].items()] + ['', '| module | first | last | functions | switches | not settled by the code |', '|---|---|---|---|---|---|']
         for l in open(os.path.join(s.out, 'switches.tsv')):
             if l[0] != '#': m, a, b, n, o, u = l.rstrip('\n').split('\t'); L.append(f'| {m} | {a} | {b} | {n} | {" ".join(s.base_opts() + o.split())} | {u} |')

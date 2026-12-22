@@ -50,7 +50,7 @@ The head of `exeobj.py` says what in the compiler, the linker or the EXE format 
 
 - A match means that the code and data agree with the EXE and that every name is at its address.
 - **A missing fixup does not show in the bytes.** Where the objects lack one, the C has the address as a number and still matches. The judge therefore lists every matching function that makes a pointer of a number inside DGROUP. `control` measures what that search and the other checks see: it plants missing, invented and misplaced fixups and changes switches.
-- An address that only one instruction holds has one witness. `report.md` counts them.
+- An address held in only one place of the code or the data has one witness. `report.md` counts them.
 - Two adjoining files with the same switches and no strings or variables between them look like one. The C of their functions does not depend on it.
 - One function may compile the same with or without a switch. The switch is known for the file, through its other functions.
 
