@@ -38,6 +38,15 @@ Paths are relative to `[project] root` (and root to the config file) unless abso
 
 For `tools/cdraft.py`, C drafts of a Turbo C++ 1.01 program without an agent ([draft.md](draft.md)). All optional: `out`, `permute_iterations`, `permute_seconds`, `permute_jobs`, `permute_seed`.
 
+## [exe2c]
+
+For `tools/exe2c.py`, C from a stripped Turbo C++ 1.01 EXE ([exe2c.md](exe2c.md)).
+
+- `decompiler`: the checkout of the decompiler, a path relative to the project's root. The environment's `EXHUME_DECOMPILER` wins over it. One of the two is required.
+- `out`: where everything goes (default `<build>/exe2c`). The `objects` step deletes it first.
+- `budget`, `switches_budget`: compiles a function may take when it is decompiled (400) and while switches are tried (40).
+- `faults`: matching functions in which `control` plants faults, evenly spread (60; 0 is all).
+
 ## [watcom]
 
 With `[toolchain] profile = "watcom"`, the public build/match/verify/merge/gate commands dispatch to the [Watcom profile](../profiles/watcom/README.md). `[binary] image` (or `exe`) is the reference LE file. The profile runs DOSBox-X directly, selected by PATH or `EXHUME_DOSBOX_X`; the generic `dos`, `stage`, queue and session settings do not select this runner.

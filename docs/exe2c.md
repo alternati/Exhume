@@ -1,0 +1,63 @@
+# C from a stripped EXE (Turbo C++ 1.01)
+
+`tools/exe2c.py` takes a program whose object files are lost and gives C for each function the compiler made. Three things happen, and only the middle one is not Exhume's:
+
+1. `tools/exeobj.py` rebuilds, from the EXE, the objects it was linked from: one OBJ for each file it finds, with functions, data, fixups and names.
+2. An external decompiler, which works from objects, turns each function into C that it has compiled and compared.
+3. `match.py` and `verify.py` judge that C against the EXE. The decompiler's own "exact" only makes a candidate.
+
+No model is called, and the same inputs give the same files.
+
+    python3 tools/exe2c.py --config exhume.toml                   every step
+    python3 tools/exe2c.py --config exhume.toml decompile judge   some of them
+    python3 tools/exe2c.py --config exhume.toml --no-listing      without IDA's listing
+
+## What a project gives
+
+- `[binary] exe`. `listing` and `dgroup_para` are used when they are there. DGROUP is otherwise read from the startup code. The listing only adds places where a function may begin.
+- `[toolchain]` with the `borland-tc101` profile, its `home` with the `LIB` and `INCLUDE` directories, and `c_opts` with the memory model (`-ms` or `-mc`). The other switches in `c_opts` are used only for a file whose code does not settle them.
+- `[exe2c] decompiler`, or the environment's `EXHUME_DECOMPILER`: a directory with `tools/decompile.py` and `tools/objview.py`. The stage calls `objview.Object(data, opts)` and `decompile.decompile(ob, name, opts, budget)`, and reads `verdict`, `text`, `score`, `why`, `gotos` and `compiles` of the result.
+- The tc101 port's library (`TCC101_LIB`, docs/config.md, `native`) and a DOS.
+
+It does not read C sources, target tables or symbols.tsv.
+
+## What it writes
+
+In `[exe2c] out`, default `<build>/exe2c`:
+
+| file | what |
+|---|---|
+| `objects/M<start>.OBJ` | one object for each file found |
+| `modules.tsv`, `switches.tsv` | where each file begins and why, between which functions the limit could also lie, its switches, and the ones the code does not settle |
+| `functions.tsv`, `names.tsv` | every function and every name, with how many places hold each address |
+| `doubts.tsv` | each value that could be an address or a number, each text that could be a string or a variable, what it was taken for, and why |
+| `src/F<start>.C`, `exe2c.json` | the C and the verdict of each function |
+| `control.json`, `faults.tsv` | the controls |
+| `report.md` | all of it in tables |
+
+## How the objects are found
+
+The head of `exeobj.py` says what in the compiler, the linker or the EXE format each step rests on. In short:
+
+- **Addresses.** A direct memory operand is one. So is a constant written as a word though it fits in a byte. In far data the offset goes together with DS. In near data the use decides: loaded into something used as a pointer, or passed to a parameter that is one.
+- **Strings.** The compiler puts a file's strings after its variables, end to end and in the order of the source. A text in that place which code only points to is a string.
+- **Files.** Two functions whose code shows different switches are of two files, and so are two strings with a variable between them. `-G`, `-O` and `-Z` are settled by decompiling each function under every setting its code allows. The files are then the way to cut the program that leaves the fewest functions against their file's setting.
+- **Library.** Its modules are recognised by their bytes, and their own fixups name the functions and variables they use.
+
+`--without RULE,...` leaves rules out, to measure them (`exeobj.RULES`). A rule stays only if it finds more and loses nothing.
+
+## What to trust
+
+- A match means that the code and data agree with the EXE and that every name is at its address.
+- **A missing fixup does not show in the bytes.** Where the objects lack one, the C has the address as a number and still matches. The judge therefore lists every matching function that makes a pointer of a number inside DGROUP. `control` measures what that search and the other checks see: it plants missing, invented and misplaced fixups and changes switches.
+- An address that only one instruction holds has one witness. `report.md` counts them.
+- Two adjoining files with the same switches and no strings or variables between them look like one. The C of their functions does not depend on it.
+- One function may compile the same with or without a switch. The switch is known for the file, through its other functions.
+
+`tools/tests/objtruth.py` compares recovered objects with the compiler's own, for a program built from known sources.
+
+## Limits
+
+Small and compact models. The medium, large and huge models would need, in `exeobj.py`: one code segment for each file (which also gives the file limits, since a relocation names each segment); far calls with a relocated segment in place of near ones; functions that return with `retf` and take their parameters from `[bp+6]`; and in the large and huge models the segment registers of far data that is not in DGROUP. `cfunc.py` reads near functions only.
+
+Not found: a library function used only through a pointer, floating point code, and the code segment's own data other than switch tables. Whatever the decompiler cannot do is reported with its reason.
