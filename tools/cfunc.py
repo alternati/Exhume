@@ -1,37 +1,25 @@
 """One function of a small- or compact-model Turbo C++ 1.01 program as the EXE has it: Fn decodes it
 from its entry through its jumps and jump tables, reads the standard frame (locals, saved SI and
-DI, stack check), cuts it into basic blocks, and knows which register halves are live and what a
-call's caller drops from the stack. It raises NoDraft when the bytes are not such a function.
+DI, stack check) and checks that its jumps go to instructions of its own. It raises NotRead when
+the bytes are not such a function.
 
-ctx is the program: ctx.image (the load image), and ctx.helper(i): (name, registers it reads) of
-a call to one of the compiler's own library helpers, else None. Used by tools/exeobj.py."""
+ctx is the program: ctx.image, the load image. Used by tools/exeobj.py."""
 import struct
 from iced_x86 import Decoder, Mnemonic as M, OpKind, Register as R, FlowControl, Code
 
 
-class NoDraft(Exception):
+class NotRead(Exception):
     pass
 
 
-LOW = {R.AL: 'ax', R.BL: 'bx', R.CL: 'cx', R.DL: 'dx'}
-HIGH = {R.AH: 'ax', R.BH: 'bx', R.CH: 'cx', R.DH: 'dx'}
 WORD = {R.AX: 'ax', R.BX: 'bx', R.CX: 'cx', R.DX: 'dx', R.SI: 'si', R.DI: 'di', R.ES: 'es'}
-SEG = {R.DS: 'ds', R.SS: 'ss', R.CS: 'cs', R.ES: 'es'}
-JCC = {M.JE: '==', M.JNE: '!=', M.JL: '<', M.JLE: '<=', M.JG: '>', M.JGE: '>=', M.JB: '<u', M.JBE: '<=u',
-       M.JA: '>u', M.JAE: '>=u', M.JS: '<', M.JNS: '>='}
-
-
-def halfset(reg):
-    if reg in LOW: return {LOW[reg] + 'l'}
-    if reg in HIGH: return {HIGH[reg] + 'h'}
-    if reg in WORD: return {WORD[reg] + 'l', WORD[reg] + 'h'}
-    return set()
+JCC = {M.JE, M.JNE, M.JL, M.JLE, M.JG, M.JGE, M.JB, M.JBE, M.JA, M.JAE, M.JS, M.JNS}
 
 
 class Fn:
     def __init__(s, ctx, start, end):
         s.ctx, s.start, s.end = ctx, start, end
-        s.ins = {}; s.tables = {}; s.bpush = {}
+        s.ins = {}; s.tables = {}
         s.tabat = {}; s.search = {}            # {jump: where its targets are}, {jump: (the `mov bx`, value table)}
         s.decode()
         s.prologue()
@@ -43,9 +31,9 @@ class Fn:
         while todo:
             p = todo.pop()
             while p not in s.ins:
-                if not s.start <= p < s.end: raise NoDraft(f'code leaves the function ({p:X})')
+                if not s.start <= p < s.end: raise NotRead(f'code leaves the function ({p:X})')
                 i = next(iter(Decoder(16, img[p:p + 16], ip=p)))
-                if i.code == Code.INVALID: raise NoDraft('undecodable')
+                if i.code == Code.INVALID: raise NotRead('undecodable')
                 s.ins[p] = i; fc = i.flow_control
                 if fc == FlowControl.UNCONDITIONAL_BRANCH: p = i.near_branch_target; continue
                 if fc == FlowControl.CONDITIONAL_BRANCH: todo.append(i.near_branch_target)
@@ -70,7 +58,7 @@ class Fn:
     def jump_table(s, i):
         """targets of `jmp cs:[bx+T]`: Turbo C puts the table after the function's code; its
         length is the bound of the compare before it. Addresses are offsets in the code segment"""
-        if i.segment_prefix != R.CS or i.op0_kind != OpKind.MEMORY or i.memory_base != R.BX: raise NoDraft('indirect jump')
+        if i.segment_prefix != R.CS or i.op0_kind != OpKind.MEMORY or i.memory_base != R.BX: raise NotRead('indirect jump')
         prev = sorted(k for k in s.ins if k < i.ip)[-14:]
         w = lambda a: struct.unpack_from('<H', s.ctx.image, a)[0]
         T = i.memory_displacement
@@ -80,7 +68,7 @@ class Fn:
         if any(j.mnemonic == M.LOOP for j in near):
             bx = next((j for j in reversed(near) if j.mnemonic == M.MOV and j.op0_register == R.BX and j.op1_kind == OpKind.IMMEDIATE16), None)
             cx = next((j for j in reversed(near) if j.mnemonic == M.MOV and j.op0_register == R.CX and j.op1_kind == OpKind.IMMEDIATE16), None)
-            if bx is None or cx is None: raise NoDraft('jump table')
+            if bx is None or cx is None: raise NotRead('jump table')
             n, T0 = cx.immediate(1), bx.immediate(1)
             s.search[i.ip] = (bx.ip, T0); s.tabat[i.ip] = T0 + T
             s.tables[i.ip] = [w(T0 + T + 2 * q) for q in range(n)]
@@ -91,7 +79,7 @@ class Fn:
                 n = j.immediate(1) + 1
                 s.tables[i.ip] = [w(T + 2 * q) for q in range(n)]; s.tabat[i.ip] = T
                 return s.tables[i.ip]
-        raise NoDraft('jump table')
+        raise NotRead('jump table')
 
     def last(s):
         """where the function ends: past its code and its switch tables"""
@@ -116,17 +104,17 @@ class Fn:
         j = at(k)
         if j is not None and j.mnemonic == M.CMP and j.op1_kind == OpKind.REGISTER and j.op1_register == R.SP:
             s.stkchk = True
-            if at(k + 1).mnemonic not in (M.JA, M.JB) or at(k + 2).flow_control != FlowControl.CALL: raise NoDraft('stack check')
+            if at(k + 1).mnemonic not in (M.JA, M.JB) or at(k + 2).flow_control != FlowControl.CALL: raise NotRead('stack check')
             k += 3
         elif s.body0: pass
-        if k >= len(o): raise NoDraft('empty')
+        if k >= len(o): raise NotRead('empty')
         s.entry = o[k]
         s.body = [p for p in o if p >= s.entry]
         # a function that falls or jumps into its own prologue is not one of the compiler's
         for p in s.body:
             i = I[p]
             if i.flow_control in (FlowControl.CONDITIONAL_BRANCH, FlowControl.UNCONDITIONAL_BRANCH) and i.near_branch_target < s.entry:
-                raise NoDraft('jump into the prologue')
+                raise NotRead('jump into the prologue')
 
     def is_epilogue(s, p):
         """p starts `pop di; pop si; mov sp,bp; pop bp; ret` (the parts this frame has)"""
@@ -175,120 +163,7 @@ class Fn:
             elif fc == FlowControl.RETURN: s.succ[p] = []
             else: s.succ[p] = [i.next_ip]
             for t in s.succ[p]:
-                if t not in s.blk: raise NoDraft('a jump into an instruction')
-        s.pred = {p: [] for p in s.blk}
-        for p, ss in s.succ.items():
-            for t in ss: s.pred[t].append(p)
-        s.reach = {s.entry}; todo = [s.entry]
-        while todo:
-            for t in s.succ[todo.pop()]:
-                if t not in s.reach: s.reach.add(t); todo.append(t)
-        for p in s.pred: s.pred[p] = [q for q in s.pred[p] if q in s.reach]
-        s.layout = [p for p in sorted(s.blk) if p in s.reach]
-
-    def split(s, p, q):
-        """block p in two at instruction q"""
-        L = s.blk[p]; k = next(n for n, i in enumerate(L) if i.ip == q)
-        s.blk[p], s.blk[q] = L[:k], L[k:]
-        s.succ[q] = s.succ[p]; s.succ[p] = [q]; s.pred[q] = [p]; s.reach.add(q)
-        for t in s.succ[q]: s.pred[t] = [q if x == p else x for x in s.pred[t]]
-        s.layout = sorted(s.layout + [q]); s.liveness(s.exit_live)
+                if t not in s.blk: raise NotRead('a jump into an instruction')
 
     def targets(s, i):
         return s.tables.get(i.ip, [])
-
-    # -------- liveness of register halves
-    def usedef(s, i):
-        m = i.mnemonic; u, d = set(), set()
-        def mem():
-            for r in (i.memory_base, i.memory_index):
-                if r != R.NONE: u.update(halfset(r))
-            if i.memory_segment == R.ES: u.update({'esl', 'esh'})
-        kinds = [i.op_kind(k) for k in range(i.op_count)]
-        if OpKind.MEMORY in kinds: mem()
-        reg = lambda k: i.op_register(k) if k < i.op_count and kinds[k] == OpKind.REGISTER else None
-        fc = i.flow_control
-        if fc in (FlowControl.CALL, FlowControl.INDIRECT_CALL):
-            if fc == FlowControl.INDIRECT_CALL and reg(0): u.update(halfset(reg(0)))
-            h = s.ctx.helper(i)
-            if h: u.update({r + x for r in h[1] for x in 'lh'})
-            d.update({r + x for r in ('ax', 'bx', 'cx', 'dx', 'es') for x in 'lh'})
-            return u, d
-        if m in (M.MOV, M.LEA, M.POP):
-            if reg(0): d.update(halfset(reg(0)))
-            if m == M.MOV and reg(1): u.update(halfset(reg(1)))
-            return u, d
-        if m in (M.LES, M.LDS):
-            d.update(halfset(reg(0)) | {'esl', 'esh'}); return u, d
-        if m == M.PUSH:
-            if reg(0): u.update({WORD[reg(0)] + 'l'} if reg(0) in WORD and s.bytepush(i) else halfset(reg(0)))
-            return u, d
-        if m in (M.XOR, M.SUB) and reg(0) and reg(0) == reg(1): return u, halfset(reg(0))
-        if m in (M.CMP, M.TEST):
-            for k in (0, 1):
-                if reg(k): u.update(halfset(reg(k)))
-            return u, d
-        if m == M.CBW: return {'axl'}, {'axh'}
-        if m == M.CWD: return {'axl', 'axh'}, {'dxl', 'dxh'}
-        if m in (M.MUL, M.IMUL, M.DIV, M.IDIV) and i.op_count == 1:
-            if reg(0): u.update(halfset(reg(0)))
-            u.update({'axl', 'axh'})
-            b = (reg(0) in LOW or reg(0) in HIGH) or (OpKind.MEMORY in kinds and i.memory_size == 1)
-            if m in (M.DIV, M.IDIV) and not b: u.update({'dxl', 'dxh'})
-            d.update({'axl', 'axh'} | (set() if b else {'dxl', 'dxh'})); return u, d
-        if m == M.LOOP: return {'cxl', 'cxh'}, {'cxl', 'cxh'}
-        for k in range(i.op_count):
-            if reg(k): u.update(halfset(reg(k)))
-        if reg(0): d.update(halfset(reg(0)))
-        return u, d
-
-    def bytepush(s, i):
-        """a push of a byte argument: the register's last load was of its low half alone"""
-        if i.ip not in s.bpush:
-            s.bpush[i.ip] = False; r = WORD[i.op0_register]; seen = set()
-            def back(p, q):
-                """the last load of r before instruction q of block p (None: from its start)"""
-                for j in reversed([j for j in s.blk[p] if q is None or j.ip < q]):
-                    _, d = s.usedef(j)
-                    if r + 'h' in d: return False
-                    if r + 'l' in d: return True
-                if p in seen: return False
-                seen.add(p); return any(back(x, None) for x in s.pred[p])
-            p = max(p for p in s.blk if p <= i.ip)
-            s.bpush[i.ip] = back(p, i.ip)
-        return s.bpush[i.ip]
-
-    def liveness(s, exit_live):
-        s.exit_live = exit_live
-        s.livein = {p: set() for p in s.blk}
-        ud = {p: [s.usedef(i) for i in L] for p, L in s.blk.items()}
-        chg = True
-        while chg:
-            chg = False
-            for p in reversed(s.layout):
-                if p in s.epi: live = set(exit_live)
-                else:
-                    live = set().union(*[s.livein[t] for t in s.succ[p]]) if s.succ[p] else set()
-                    for u, d in reversed(ud[p]): live = (live - d) | u
-                if live != s.livein[p]: s.livein[p] = live; chg = True
-        s.liveafter = {}
-        for p in s.layout:
-            if p in s.epi: continue
-            live = set().union(*[s.livein[t] for t in s.succ[p]]) if s.succ[p] else set()
-            for i, (u, d) in zip(reversed(s.blk[p]), reversed(ud[p])):
-                s.liveafter[i.ip] = live; live = (live - d) | u
-
-    # -------- the arguments a call leaves for its caller to drop
-    def cleanup(s, ip):
-        """bytes dropped after the call at ip (following a jump: the drop may be a shared tail),
-        and the addresses of the instructions that drop them"""
-        n = 0; at = []; p = ip; hops = 0
-        while p in s.ins:
-            i = s.ins[p]
-            if i.mnemonic == M.INC and i.op0_register == R.SP: n += 1; at.append(p)
-            elif i.mnemonic == M.ADD and i.op0_register == R.SP: n += i.immediate(1); at.append(p); break
-            elif i.mnemonic == M.POP and i.op0_register == R.CX: n += 2; at.append(p)
-            elif i.flow_control == FlowControl.UNCONDITIONAL_BRANCH and not n and hops < 4: p = i.near_branch_target; hops += 1; continue
-            else: break
-            p = i.next_ip
-        return n, at

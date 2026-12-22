@@ -43,7 +43,7 @@ import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 import config, omf, fixups as omffix, rebuild
-from cfunc import Fn, NoDraft, WORD, LOW, HIGH
+from cfunc import Fn, NotRead, WORD
 from context_omf import make_record, index
 from iced_x86 import Decoder, Code, FlowControl, Mnemonic as M, OpKind, Register as R
 
@@ -218,22 +218,13 @@ class Program:
                     if args in ([''], ['void']): continue
                     s.proto.setdefault(m.group(1), ['ptr' if '*' in a or '[' in a else None if a == '...' or not a else 'fn' if '(' in a else 'num' for a in args])
 
-    # ---------------------------------------------------------------- what cfunc.Fn asks
-    def helper(s, i):
-        if i.flow_control != FC.CALL or i.op0_kind != OpKind.NEAR_BRANCH16: return None
-        n = s.lib.get(i.near_branch_target)
-        if not n or not n.endswith('@'): return None
-        full = ('ax', 'bx', 'cx', 'dx')
-        return n, {'LXMUL@': full, 'PCMP@': full, 'PADD@': full, 'PSUB@': full, 'LXLSH@': ('ax', 'cx', 'dx'),
-                   'LXRSH@': ('ax', 'cx', 'dx'), 'LXURSH@': ('ax', 'cx', 'dx'), 'SCOPY@': ('cx',)}.get(n.split('_', 1)[-1], ())
-
     # ================================================================ the functions
     def frame(s, a): return s.image[a:a + 3] in (b'\x55\x8b\xec', b'\x55\x89\xe5') or s.image[a:a + 1] == b'\xc8'
 
     def read(s, a, b):
         """(Fn or None, why not)"""
         try: return Fn(s, a, b), None
-        except NoDraft as x: return None, str(x)
+        except NotRead as x: return None, str(x)
         except Exception as x: return None, f'{type(x).__name__}: {x}'
 
     def find(s):
