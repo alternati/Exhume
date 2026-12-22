@@ -66,7 +66,7 @@ def recovered(d):
     import config
     dg = config.load(os.path.join(d, 'exhume.toml')).dgroup_para * 16
     for m in S:
-        o = fixups.fixups(open(os.path.join(d, 'obj', m[0] + '.OBJ'), 'rb').read()); base = {1: int(m[1], 16), 2: dg + int(m[3].split('-')[0], 16)}
+        o = fixups.fixups(open(os.path.join(d, 'objects', m[0] + '.OBJ'), 'rb').read()); base = {1: int(m[1], 16), 2: dg + int(m[3].split('-')[0], 16)}
         R['mods'].append((int(m[1], 16), int(m[2], 16) + 1, m))
         for f in o['fixups']:
             sp = 'call' if not f['rel'] else 'data' if f['frame'][0] == 1 else 'code'

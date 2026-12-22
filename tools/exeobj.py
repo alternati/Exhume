@@ -8,7 +8,7 @@ It reads [binary] exe, [toolchain] c_opts (the memory model) and the toolchain's
 headers; [binary] listing (IDA's) and dgroup_para when the project gives them, and nothing else.
 Written into DIR (default <build>/objects, deleted first):
 
-    obj/M<start>.OBJ     a module: _TEXT, _DATA, _BSS, their publics, externs and fixups
+    objects/M<start>.OBJ a module: _TEXT, _DATA, _BSS, their publics, externs and fixups
     modules.tsv          module, first and last byte in _TEXT, _DATA and _BSS, the switches its code
                          shows, and between which functions each of its limits could also lie
     functions.tsv        module, start, end, name, switches, note
@@ -97,9 +97,9 @@ class Program:
         s.doubts = []; s.trial = {}
 
     # ================================================================ the EXE and the library
-    def load(s):
-        if os.path.exists(s.out): shutil.rmtree(s.out)
-        os.makedirs(s.out)
+    def load(s, fresh=True):
+        if fresh and os.path.exists(s.out): shutil.rmtree(s.out)
+        os.makedirs(s.out, exist_ok=True)
         if s.cfg.dgroup_para is None: s.find_dgroup()
         s.r.write_config(); s.r.exe_facts(); s.r.tool('mapsmall.py')
         s.image = s.r.image; s.dg = s.r.dgroup * 16; s.rel = s.r.rel
@@ -1063,7 +1063,7 @@ class Program:
         s.given[n] = f'0000:{v:04X}'; return n
 
     def write(s):
-        d = os.path.join(s.out, 'obj'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+        d = os.path.join(s.out, 'objects'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
         s.nfix = 0; s.given = {}; s.names()
         code = defaultdict(list); data = []
         for r in s.refs:
@@ -1178,8 +1178,8 @@ class Program:
                          doubts={f'{k}, taken for a {t}': n for (k, t), n in sorted(c.items())}, listing=s.use_listing)
         json.dump(s.summary, W('summary.json'), indent=1)
 
-    def analyse(s):
-        s.load(); s.find(); s.pending = []; s.decided = []
+    def analyse(s, fresh=True):
+        s.load(fresh); s.find(); s.pending = []; s.decided = []
         s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
         return s
 

@@ -93,7 +93,13 @@ class Stage:
         c = s.P.summary; print(f"objects: {c['functions']} functions ({c['bytes']} bytes) in {c['modules']} modules, {c['fixups']} fixups, {c['variables']} variables, {c['strings']} strings")
 
     def need(s):
-        if not s.ready: s.step_objects()
+        """the analysis, for a step run by itself: with the switches an earlier run settled"""
+        if s.ready: return
+        t = os.path.join(s.out, 'trial.json'); s.P.analyse(fresh=False); s.ready = True
+        if os.path.exists(t):
+            s.P.trial = {int(a, 16): {tuple(x == '+' for x in c): v for c, v in d.items()} for a, d in json.load(open(t)).items()}
+            s.P.modules(s.cfg.c_opts)
+        s.P.write()
 
     def base_opts(s):
         """the project's switches without the ones a module decides"""
@@ -105,7 +111,7 @@ class Stage:
     def step_switches(s):
         s.need(); P = s.P; P.trial = {}; n = 0; t0 = time.time()
         def tried(want):
-            jobs = [((f.start, c), os.path.join(s.out, 'obj', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'))), s.opt['switches_budget']) for f, c in want]
+            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'))), s.opt['switches_budget']) for f, c in want]
             jobs.sort(key=lambda j: -(P.at[j[0][0]].end - j[0][0]))
             for (a, c), r in s.pool(jobs).items(): P.trial.setdefault(a, {})[c] = 0 if r['verdict'] == 'EXACT' else r['score']
             return len(jobs)
@@ -122,10 +128,10 @@ class Stage:
         s.need(); P = s.P; jobs = []
         for m in P.mods:
             o = s.opts(m.sw)
-            for f in m.fns: jobs.append((f.start, os.path.join(s.out, 'obj', m.name + '.OBJ'), f.name, o, s.opt['budget']))
+            for f in m.fns: jobs.append((f.start, os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, o, s.opt['budget']))
         jobs.sort(key=lambda j: -(P.at[j[0]].end - j[0])); t0 = time.time(); res = s.pool(jobs); s.fns = []
-        for d in ('src', 'targets', 'objc'): shutil.rmtree(os.path.join(s.out, d), ignore_errors=True)
-        for d in ('src', 'targets'): os.makedirs(os.path.join(s.out, d), exist_ok=True)
+        for d in ('src', 'targets', 'obj'): shutil.rmtree(os.path.join(s.out, d), ignore_errors=True)
+        for d in ('src', 'targets', 'obj'): os.makedirs(os.path.join(s.out, d), exist_ok=True)
         for m in P.mods:
             for f in m.fns:
                 r = res[f.start]; e = dict(name=f.name, start=f.start, end=f.end, module=m.name, opts=' '.join(s.opts(m.sw)), stem=f'F{f.start:04X}', note=f.note, **{k: r[k] for k in ('verdict', 'score', 'why', 'gotos', 'compiles')})
@@ -175,9 +181,29 @@ class Stage:
             return p, (True, '')
         with cf.ThreadPoolExecutor(os.cpu_count() or 2) as ex: return dict(ex.map(one, files))
 
+    def between(s, a):
+        """(address, bytes) of the data between the initial values function a copies and its strings"""
+        s.need(); P = s.P; v = {r.val for r in P.refs if r.fn == a and r.space == 'data' and r.val in P.values}
+        if not v: return None
+        end = max(x + P.values[x] for x in v); inside = {r.val for r in P.dref if any(x <= r.at - P.dg < x + P.values[x] for x in v)}
+        S = [r.val for r in P.refs if r.fn == a and r.val in P.strings and r.space == 'data'] + [x for x in inside if x in P.strings]
+        return (end, P.ds[end:min(S)]) if S and min(S) > end else None
+
     def step_judge(s):
         fns = s.load(); s.r.exe_facts(); src = {f['stem']: os.path.join(s.out, 'src', f['stem'] + '.C') for f in fns if f['verdict'] == 'EXACT'}
         res = s.judge(list(src.values()))
+        # alone in its file, a function has its locals' initial values right before its strings; in
+        # the original the rest of the file's data stands between. verify.py refuses that: judged
+        # again with those bytes, from the EXE, in between
+        again = {}
+        for f in fns:
+            p = src.get(f['stem'])
+            if p and res[p][1].startswith('verify'):
+                b = s.between(f['start'])
+                if b:
+                    with open(p, 'a', encoding='latin1') as o: o.write(f"\n/* the file's data between this function's: not its own */\nstatic unsigned char data_{b[0]:04X}[] = {{ {', '.join(map(str, b[1]))} }};\n")
+                    again[p] = f; f['filled'] = len(b[1])
+        res.update(s.judge(list(again)))
         for f in fns: f['match'], f['judge'] = res.get(src.get(f['stem']), (False, f['verdict']))
         s.save(); ok = [f for f in fns if f['match']]; size = lambda L: sum(f['end'] - f['start'] for f in L)
         print(f'judge: {len(ok)} of {len(fns)} functions match ({size(ok)} of {size(fns)} bytes, {100 * size(ok) / max(1, size(fns)):.1f}%); {sum(bool(f["gotos"]) for f in ok)} with goto')
