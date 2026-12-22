@@ -12,7 +12,9 @@ Steps, in order (all when none is named):
     decompile   every function of every object, under its module's switches
     judge       each C the decompiler calls exact, compiled by the project's toolchain (build.py), then
                 match.py and verify.py: a match is both. The decompiler's EXACT is only a candidate
-    control     the judge's own test: in each matching source two globals of one type change places
+    control     what sees a mistake: in each matching source two globals of one type change places; and
+                each matching function is done again from an object with a planted fault (a fixup
+                missing, invented, pointing to the next variable) or under one switch changed
     report      report.md and report.json
 
 It reads the EXE, the listing when there is one, exhume.toml, the toolchain, and nothing of the
@@ -24,11 +26,12 @@ project's own (C sources, target tables, symbols.tsv). Everything goes to [exe2c
                             the environment's EXHUME_DECOMPILER wins. It is not part of Exhume
     out = "build/exe2c"
     budget = 400            compiles a function may take; switches_budget = 40 while trying switches
+    faults = 60             matching functions the control plants faults in, evenly spread; 0: all
 The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.md has the rest."""
 import json, os, re, shutil, sys, time
 import concurrent.futures as cf, multiprocessing as mp
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, exeobj
+import config, exeobj, fixups
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'control', 'report')
 
@@ -63,7 +66,7 @@ def _run(job):
 class Stage:
     def __init__(s, path, listing=True, rules=exeobj.RULES):
         import tcc101
-        s.path = path; s.cfg = config.load(path); o = s.cfg.raw.get('exe2c', {}); s.opt = dict(budget=400, switches_budget=40); s.opt.update(o)
+        s.path = path; s.cfg = config.load(path); o = s.cfg.raw.get('exe2c', {}); s.opt = dict(budget=400, switches_budget=40, faults=60); s.opt.update(o)
         root = s.cfg.root
         d = os.environ.get('EXHUME_DECOMPILER') or o.get('decompiler')
         if not d: sys.exit('exe2c: no decompiler: [exe2c] decompiler, or EXHUME_DECOMPILER')
@@ -99,7 +102,7 @@ class Stage:
         if os.path.exists(t):
             s.P.trial = {int(a, 16): {tuple(x == '+' for x in c): v for c, v in d.items()} for a, d in json.load(open(t)).items()}
             s.P.modules(s.cfg.c_opts)
-        s.P.write()
+        s.P.write(); s.symbols()
 
     def base_opts(s):
         """the project's switches without the ones a module decides"""
@@ -130,6 +133,11 @@ class Stage:
             o = s.opts(m.sw)
             for f in m.fns: jobs.append((f.start, os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, o, s.opt['budget']))
         jobs.sort(key=lambda j: -(P.at[j[0]].end - j[0])); t0 = time.time(); res = s.pool(jobs); s.fns = []
+        # a number of the objects' doubts that the C makes a pointer of is an address: once more so
+        flip = {k for k, r in res.items() if r['verdict'] == 'EXACT' and s.P.is_address(k, s.numbers(r['text']))}
+        if flip:
+            P.write(); s.symbols(); again = s.pool([j for j in jobs if j[0] in flip]); print(f'decompile: {len(flip)} functions again with an address that was a number')
+            res.update({k: r for k, r in again.items() if r['verdict'] == 'EXACT'})
         for d in ('src', 'targets', 'obj'): shutil.rmtree(os.path.join(s.out, d), ignore_errors=True)
         for d in ('src', 'targets', 'obj'): os.makedirs(os.path.join(s.out, d), exist_ok=True)
         for m in P.mods:
@@ -184,8 +192,16 @@ class Stage:
     def judge(s, files):
         """{path: (match, why)}: each source built by build.py, then match.py and verify.py"""
         if not files: return {}
-        s.r.tool('build.py', *files, '--batch', '12', check=False)
+        # no object of an earlier build is judged in the place of one that was not built
+        obj = lambda p: os.path.join(s.out, 'obj', os.path.splitext(os.path.basename(p))[0])
+        for p in files: shutil.rmtree(obj(p), ignore_errors=True)
+        b = s.r.tool('build.py', *files, '--batch', '12', check=False)
+        if not any(os.path.exists(os.path.join(obj(p), os.path.basename(obj(p)) + '.OBJ')) for p in files): sys.exit('exe2c: build.py built nothing: ' + (b.stdout + b.stderr)[-600:])
         def one(p):
+            if not os.path.exists(os.path.join(obj(p), os.path.basename(p)[:-2] + '.OBJ')): return p, (False, 'build: no object')
+            # verify.py takes a name it does not know as a new one: here every name has its address already
+            new = [n for n in fixups.fixups(open(os.path.join(obj(p), os.path.basename(p)[:-2] + '.OBJ'), 'rb').read())['ext'] if n and n not in s.P.given]
+            if new: return p, (False, 'verify: a name without an address: ' + ' '.join(new))
             m = s.r.tool('match.py', p, '--no-build', check=False); last = lambda t, n: ' / '.join(x.strip() for x in [l for l in t.strip().splitlines() if l.strip()][-n:]) or 'no output'
             if 'WHOLE SEGMENT MATCHES' not in m.stdout: return p, (False, 'match: ' + last(m.stdout + m.stderr, 1))
             v = s.r.tool('verify.py', p, check=False)
@@ -202,7 +218,7 @@ class Stage:
         return (end, P.ds[end:min(S)]) if S and min(S) > end else None
 
     def step_judge(s):
-        fns = s.load(); s.r.exe_facts(); src = {f['stem']: os.path.join(s.out, 'src', f['stem'] + '.C') for f in fns if f['verdict'] == 'EXACT'}
+        s.need(); fns = s.load(); src = {f['stem']: os.path.join(s.out, 'src', f['stem'] + '.C') for f in fns if f['verdict'] == 'EXACT'}
         res = s.judge(list(src.values()))
         # alone in its file, a function has its locals' initial values right before its strings; in
         # the original the rest of the file's data stands between. verify.py refuses that: judged
@@ -217,14 +233,24 @@ class Stage:
                     again[p] = f; f['filled'] = len(b[1])
         res.update(s.judge(list(again)))
         for f in fns: f['match'], f['judge'] = res.get(src.get(f['stem']), (False, f['verdict']))
+        # no check of the bytes sees an address the objects lack a fixup for: the C has it as a number,
+        # and the bytes are the same. A number made a pointer, where the program has data, gives it away
+        for f in fns: f['numbers'] = s.numbers(open(src[f['stem']], encoding='latin1').read()) if f['match'] else []
         s.save(); ok = [f for f in fns if f['match']]; size = lambda L: sum(f['end'] - f['start'] for f in L)
         print(f'judge: {len(ok)} of {len(fns)} functions match ({size(ok)} of {size(fns)} bytes, {100 * size(ok) / max(1, size(fns)):.1f}%); {sum(bool(f["gotos"]) for f in ok)} with goto')
+        for f in ok:
+            if f['numbers']: print(f"  matches with an address written as a number: {f['name']}: {' '.join(f'{x:04X}' for x in f['numbers'])}")
         for f in fns:
             if f['verdict'] == 'EXACT' and not f['match']: print(f"  exact for the decompiler, refused: {f['name']}: {f['judge']}")
 
+    def numbers(s, t):
+        """the numbers a source makes a near or far pointer into DGROUP of"""
+        v = {int(x, 0) for x in re.findall(r'\*\)\s*\(?(0x[0-9A-Fa-f]+|[0-9]+)\b', t)}
+        return sorted(x for x in v if s.P.c0_data <= x < s.P.bss_end)
+
     # ---------------------------------------------------------------- control
     def step_control(s):
-        fns = s.load(); s.r.exe_facts(); d = os.path.join(s.out, 'control'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d); files = {}; none = 0
+        s.need(); fns = s.load(); d = os.path.join(s.out, 'control'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d); files = {}; none = 0
         for f in fns:
             if not f.get('match'): continue
             t = open(os.path.join(s.out, 'src', f['stem'] + '.C'), encoding='latin1').read(); kinds = {}
@@ -237,6 +263,40 @@ class Stage:
         json.dump(dict(tried=len(files), accepted=len(ok), match=by['match'], verify=by['verify'], none=none), open(os.path.join(s.out, 'control.json'), 'w'))
         print(f'control: {len(files)} sources with two globals exchanged: {by["match"]} refused by match.py, {by["verify"]} by verify.py, {len(ok)} accepted; {none} matching functions have no two globals of one type')
         if ok: sys.exit('control: accepted: ' + ' '.join(os.path.basename(p) for p in ok))
+        M = [f for f in fns if f.get('match')]; n = s.opt['faults']; s.faults(M[::max(1, -(-len(M) // n))] if n else M, d)
+
+    def faults(s, fns, d):
+        """the planted faults, and which check sees each: the decompiler (it finds no C that gives the
+        object back), match.py, verify.py, or none"""
+        s.need(); P = s.P; jobs = []; what = {}; byname = {m.name: m for m in P.mods}
+        for f in fns:
+            F = P.at[f['start']]; o = s.opts(F.module.sw)
+            for k in P.FAULTS:
+                x = P.fault(F, k)
+                if not x: continue
+                p = os.path.join(d, f"{f['stem']}-{k}.OBJ"); open(p, 'wb').write(x[0]); what[f['stem'], k] = x[1]
+                jobs.append(((f['stem'], k), p, F.name, o, s.opt['switches_budget']))
+            for x, n in (('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z')):
+                jobs.append(((f['stem'], n), os.path.join(s.out, 'objects', F.module.name + '.OBJ'), F.name, s.opts(dict(F.module.sw, **{x: not F.module.sw.get(x)})), s.opt['switches_budget']))
+                what[f['stem'], n] = ' '.join(jobs[-1][3])
+        res = s.pool(jobs); by = {f['stem']: f for f in fns}; seen = {}; files = {}
+        for (st, k), p, name, o, _ in jobs:
+            r = res[st, k]
+            if r['verdict'] != 'EXACT': seen[st, k] = 'the decompiler'; continue
+            # under another switch the C is judged as the file it claims to be
+            e = dict(by[st], opts=' '.join(o)); q = s.source(e, r['text'], os.path.join('control', k.strip('-'))); files[q] = (st, k)
+        # one directory after another: the objects are named by the source's stem
+        for k in sorted({k for _, k in files.values()}):
+            L = [q for q, x in files.items() if x[1] == k]
+            for q, (ok, why) in s.judge(L).items(): seen[files[q]] = why.split(':')[0] + '.py' if not ok else 'the search for numbers' if s.numbers(open(q, encoding='latin1').read()) and not by[files[q][0]].get('numbers') else 'none'
+        n = {}
+        for (st, k), x in seen.items(): n.setdefault(k, {}).setdefault(x, []).append(st)
+        json.dump({k: {x: sorted(v) for x, v in d.items()} for k, d in n.items()}, open(os.path.join(s.out, 'faults.json'), 'w'), indent=1)
+        with open(os.path.join(s.out, 'faults.tsv'), 'w') as o:
+            o.write('# function\tfault\twhat was planted\tseen by\n')
+            for (st, k), x in sorted(seen.items()): o.write(f'{st}\t{k}\t{what[st, k]}\t{x}\n')
+        for k in (*P.FAULTS, '-G', '-O', '-N', '-k-', '-Z'):
+            if k in n: print(f'  {"fixup " + k if k[0] != "-" else k + " changed":18} {sum(map(len, n[k].values())):4d} functions: ' + ', '.join(f'{len(v)} {"seen by " + x if x != "none" else "not seen"}' for x, v in sorted(n[k].items())))
 
     # ---------------------------------------------------------------- report
     def step_report(s):
@@ -251,6 +311,11 @@ class Stage:
             if l[0] != '#': m, a, b, n, o, u = l.rstrip('\n').split('\t'); L.append(f'| {m} | {a} | {b} | {n} | {" ".join(s.base_opts() + o.split())} | {u} |')
         c = os.path.join(s.out, 'control.json')
         if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."]
+        L[len(L):] = ['', 'Matching functions with an address written as a number: ' + (', '.join(f['name'] for f in A if f.get('numbers')) or 'none') + '.']
+        c = os.path.join(s.out, 'faults.json')
+        if os.path.exists(c):
+            c = json.load(open(c)); cols = ('the decompiler', 'match.py', 'verify.py', 'the search for numbers', 'none'); L += ['', 'Faults planted in the matching functions, and what sees them:', '', '| fault | functions | the decompiler | match.py | verify.py | the search for numbers | nothing |', '|---|---|---|---|---|---|---|']
+            L += [f"| {'fixup ' + k if k[0] != '-' else k + ' changed'} | {sum(map(len, v.values()))} | " + ' | '.join(str(len(v.get(x, []))) for x in cols) + ' |' for k, v in c.items()]
         L += ['', '| function | module | bytes | result | bytes that differ | why |', '|---|---|---|---|---|---|']
         for f in fns:
             what = 'match' if f.get('match') else 'refused' if f['verdict'] == 'EXACT' else f['verdict'].lower()

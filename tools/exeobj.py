@@ -572,6 +572,7 @@ class Program:
             return j.op_count and any(j.op_kind(k) == OpKind.REGISTER and j.op_register(k) == R.DS for k in range(j.op_count)) and j.mnemonic in (M.PUSH, M.MOV)
         C = f.code; J = lambda k: C[k][0] if 0 <= k < len(C) else None
         a, b = J(n - 1), J(n + 1)
+        if b is not None and b.flow_control == FC.UNCONDITIONAL_BRANCH: b = next((x for x, _ in C if x.ip == b.near_branch_target), None)     # a tail the compiler shares
         if i.mnemonic == M.MOV and i.op0_kind == OpKind.MEMORY:
             # mov [x],imm; mov [x+2],ds
             after = []; q = n + 1
@@ -794,7 +795,7 @@ class Program:
     def split_data(s):
         """s.vars: addresses of variables; s.strings {address: length}. A string is only pointed to,
         once, reads as text, and comes in the order of the functions"""
-        direct = {r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed') and s.mine(r.val)}
+        s.strides(); direct = {r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed') and s.mine(r.val)} - set(s.early)
         point = defaultdict(list)
         for r in s.refs + s.dref:
             if r.space == 'data' and r.form in ('imm', 'pointer') and s.mine(r.val): point[r.val].append(r)
@@ -839,44 +840,49 @@ class Program:
     def all_text(s, v, end):
         """is [v, end) of the data nothing but strings end to end (and what aligns the next file, or
         that file's first variables, which begin at an even place)? An empty text or one of a single
-        character is as likely the first word of a table: from there on it must be all text"""
-        p = v; first = True; short = s.text(v) <= 2
+        character is as likely the first word of a table: from there on it must be all text, and
+        not mostly zeros"""
+        p = v; first = True; short = s.text(v) <= 2; empty = n = 0
         while p < end:
             t = s.text(p)
             if not t: return not first and (p == end - 1 and p % 2 == 1 if short else p % 2 == 0)
-            p += t; first = False
-        return True
+            p += t; first = False; n += 1; empty += t == 1
+        return not short or n < 3 or empty * 2 <= n
 
     def pair_up(s):
         """the second word of a long or far pointer has no name of its own: it is the first's + 2"""
-        s.halves = set(); s.early = {}
+        s.halves = set()
         if 'pairs' in s.rules: s.pairs()
         if 'records' in s.rules: s.records()
 
-    def records(s):
-        """an array's index is scaled by the size of an element, so an address less than one element
-        after an array's, indexed by the same scale, is a member of the element: name + offset"""
-        size = defaultdict(set)
-        for f in s.fns:
-            sc = s.scales(f) if f.fn else {}
-            for r in s.refs:
-                if r.fn == f.start and r.form == 'indexed' and r.space == 'data': size[r.val].add(sc.get(r.ip, 1))
-        last = None
-        for v in sorted(size):
-            if v not in s.vars: continue
-            S = max(size[v])
-            if last and v - last[0] < last[1] and last[1] in size[v] and (v < s.lib_data) == (last[0] < s.lib_data): s.halves.add(v); s.vars.discard(v)
-            else: last = (v, S) if S > 1 else None
+    def strides(s):
+        """s.stride: {address: the scales of the indexes it is used with}. s.early: {address: array}"""
+        size = s.stride = defaultdict(set); s.early = {}; byfn = defaultdict(list)
+        for r in s.refs:
+            if r.form == 'indexed' and r.space == 'data': byfn[r.fn].append(r)
+        for a, rs in byfn.items():
+            sc = s.scales(s.at[a]) if s.at[a].fn else {}
+            for r in rs: size[r.val].add(sc.get(r.ip, 1))
+        if 'records' not in s.rules: return
         # `tab[i - 2]` has the array's address less two elements in the instruction. Where that lies in
         # a text something points to, and an array of the same scale begins a few elements on, no
         # variable begins there
         texts = [(r.val, s.text(r.val)) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val) > 1]
         for v in sorted(size):
+            S = max(size[v]); w = next((v + k * S for k in range(1, 9) if S in size.get(v + k * S, ())), None)
+            if v not in s.early and S > 1 and w and any(a < v < a + n for a, n in texts):
+                s.early[v] = w
+                if S >= 4 and v + 2 in size: s.early[v + 2] = w
+
+    def records(s):
+        """an array's index is scaled by the size of an element, so an address less than one element
+        after an array's, indexed by the same scale, is a member of the element: name + offset"""
+        size = s.stride; last = None
+        for v in sorted(size):
+            if v not in s.vars: continue
             S = max(size[v])
-            w = next((v + k * S for k in range(1, 9) if v + k * S in s.vars and S in size.get(v + k * S, ())), None)
-            if v in s.vars and S > 1 and w and any(a < v < a + n for a, n in texts):
-                s.vars.discard(v); s.early[v] = w
-                if v + 2 in s.halves: s.halves.discard(v + 2); s.early[v + 2] = w
+            if last and v - last[0] < last[1] and last[1] in size[v] and (v < s.lib_data) == (last[0] < s.lib_data): s.halves.add(v); s.vars.discard(v)
+            else: last = (v, S) if S > 1 else None
 
     def scales(s, f):
         """{instruction: what divides the value of its base register}, for the DS operands"""
@@ -1106,6 +1112,16 @@ class Program:
             b = s.module_object(m, code[m.name], [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]])
             open(os.path.join(d, m.name + '.OBJ'), 'wb').write(b)
         s.tables()
+
+    def is_address(s, a, values):
+        """function a uses these numbers as pointers: the doubts about them settled; were there any?"""
+        n = 0
+        for d in s.doubts:
+            if d['fn'] != a or d['kind'] != 'address or number' or d['taken'] != 'number' or d['val'] not in values: continue
+            f = s.at[a]; i = next(i for i, c in f.code if i.ip <= d['at'] < i.ip + i.len)
+            d['taken'], d['why'] = 'address', 'the decompiler makes a pointer of it'; n += 1
+            s.refs.append(Ref(d['at'], d['val'], 'data', 'imm', False, d['why'], a, i.ip))
+        return n
 
     # ---- the control: faults planted in the object of one function's module
     FAULTS = ('missing', 'invented', 'elsewhere')
