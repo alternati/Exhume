@@ -147,12 +147,23 @@ class Stage:
         mine = e['name'].lstrip('_').lower()
         def decl(m): return m.group(0) if m.group(2).lower() == mine else m.group(1).rstrip() + ';'
         text = re.sub(r'^([^\n{};/#]*?\b(\w+)\s*\([^{};]*\))\s*\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}[^\n]*$', decl, text, flags=re.M)
+        text = s.literals(text)
         head = f"/* target: {e['stem']} */\n/* opts: {e['opts']} */\n/* {e['name']}: recovered by tools/exe2c.py */\n"
         p = os.path.join(s.out, src, e['stem'] + '.C'); os.makedirs(os.path.dirname(p), exist_ok=True)
         open(p, 'w', encoding='latin1').write(head + text)
         pub = e['name'][1:] if e['name'].startswith('_') else e['name']
         s.r.write_table(e['stem'], s.r.hdr + e['start'], e['end'] - e['start'], e['start'], [(0, pub)], 'one function, found by tools/exeobj.py')
         return p
+
+    def literals(s, text):
+        """a string the decompiler wrote as a piece of the variable before it (`&g_1234[56]`), as the
+        string it is for exeobj.py: the bytes of the code are the same, those of the data are not"""
+        S = s.P.strings; chars = set(re.findall(r'^extern (?:unsigned |signed )?char g_([0-9A-F]{4})\[', text, re.M))
+        def one(m):
+            v = int(m.group(1), 16) + int(m.group(2), 0)
+            if m.group(1) not in chars or v not in S: return m.group(0)
+            return '"' + ''.join(chr(c) if 32 <= c < 127 and c not in b'"\\?' else '\\%03o' % c for c in s.P.ds[v:v + S[v] - 1]) + '"'
+        return re.sub(r'&g_([0-9A-F]{4})\[(\d+|0x[0-9A-Fa-f]+)\]', one, text)
 
     def symbols(s):
         """every name of the objects with its address: from exeobj.py, not from the C"""
