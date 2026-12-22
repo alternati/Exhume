@@ -158,11 +158,12 @@ class Stage:
     def literals(s, text):
         """a string the decompiler wrote as a piece of the variable before it (`&g_1234[56]`), as the
         string it is for exeobj.py: the bytes of the code are the same, those of the data are not"""
-        S = s.P.strings; chars = set(re.findall(r'^extern (?:unsigned |signed )?char g_([0-9A-F]{4})\[', text, re.M))
+        S = s.P.strings; quoted = lambda v: '"' + ''.join(chr(c) if 32 <= c < 127 and c not in b'"\\?' else '\\%03o' % c for c in s.P.ds[v:v + S[v] - 1]) + '"'
+        chars = set(re.findall(r'^extern (?:unsigned |signed )?char g_([0-9A-F]{4})\[', text, re.M))
         def one(m):
             v = int(m.group(1), 16) + int(m.group(2), 0)
             if m.group(1) not in chars or v not in S: return m.group(0)
-            return '"' + ''.join(chr(c) if 32 <= c < 127 and c not in b'"\\?' else '\\%03o' % c for c in s.P.ds[v:v + S[v] - 1]) + '"'
+            return quoted(v)
         return re.sub(r'&g_([0-9A-F]{4})\[(\d+|0x[0-9A-Fa-f]+)\]', one, text)
 
     def symbols(s):

@@ -818,17 +818,18 @@ class Program:
 
     def all_text(s, v, end):
         """is [v, end) of the data nothing but strings end to end (and what aligns the next file, or
-        that file's first variables, which begin at an even place)?"""
-        p = v; first = True
+        that file's first variables, which begin at an even place)? An empty text or one of a single
+        character is as likely the first word of a table: from there on it must be all text"""
+        p = v; first = True; short = s.text(v) <= 2
         while p < end:
             t = s.text(p)
-            if not t: return not first and p % 2 == 0
+            if not t: return not first and (p == end - 1 and p % 2 == 1 if short else p % 2 == 0)
             p += t; first = False
         return True
 
     def pair_up(s):
         """the second word of a long or far pointer has no name of its own: it is the first's + 2"""
-        s.halves = set()
+        s.halves = set(); s.early = {}
         if 'pairs' in s.rules: s.pairs()
         if 'records' in s.rules: s.records()
 
@@ -846,6 +847,16 @@ class Program:
             S = max(size[v])
             if last and v - last[0] < last[1] and last[1] in size[v] and (v < s.lib_data) == (last[0] < s.lib_data): s.halves.add(v); s.vars.discard(v)
             else: last = (v, S) if S > 1 else None
+        # `tab[i - 2]` has the array's address less two elements in the instruction. Where that lies in
+        # a text something points to, and an array of the same scale begins a few elements on, no
+        # variable begins there
+        texts = [(r.val, s.text(r.val)) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val) > 1]
+        for v in sorted(size):
+            S = max(size[v])
+            w = next((v + k * S for k in range(1, 9) if v + k * S in s.vars and S in size.get(v + k * S, ())), None)
+            if v in s.vars and S > 1 and w and any(a < v < a + n for a, n in texts):
+                s.vars.discard(v); s.early[v] = w
+                if v + 2 in s.halves: s.halves.discard(v + 2); s.early[v + 2] = w
 
     def scales(s, f):
         """{instruction: what divides the value of its base register}, for the DS operands"""
@@ -1065,9 +1076,8 @@ class Program:
     def write(s):
         d = os.path.join(s.out, 'objects'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
         s.nfix = 0; s.given = {}; s.names()
-        code = defaultdict(list); data = []
-        for r in s.refs:
-            code[s.at[r.fn].module.name].append(r)
+        code = defaultdict(list)
+        for r in s.refs: code[s.at[r.fn].module.name].append(r)
         for m in s.mods:
             b = s.module_object(m, code[m.name], [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]])
             open(os.path.join(d, m.name + '.OBJ'), 'wb').write(b)
@@ -1084,6 +1094,7 @@ class Program:
         def target(r):
             """(frame, (method, index), the value the bytes hold) for an address"""
             v = r.val
+            if r.form == 'indexed' and v in s.early: return DS, (2, E(s.name_of[s.early[v]])), (v - s.early[v]) & 0xFFFF
             if r.space == 'code':
                 if m.start <= v < m.end: return CS, (0, 1), v - m.start
                 return CS, (2, E(s.func(v))), 0
