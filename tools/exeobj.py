@@ -152,12 +152,14 @@ class Program:
         for off, size, what, objb in s.r.library_modules(): s.place(off, what, objb)
         s.found_by = {'mapsmall': len(s.libmods)}
         # every module of the C and mathematics libraries, by the names it defines in its code
-        s.index = defaultdict(list); s.bysize = defaultdict(list)
+        s.index = defaultdict(list); s.bysize = defaultdict(list); holds = {}
         for lib in (f'C{s.model.upper()}.LIB', f'MATH{s.model.upper()}.LIB'):
             d = open(s.r.lib_file(lib), 'rb').read(); page = w16(d, 1) + 3; p = page
             while p < len(d) and d[p] == 0x80:
                 name, segs, data, mask, end = omf.module_masked(d, p); objb = d[p:end]
                 ci = next((i for i, g in enumerate(segs, 1) if s.cfg.is_code_class(g[1]) and g[2]), None)
+                for n, (sg, a) in omf.publics(objb).items():
+                    if sg and segs[sg - 1][0] in ('_DATA', '_BSS'): holds.setdefault(n, (a, segs[sg - 1][2], sg, omf.publics(objb)))
                 if ci:
                     m = (f'{lib}:{name}', objb, bytes(data[ci]), bytes(mask[ci]))
                     s.bysize[len(m[2])].append(m)
@@ -171,6 +173,18 @@ class Program:
         def key(n): return (not n.startswith('N_'), not n.endswith('@'), len(n), n)
         s.lib = {a: min(ns, key=key) for a, ns in s.libcode.items()}
         s.libspans = sorted((a, a + v[0]) for a, v in s.libmods.items())
+        # the library's variables: a name one module uses gives the place of the module that defines
+        # it, and so of the others there; what lies outside those has no name
+        s.ranges = []
+        for v, n in sorted(s.libdata.items()):
+            if n not in holds: continue
+            a, size, sg, pubs = holds[n]; b = v - a
+            if (b, b + size) in s.ranges: continue
+            s.ranges.append((b, b + size))
+            for p, (g, o) in pubs.items():
+                if g == sg: s.libdata.setdefault(b + o, p)
+        for off, (_, _, segs, o) in s.libmods.items():
+            s.ranges += [(b, b + n) for g, (b, n) in segs.items() if g in ('_DATA', '_BSS') and n]
         s.regions()
 
     def fits(s, m, at):
@@ -237,9 +251,9 @@ class Program:
     def mine(s, v): return s.user_data(v) or s.user_bss(v)
     def lib_place(s, v):
         """(name, offset in it) of an address in the library's data, or None"""
-        k = [a for a in s.libdata if a <= v]
-        if not k or s.mine(v): return None
-        a = max(k); return s.libdata[a], v - a
+        if s.mine(v): return None
+        r = next(((x, y) for x, y in s.ranges if x <= v < y), (v, v + 1)); k = [a for a in s.libdata if r[0] <= a <= v]
+        return (s.libdata[max(k)], v - max(k)) if k else None
 
     def headers(s):
         """{function: [is the parameter a pointer?]} from the prototypes of the toolchain's headers"""
@@ -340,6 +354,11 @@ class Program:
             if f.fn: s.classes(f)
         if 'use' in s.rules: s.params()
         for f in s.fns: s.fn_refs(f)
+        # what a stack check compares SP with has one name for the compiler
+        for f in s.fns:
+            for i, c in f.code[:12]:
+                if i.mnemonic == M.CMP and i.op0_kind == OpKind.MEMORY and i.op1_kind == OpKind.REGISTER and i.op1_register == R.SP and i.memory_base == R.NONE:
+                    s.libdata[i.memory_displacement] = {'s': '___brklvl', 'c': '__stklen'}[s.model]; break
         s.sure = {r.val for r in s.refs if r.space == 'data' and r.sure}
         for f, i, at, v, form in s.pending:
             if form == 'indexed': s.decide(f, i, at, v, form)
