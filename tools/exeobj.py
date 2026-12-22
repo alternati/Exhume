@@ -1,0 +1,1118 @@
+"""From a stripped small- or compact-model Turbo C++ 1.01 EXE to the objects it was linked from: one
+OBJ for each module found, with the module's functions, data, fixups and names, as a decompiler
+that works from objects wants them (tools/exe2c.py joins the two).
+
+    python3 tools/exeobj.py [--config PATH] [--no-listing] [--out DIR]
+
+It reads [binary] exe, [toolchain] c_opts (the memory model) and the toolchain's libraries and
+headers; [binary] listing (IDA's) and dgroup_para when the project gives them, and nothing else.
+Written into DIR (default <build>/objects, deleted first):
+
+    obj/M<start>.OBJ     a module: _TEXT, _DATA, _BSS, their publics, externs and fixups
+    modules.tsv          module, first and last byte in _TEXT, _DATA and _BSS, the switches its code
+                         shows, and between which functions each of its limits could also lie
+    functions.tsv        module, start, end, name, switches, note
+    names.tsv            every name given: address, how many instructions hold it, what it is
+    doubts.tsv           each value that could be an address or a number, a string or a variable:
+                         where it is, what it was taken for, and why
+    summary.json         the counts of all these
+
+What a stripped EXE still says, and what is made of it:
+
+functions   mapsmall.py's (a descent from the entry, calls, `push bp; mov bp,sp`), the listing's
+            procs, and what stands between two functions of the compiler: it leaves no byte there.
+library     mapsmall.py's modules, then the ones their own fixups lead to (a library module names
+            the functions it calls and the variables it uses: at each such place of the EXE is the
+            address), and the ones that fill exactly what is left between two of them: the linker
+            puts modules end to end. The library's variables get their names in the same way.
+addresses   a relocation marks a segment, never an offset. The offset of a direct operand is an
+            address. So is a constant the compiler wrote as a word though it fits in a byte: with
+            no fixup it writes the byte. In far data an address goes with DS (`push ds; mov ax,X;
+            push ax`). In near data it is seen by its use: what the constant is loaded into is
+            used as a pointer, or passed where the callee, or the toolchain's header, has one.
+strings     the compiler puts a file's strings after all its initialised variables, end to end, in
+            the order the file has them. So strings come in the order of the functions using them,
+            and a variable between two strings means two files.
+modules     besides that: a switch is a file's, so two functions that show different ones are of two
+            files, and a zero byte that only aligns the next string is a file's end.
+
+Names: _sub_1XXXX and _g_XXXX (capitals and no underscore for a pascal function), the library's own
+where it is the library's. A string has no name.
+
+Limits: one code segment for all the C files (small, compact), near calls. Two files side by side
+with the same switches, no strings and no variable between them are taken for one."""
+import bisect, glob, json, os, re, shutil, struct, sys
+from collections import Counter, defaultdict
+here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
+import config, omf, fixups as omffix, rebuild
+from cfunc import Fn, NoDraft, WORD, LOW, HIGH
+from context_omf import make_record, index
+from iced_x86 import Decoder, Code, FlowControl, Mnemonic as M, OpKind, Register as R
+
+FC = FlowControl
+BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
+IMM16 = (OpKind.IMMEDIATE16,)
+SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
+RULES = ('closure', 'fill', 'gaps', 'use', 'headers', 'data', 'pairs', 'pad', 'lonely')
+
+
+def w16(b, a): return struct.unpack_from('<H', b, a)[0]
+
+
+class Ref:
+    """a word of the EXE that is an address (or may be): at (image offset), val, space ('data',
+    'code', 'seg', 'num'), form, sure, why, fn (start of its function, None in data), ip"""
+    __slots__ = ('at', 'val', 'space', 'form', 'sure', 'why', 'fn', 'ip', 'size', 'name', 'add', 'loc')
+
+    def __init__(s, at, val, space, form, sure, why, fn=None, ip=None, size=0, name=None, add=0, loc=1):
+        s.at, s.val, s.space, s.form, s.sure, s.why, s.fn, s.ip, s.size = at, val, space, form, sure, why, fn, ip, size
+        s.name, s.add, s.loc = name, add, loc
+
+
+class Function:
+    __slots__ = ('start', 'end', 'name', 'fn', 'note', 'framed', 'code', 'code_end', 'pascal', 'sw', 'signs', 'module')
+
+    def __init__(s, start, end, fn, note, framed):
+        s.start, s.end, s.fn, s.note, s.framed = start, end, fn, note, framed
+        s.code, s.code_end, s.pascal, s.sw, s.signs, s.module, s.name = [], end, 0, {}, {}, None, None
+
+
+class Module:
+    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why')
+
+    def __init__(s, fns):
+        s.fns = fns; s.start, s.end = fns[0].start, fns[-1].end; s.name = f'M{s.start:04X}'
+        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''
+
+
+class Program:
+    def __init__(s, path, out=None, listing=True, rules=RULES):
+        s.r = rebuild.Rebuild(path); s.cfg = s.r.cfg; s.rules = rules
+        s.out = os.path.abspath(out) if out else os.path.join(s.r.root, s.cfg.build, 'objects')
+        s.r.out = s.out; s.r.dcfg_path = os.path.join(s.out, 'exhume.toml')
+        s.use_listing = listing and bool(s.cfg.raw.get('binary', {}).get('listing')) and os.path.exists(s.cfg.listing or '')
+        m = re.search(r'-m([tsmclh])', s.cfg.c_opts); s.model = m.group(1) if m else 's'
+        if s.model not in 'sc': sys.exit(f'exeobj: the {s.model} model is not handled: small and compact only')
+        s.far_data = s.model == 'c'
+        s.doubts = []; s.trial = {}
+
+    # ================================================================ the EXE and the library
+    def load(s):
+        if os.path.exists(s.out): shutil.rmtree(s.out)
+        os.makedirs(s.out)
+        if s.cfg.dgroup_para is None: s.find_dgroup()
+        s.r.write_config(); s.r.exe_facts(); s.r.tool('mapsmall.py')
+        s.image = s.r.image; s.dg = s.r.dgroup * 16; s.rel = s.r.rel
+        # the segments a relocation names above _TEXT: _TEXT ends at the first
+        s.text_end = s.r.seg_end(0)
+        s.base = 0x10000; s.procs = {}
+        if s.use_listing:
+            import listing
+            s.lst = listing.walk(config.Config(s.r.dcfg_path)); s.base = s.lst.base; s.procs = s.lst.procs
+        s.library(); s.headers()
+
+    def find_dgroup(s):
+        """C0 begins with `mov dx,DGROUP`"""
+        e = s.cfg.exe; hdr = w16(e, 8) * 16; ent = hdr + w16(e, 0x16) * 16 + w16(e, 0x14)
+        if e[ent] != 0xBA: sys.exit('exeobj: the entry is not C0\'s: give [binary] dgroup_para')
+        s.cfg.dgroup_para = w16(e, ent + 1); s.cfg.raw.setdefault('binary', {})['dgroup_para'] = s.cfg.dgroup_para
+
+    def place(s, off, what, objb):
+        """a library module whose code is at off: its publics' and externs' addresses"""
+        o = omffix.fixups(objb)
+        ci = next(i for i, g in enumerate(o['segs']) if g and s.cfg.is_code_class(g[1]) and g[2])
+        size = o['segs'][ci][2]; bases = defaultdict(Counter); code = {}; data = {}
+        for n, (sg, a) in o['pubs'].items():
+            if sg == ci: code.setdefault(off + a, []).append(n)
+        for f in o['fixups']:
+            if f['seg'] != ci or f['loc'] not in (1, 5): continue
+            at = off + f['off']; held = w16(o['data'][ci], f['off']); v = w16(s.image, at); m, t = f['target']
+            if not f['rel']: v = (v + f['off'] + 2 + off) & 0xFFFF
+            v = (v - held - f['disp']) & 0xFFFF
+            if m == 2:
+                near = f['frame'] and f['frame'][0] == 1          # through a group: data
+                if f['rel'] and near: data.setdefault(v, o['ext'][t])
+                elif not f['rel']: code.setdefault(v, []).append(o['ext'][t])
+            elif m == 0 and f['rel']: bases[t][v] += 1
+        segs = {}
+        for t, c in bases.items():
+            name, cls, n = o['segs'][t]; b = c.most_common(1)[0][0]; segs[name] = (b, n)
+            if not s.cfg.is_code_class(cls):
+                for p, (sg, a) in o['pubs'].items():
+                    if sg == t: data[b + a] = p
+        s.libmods[off] = (size, what, segs, o)
+        for a, ns in code.items():
+            for n in ns: s.libcode.setdefault(a, set()).add(n)
+        for a, n in data.items(): s.libdata.setdefault(a, n)
+        for n, (sg, a) in o['pubs'].items(): s.libpubs.add(n)
+        return code
+
+    def library(s):
+        s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set()
+        for off, size, what, objb in s.r.library_modules(): s.place(off, what, objb)
+        s.found_by = {'mapsmall': len(s.libmods)}
+        # every module of the C and mathematics libraries, by the names it defines in its code
+        s.index = defaultdict(list); s.bysize = defaultdict(list)
+        for lib in (f'C{s.model.upper()}.LIB', f'MATH{s.model.upper()}.LIB'):
+            d = open(s.r.lib_file(lib), 'rb').read(); page = w16(d, 1) + 3; p = page
+            while p < len(d) and d[p] == 0x80:
+                name, segs, data, mask, end = omf.module_masked(d, p); objb = d[p:end]
+                ci = next((i for i, g in enumerate(segs, 1) if s.cfg.is_code_class(g[1]) and g[2]), None)
+                if ci:
+                    m = (f'{lib}:{name}', objb, bytes(data[ci]), bytes(mask[ci]))
+                    s.bysize[len(m[2])].append(m)
+                    for n, (sg, a) in omf.publics(objb).items():
+                        if sg == ci: s.index[n].append((a, m))
+                p = ((end + page - 1) // page) * page
+        if 'closure' in s.rules: s.closure()
+        if 'fill' in s.rules: s.fill()
+        # an address with several names: the one the compiler calls a helper by (N_ in near code),
+        # then the shortest
+        def key(n): return (not n.startswith('N_'), not n.endswith('@'), len(n), n)
+        s.lib = {a: min(ns, key=key) for a, ns in s.libcode.items()}
+        s.libspans = sorted((a, a + v[0]) for a, v in s.libmods.items())
+        s.regions()
+
+    def fits(s, m, at):
+        code, mask = m[2], m[3]
+        return at >= 0 and at + len(code) <= s.text_end and all(x or s.image[at + k] == c for k, (c, x) in enumerate(zip(code, mask)))
+
+    def covered(s, a): return any(o <= a < o + v[0] for o, v in s.libmods.items())
+
+    def closure(s):
+        """the library modules the ones already placed call, by name"""
+        todo = [(a, n) for a, ns in s.libcode.items() for n in ns]; k = 0
+        while todo:
+            a, n = todo.pop()
+            if s.covered(a): continue
+            hit = [(at, m) for at, m in s.index.get(n, []) if s.fits(m, a - at)]
+            if len(hit) != 1: continue
+            at, m = hit[0]; k += 1
+            todo += [(x, y) for x, ys in s.place(a - at, m[0], m[1]).items() for y in ys]
+        s.found_by['closure'] = k
+
+    def fill(s):
+        """the stretches between library modules, when modules of the library fill them exactly"""
+        placed = {v[1] for v in s.libmods.values()}; k = 0; spans = sorted((a, a + v[0]) for a, v in s.libmods.items())
+        for (_, a), (b, _) in zip(spans, spans[1:]):
+            if not 0 < b - a <= 0x400 or a < 0x100: continue
+            memo = {}
+            def chains(p):
+                """the ways to fill [p, b): lists of (address, module), at most two are looked for"""
+                if p == b: return [[]]
+                if p not in memo:
+                    memo[p] = []
+                    for n in s.bysize:
+                        if p + n > b: continue
+                        for m in s.bysize[n]:
+                            if m[0] in placed or n < 3 or all(m[3]) or not s.fits(m, p): continue
+                            memo[p] += [[(p, m)] + c for c in chains(p + n)]
+                            if len(memo[p]) > 1: return memo[p]
+                return memo[p]
+            c = chains(a)
+            if len(c) == 1:
+                for at, m in c[0]: s.place(at, m[0], m[1]); placed.add(m[0]); k += 1
+        s.found_by['fill'] = k
+
+    def regions(s):
+        """DGROUP: C0's data, the C files' _DATA, the library's, _BSS. C0 names the last two's limits"""
+        c0 = s.libmods[0]; segs = c0[3]['segs']
+        s.c0_data = next(g[2] for g in segs if g and g[0] == '_DATA')
+        s.bss_start = c0[2].get('_BSS', (None, 0))[0]
+        s.bss_end = c0[2].get('_BSSEND', (None, 0))[0]
+        img_end = len(s.image) - s.dg
+        if s.bss_start is None: s.bss_start = img_end
+        if s.bss_end is None: s.bss_end = 0x10000
+        lib = [(off, v) for off, v in sorted(s.libmods.items()) if off]
+        d = [v[2]['_DATA'][0] for _, v in lib if v[2].get('_DATA', (0, 0))[1]]
+        b = [v[2]['_BSS'][0] for _, v in lib if v[2].get('_BSS', (0, 0))[1]]
+        s.lib_data = min(d, default=s.bss_start); s.lib_bss = min(b, default=s.bss_end)
+        for x in s.libdata:
+            if s.c0_data <= x < s.lib_data: pass
+        s.data_end = min(s.bss_start, img_end)
+        s.ds = bytes(s.image[s.dg:s.dg + min(0x10000, len(s.image) - s.dg)]).ljust(0x10000, b'\0')
+
+    def user_data(s, v): return s.c0_data <= v < s.lib_data
+    def user_bss(s, v): return s.bss_start <= v < s.lib_bss
+    def mine(s, v): return s.user_data(v) or s.user_bss(v)
+    def lib_place(s, v):
+        """(name, offset in it) of an address in the library's data, or None"""
+        k = [a for a in s.libdata if a <= v]
+        if not k or s.mine(v): return None
+        a = max(k); return s.libdata[a], v - a
+
+    def headers(s):
+        """{function: [is the parameter a pointer?]} from the prototypes of the toolchain's headers"""
+        s.proto = {}
+        if 'headers' not in s.rules: return
+        home = s.cfg.home; pat = re.compile(r'\b(\w+)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*;')
+        for d in (home, os.path.join(home, 'INCLUDE')):
+            for f in sorted(glob.glob(os.path.join(d, '*.[Hh]'))):
+                t = re.sub(r'/\*.*?\*/', ' ', open(f, encoding='latin1').read(), flags=re.S)
+                for m in pat.finditer(t):
+                    args = [a.strip() for a in re.sub(r'\([^()]*\)', '()', m.group(2)).split(',')]
+                    if args in ([''], ['void']): continue
+                    s.proto.setdefault(m.group(1), ['ptr' if '*' in a or '[' in a else None if a == '...' or not a else 'fn' if '(' in a else 'num' for a in args])
+
+    # ---------------------------------------------------------------- what cfunc.Fn asks
+    def helper(s, i):
+        if i.flow_control != FC.CALL or i.op0_kind != OpKind.NEAR_BRANCH16: return None
+        n = s.lib.get(i.near_branch_target)
+        if not n or not n.endswith('@'): return None
+        full = ('ax', 'bx', 'cx', 'dx')
+        return n, {'LXMUL@': full, 'PCMP@': full, 'PADD@': full, 'PSUB@': full, 'LXLSH@': ('ax', 'cx', 'dx'),
+                   'LXRSH@': ('ax', 'cx', 'dx'), 'LXURSH@': ('ax', 'cx', 'dx'), 'SCOPY@': ('cx',)}.get(n.split('_', 1)[-1], ())
+
+    # ================================================================ the functions
+    def frame(s, a): return s.image[a:a + 3] in (b'\x55\x8b\xec', b'\x55\x89\xe5') or s.image[a:a + 1] == b'\xc8'
+
+    def read(s, a, b):
+        """(Fn or None, why not)"""
+        try: return Fn(s, a, b), None
+        except NoDraft as x: return None, str(x)
+        except Exception as x: return None, f'{type(x).__name__}: {x}'
+
+    def find(s):
+        img = s.image; inlib = lambda a: any(x <= a < y for x, y in s.libspans)
+        rows = [l.split('\t') for l in open(os.path.join(s.out, 'map', 'functions.tsv')) if l.strip() and l[0] != '#']
+        starts = sorted(a for a in {int(f[0], 16) for f in rows} | set(s.procs) if a < s.text_end and not inlib(a))
+        bounds = sorted(set(starts) | {x for x, _ in s.libspans} | {s.text_end})
+        # a start without a frame that the code before it runs or jumps into is a label
+        for a in list(starts):
+            if a not in starts or not s.frame(a): continue
+            while True:
+                nxt = bounds[bisect.bisect_right(bounds, a)]
+                if nxt not in starts or s.frame(nxt): break
+                f, why = s.read(a, nxt)
+                if f or 'leaves the function' not in why: break
+                bounds.remove(nxt); starts.remove(nxt)
+        got = {}
+        def add(a):
+            nxt = bounds[bisect.bisect_right(bounds, a)]; f, why = s.read(a, nxt)
+            got[a] = Function(a, f.last() if f else nxt, f, why, s.frame(a)); return got[a], nxt
+        new = 0
+        for a in starts:
+            f, nxt = add(a)
+            # what is left before the next function is a function too (nothing calls it by a direct
+            # call, and it has no frame): the compiler leaves no byte between two
+            while 'gaps' in s.rules and f.fn and f.end < nxt and s.frame(a):
+                if not any(img[f.end:nxt]): break
+                g, why = s.read(f.end, nxt)
+                if not g: break
+                p = f.end; bisect.insort(bounds, p); f, nxt = add(p); new += 1
+        s.found_by['gaps'] = new
+        order = [got[a] for a in sorted(got)]; s.others = []
+        # the compiler's: a frame, or a place between two that have one
+        keep = []
+        for k, f in enumerate(order):
+            p, n = (order[k - 1] if k else None), (order[k + 1] if k + 1 < len(order) else None)
+            j = k + 1
+            while j < len(order) and not order[j].framed and order[j].start <= order[j - 1].end + 1: j += 1
+            i = k - 1
+            while i > 0 and not order[i].framed and order[i + 1].start <= order[i].end + 1: i -= 1
+            side = lambda a, b: a is not None and b.start - a.end <= 1
+            ok = f.framed or (p and n and side(p, f) and side(f, n) and i >= 0 and order[i].framed and j < len(order) and order[j].framed) \
+                or (f.fn and p and side(p, f) and order[i].framed and i >= 0)
+            (keep if ok else s.others).append(f)
+        s.fns = keep; s.at = {f.start: f for f in keep}
+        for f in keep: s.sweep(f)
+        for f in keep:
+            f.name = f'SUB_{s.base + f.start:X}' if f.pascal else f'_sub_{s.base + f.start:X}'
+
+    def sweep(s, f):
+        """every instruction of the function in order, the ones nothing reaches too (without -O the
+        compiler leaves some)"""
+        code = f.end
+        if f.fn: code = min([f.fn.search[j][1] if j in f.fn.search else t for j, t in f.fn.tabat.items()] + [f.end])
+        f.code_end = code; p = f.start; dec = []
+        while p < code:
+            d = Decoder(16, s.image[p:min(p + 16, code)], ip=p); i = d.decode()
+            if i.code == Code.INVALID: break
+            dec.append((i, d.get_constant_offsets(i))); p += i.len
+        f.code = dec
+        r = next((i for i, _ in reversed(dec) if i.flow_control == FC.RETURN), None)
+        if r is not None and r.op_count and r.op0_kind == OpKind.IMMEDIATE16: f.pascal = r.immediate(0)
+
+    # ================================================================ addresses and numbers
+    def refs_of_code(s):
+        s.refs = []; s.cls = {}
+        for f in s.fns:
+            if f.fn: s.classes(f)
+        if 'use' in s.rules: s.params()
+        for f in s.fns: s.fn_refs(f)
+        s.sure = {r.val for r in s.refs if r.space == 'data' and r.sure}
+        for f, i, at, v, form in s.pending:
+            if form == 'indexed': s.decide(f, i, at, v, form)
+        s.sure |= {r.val for r in s.decided}
+        for f, i, at, v, form in s.pending:
+            if form != 'indexed': s.decide(f, i, at, v, form)
+        s.refs += s.decided
+        if not s.far_data: s.chain()
+        s.lonely()
+
+    def in_ds(s, i):
+        return i.memory_segment == R.DS
+
+    def fn_refs(s, f):
+        img = s.image; add = s.refs.append; prev = []
+        tables = {}
+        if f.fn:
+            for j, t in f.fn.tabat.items():
+                for k, v in enumerate(f.fn.tables[j]): add(Ref(t + 2 * k, v, 'code', 'table', True, 'switch table', f.start))
+                if j in f.fn.search: tables[f.fn.search[j][0]] = f.fn.search[j][1]
+        for n, (i, c) in enumerate(f.code):
+            fc = i.flow_control
+            if fc == FC.CALL and i.op0_kind == OpKind.NEAR_BRANCH16:
+                add(Ref(i.ip + i.len - 2, i.near_branch_target, 'code', 'call', True, 'call', f.start, i.ip)); continue
+            if fc == FC.CALL and i.op0_kind == OpKind.FAR_BRANCH16:
+                add(Ref(i.ip + 1, i.far_branch_selector * 16 + i.far_branch16, 'far', 'call', True, 'far call', f.start, i.ip, loc=3, add=i.far_branch_selector)); continue
+            if fc in BRANCH or i.mnemonic in (M.LOOP, M.JCXZ): continue
+            if c.has_displacement and c.displacement_size == 2:
+                at = i.ip + c.displacement_offset; v = i.memory_displacement & 0xFFFF; reg = (i.memory_base, i.memory_index)
+                size = i.memory_size
+                if at in s.rel: add(Ref(at, v, 'seg', 'seg', True, 'relocated', f.start, i.ip, loc=2))
+                elif i.memory_segment == R.CS: add(Ref(at, v, 'code', 'cs', i.ip in (f.fn.tabat if f.fn else ()) and i.ip not in f.fn.search, 'code segment operand', f.start, i.ip)) if not (f.fn and i.ip in f.fn.search) else None
+                elif s.in_ds(i):
+                    if reg == (R.NONE, R.NONE): add(Ref(at, v, 'data', 'direct', True, 'direct operand', f.start, i.ip, s.msize(i)))
+                    elif R.BP in reg: pass
+                    elif v < 0x80 or v >= 0xFF80: add(Ref(at, v, 'data', 'indexed', True, 'a word though it fits in a byte', f.start, i.ip, s.msize(i)))
+                    elif s.far_data: add(Ref(at, v, 'data', 'indexed', True, 'index into DS: data is far', f.start, i.ip, s.msize(i)))
+                    else: s.pending.append((f, n, at, v, 'indexed'))
+            if c.has_immediate and c.immediate_size == 2:
+                at = i.ip + c.immediate_offset; v = i.immediate(i.op_count - 1) & 0xFFFF
+                if at in s.rel: add(Ref(at, v, 'seg', 'seg', True, 'relocated', f.start, i.ip, loc=2))
+                elif i.ip in tables: add(Ref(at, v, 'code', 'table', True, 'search table', f.start, i.ip))
+                elif fc in (FC.RETURN,) or i.mnemonic in (M.ENTER,): pass
+                elif i.op_count > 1 and i.op0_kind == OpKind.REGISTER and i.op0_register == R.SP: pass
+                else: s.pending.append((f, n, at, v, 'imm'))
+
+    @staticmethod
+    def msize(i):
+        from iced_x86 import MemorySizeExt
+        return 4 if i.mnemonic in (M.LES, M.LDS) else MemorySizeExt.size(i.memory_size)
+
+    # -------- what registers, slots and parameters are used as
+    def classes(s, f):
+        """s.cls[(f, 'si')], [(f, bp slot)], [('g', address)]: the ways a value kept there is used:
+        'ptr' (as a DS base, with no or a small displacement), 'num' (an index, arithmetic)"""
+        for n, (i, c) in enumerate(f.code):
+            if i.mnemonic == M.MOV and i.op0_kind == OpKind.REGISTER and i.op0_register in WORD and i.op1_kind == OpKind.MEMORY:
+                k = s.slot(f, i)
+                if k:
+                    for u in s.track(f, n, i.op0_register): s.cls.setdefault(k, set()).add(u)
+            for r in (i.memory_base, i.memory_index):
+                if r in (R.SI, R.DI) and s.in_ds(i):
+                    s.cls.setdefault((f.start, r), set()).add(s.through(i, c))
+
+    def through(s, i, c):
+        """what the base of a DS operand is: with no displacement or a byte's, a pointer; a word or
+        more through it at any displacement too, since the index of an array of words is scaled"""
+        if i.memory_index != R.NONE: return 'any' if s.msize(i) == 1 else 'ptr'      # [bx+si]: BX holds the scaled index
+        if not (c.has_displacement and c.displacement_size == 2) or s.msize(i) != 1: return 'ptr'
+        return 'any'
+
+    def slot(s, f, i):
+        """a name for the memory an instruction reads or writes: a BP slot or a global"""
+        if i.memory_index != R.NONE: return None
+        if i.memory_base == R.BP and i.memory_segment == R.SS: return (f.start, i.memory_displacement if i.memory_displacement < 0x8000 else i.memory_displacement - 0x10000)
+        if i.memory_base == R.NONE and s.in_ds(i): return ('g', i.memory_displacement)
+        return None
+
+    def track(s, f, n, reg, depth=0):
+        """how the value in reg after instruction n is used, as far as the code runs straight on:
+        'ptr', 'num', 'fn' (called), ('slot', k), ('arg', call, position), ('ret', function)"""
+        out = set(); regs = {reg}
+        if reg in (R.SI, R.DI): out |= {('reg', f.start, reg)}
+        for m in range(n + 1, min(n + 25, len(f.code))):
+            i, c = f.code[m]; mn = i.mnemonic; fc = i.flow_control
+            for r in list(regs):
+                if i.memory_base == r or i.memory_index == r:
+                    if s.in_ds(i) and i.op_count and any(i.op_kind(k) == OpKind.MEMORY for k in range(i.op_count)): out.add(s.through(i, c))
+            op = lambda k: i.op_register(k) if k < i.op_count and i.op_kind(k) == OpKind.REGISTER else None
+            if mn == M.PUSH and op(0) in regs: out.add(s.argument(f, m))
+            elif mn == M.MOV and op(1) in regs:
+                if op(0) is not None:
+                    regs.add(op(0))
+                    if op(0) in (R.SI, R.DI): out.add(('reg', f.start, op(0)))
+                else:
+                    k = s.slot(f, i)
+                    if k: out.add(('slot',) + k)
+                continue
+            elif mn in (M.MUL, M.IMUL, M.DIV, M.IDIV, M.AND, M.OR, M.XOR, M.SHL, M.SHR, M.SAR, M.NEG, M.NOT) and op(0) in regs:
+                if not (mn in (M.OR, M.AND) and op(0) == op(1)): out.add('num'); regs.discard(op(0))
+            elif fc == FC.INDIRECT_CALL and op(0) in regs: out.add('fn')
+            elif mn == M.CWD and R.AX in regs: out.add('num')
+            if fc == FC.RETURN and R.AX in regs: out.add(('ret', f.start)); break
+            if fc in (FC.CALL, FC.INDIRECT_CALL): regs -= {R.AX, R.BX, R.CX, R.DX}
+            elif op(0) in regs and mn in (M.MOV, M.LEA, M.POP) and op(1) not in regs: regs.discard(op(0))
+            if not regs or fc in (FC.UNCONDITIONAL_BRANCH, FC.RETURN, FC.INDIRECT_BRANCH): break
+        return out
+
+    def argument(s, f, m):
+        """which argument of which call the push at instruction m is: ('arg', target, byte offset),
+        counting the words pushed after it up to the call"""
+        k = 0; depth = 0
+        for q in range(m + 1, min(m + 60, len(f.code))):
+            i, c = f.code[q]; fc = i.flow_control
+            if i.mnemonic == M.PUSH: k += 2
+            elif i.mnemonic == M.POP: k -= 2
+            elif fc in (FC.CALL, FC.INDIRECT_CALL):
+                n = s.dropped(f, q)
+                if n is None: return 'any'
+                if k < n or n == 0 and k == 0:
+                    t = i.near_branch_target if fc == FC.CALL and i.op0_kind == OpKind.NEAR_BRANCH16 else None
+                    return ('arg', t, k)
+                k -= n
+            elif fc in (FC.UNCONDITIONAL_BRANCH, FC.RETURN): return 'any'
+            if k < 0: return 'any'
+        return 'any'
+
+    def dropped(s, f, q):
+        """bytes the caller drops after the call (or the callee, a pascal one)"""
+        i = f.code[q][0]
+        g = s.at.get(i.near_branch_target) if i.op0_kind == OpKind.NEAR_BRANCH16 else None
+        if g and g.pascal: return g.pascal
+        n = 0; p = q + 1
+        while p < len(f.code):
+            j = f.code[p][0]
+            if j.mnemonic == M.INC and j.op0_kind == OpKind.REGISTER and j.op0_register == R.SP: n += 1
+            elif j.mnemonic == M.POP and j.op0_kind == OpKind.REGISTER and j.op0_register == R.CX: n += 2
+            elif j.mnemonic == M.ADD and j.op0_kind == OpKind.REGISTER and j.op0_register == R.SP: return n + (j.immediate(1) & 0xFFFF)
+            elif j.flow_control == FC.UNCONDITIONAL_BRANCH and not n:
+                p = next((k for k, (x, _) in enumerate(f.code) if x.ip == j.near_branch_target), len(f.code)); continue
+            else: break
+            p += 1
+        return n
+
+    def kind(s, u, seen=()):
+        """a use, followed through slots and parameters: 'ptr', 'num', 'fn' or None"""
+        if u in ('ptr', 'num', 'fn'): return u
+        if u == 'any' or u in seen: return None
+        seen = seen + (u,)
+        if u[0] == 'arg':
+            t, k = u[1], u[2]
+            if t is None: return None
+            n = s.lib.get(t)
+            if n:
+                p = s.proto.get(n.lstrip('_')) or s.proto.get(n[1:])
+                if not p: return None
+                q = 0
+                for a in p:              # the offset of each parameter: far pointers and longs shift it
+                    if q == k: return a
+                    if a is None: return None
+                    q += 4 if a == 'ptr' and s.far_data else 2
+                return None
+            g = s.at.get(t)
+            if g is None or not g.fn: return None
+            return s.uses((t, 4 + k) if not g.pascal else (t, 4 + g.pascal - 2 - k) if False else (t, 4 + k), seen)
+        if u[0] == 'ret': return s.uses(u, seen)
+        if u[0] == 'slot': return s.uses(u[1:], seen)
+        if u[0] == 'reg': return s.uses((u[1], u[2]), seen)
+        return None
+
+    def uses(s, key, seen=()):
+        ks = [s.kind(u, seen) for u in s.cls.get(key, ())]
+        return 'ptr' if 'ptr' in ks else 'fn' if 'fn' in ks else 'num' if 'num' in ks else None
+
+    def params(s):
+        """a register variable a parameter is loaded into, and a call through memory"""
+        for f in s.fns:
+            if not f.fn: continue
+            for n, (i, c) in enumerate(f.code):
+                if i.flow_control == FC.INDIRECT_CALL and i.op0_kind == OpKind.MEMORY:
+                    k = s.slot(f, i)
+                    if k: s.cls.setdefault(k, set()).add('fn')
+                if i.flow_control == FC.CALL and i.op0_kind == OpKind.NEAR_BRANCH16 and i.near_branch_target in s.at:
+                    q = n + 1                                  # past the instructions that drop the arguments
+                    while q < len(f.code) and (f.code[q][0].op_count and f.code[q][0].op0_kind == OpKind.REGISTER and f.code[q][0].op0_register in (R.SP, R.CX) and f.code[q][0].mnemonic in (M.ADD, M.INC, M.POP)): q += 1
+                    s.cls.setdefault(('ret', i.near_branch_target), set()).update(s.track(f, q - 1, R.AX))
+                if i.mnemonic == M.PUSH and i.op0_kind == OpKind.REGISTER and i.op0_register in (R.SI, R.DI):
+                    s.cls.setdefault((f.start, i.op0_register), set()).add(s.argument(f, n))
+                # a slot pushed as it is
+                if i.mnemonic == M.PUSH and i.op0_kind == OpKind.MEMORY:
+                    k = s.slot(f, i)
+                    if k: s.cls.setdefault(k, set()).add(s.argument(f, n))
+
+    # -------- the decision
+    def text(s, v):
+        """length of the C string at DS:v with its NUL, if it reads as text; else 0"""
+        if not s.user_data(v): return 0
+        e = s.ds.find(b'\0', v, s.lib_data)
+        if e < 0: return 0
+        t = s.ds[v:e]
+        ok = sum(32 <= c < 127 or c in (7, 8, 9, 10, 11, 12, 13, 27) for c in t)
+        return len(t) + 1 if ok == len(t) or len(t) >= 4 and ok * 4 >= len(t) * 3 and not any(c < 7 for c in t) else 0
+
+    @staticmethod
+    def printable(c): return 32 <= c < 127 or c in (9, 10, 13)
+
+    def with_ds(s, f, n, i):
+        """is the constant of instruction n the offset of a far pointer whose segment is DS?"""
+        def ds(j):
+            return j.op_count and any(j.op_kind(k) == OpKind.REGISTER and j.op_register(k) == R.DS for k in range(j.op_count)) and j.mnemonic in (M.PUSH, M.MOV)
+        C = f.code; J = lambda k: C[k][0] if 0 <= k < len(C) else None
+        a, b = J(n - 1), J(n + 1)
+        if i.mnemonic == M.MOV and i.op0_kind == OpKind.MEMORY:
+            # mov [x],imm; mov [x+2],ds
+            after = []; q = n + 1
+            for _ in range(5):                        # through a jump: the tail may be shared
+                j = J(q)
+                if j is None or j.flow_control not in (FC.NEXT, FC.UNCONDITIONAL_BRANCH): break
+                if j.flow_control == FC.NEXT: after.append(j); q += 1
+                else: q = next((k for k, (x, _) in enumerate(C) if x.ip == j.near_branch_target), len(C))
+            for j in after[:2] + [J(n - 1)]:
+                if j is not None and ds(j) and j.mnemonic == M.MOV and j.op0_kind == OpKind.MEMORY and j.memory_base == i.memory_base and j.memory_index == i.memory_index \
+                        and (j.memory_displacement - i.memory_displacement) & 0xFFFF == 2: return True
+            return False
+        if i.mnemonic == M.CMP:
+            for q in range(max(0, n - 4), n):
+                j = J(q)
+                if ds(j) and j.mnemonic == M.MOV: return True
+            return False
+        if a is not None and ds(a) and not (a.mnemonic == M.MOV and a.op0_kind == OpKind.MEMORY): return True
+        r = i.op0_register if i.op0_kind == OpKind.REGISTER else None
+        for q in range(n + 1, min(n + 5, len(C))):
+            j = J(q)
+            if ds(j): return True
+            if j.flow_control != FC.NEXT: break
+            if j.mnemonic == M.PUSH and j.op0_kind == OpKind.REGISTER and j.op0_register == r: break
+        return False
+
+    def decide(s, f, n, at, v, form):
+        """is the word an address? A Ref, or a number (kept in doubts when it could be one)"""
+        i, c = f.code[n]; ip = i.ip; add = lambda space, sure, why: s.decided.append(Ref(at, v, space, form, sure, why, f.start, ip, s.msize(i) if form == 'indexed' else 0))
+        def doubt(what, why): s.doubts.append(dict(at=at, fn=f.start, val=v, kind='address or number', taken=what, why=why))
+        data = s.mine(v) or s.lib_place(v) is not None and v < s.bss_end and v >= s.c0_data
+        code = v in s.at or v in s.lib
+        if form == 'indexed':
+            r = i.memory_index if i.memory_index != R.NONE else i.memory_base; u = s.uses((f.start, r)) if r in (R.SI, R.DI) else None
+            if r == R.BX: u = s.made(f, n)
+            if u == 'ptr':
+                if data: doubt('number', 'a member of what a pointer points to')
+                return
+            if not data: return
+            sure = u == 'idx'
+            if not sure: doubt('address', 'an index into something: its base is not seen used as a pointer')
+            add('data', sure, 'an index into an array' if sure else 'an index, taken for one into an array'); return
+        word = i.op_count > 1 and i.mnemonic in (M.CMP, M.ADD, M.SUB) and not (i.op0_kind == OpKind.REGISTER and i.op0_register == R.AX) and (v < 0x80 or v >= 0xFF80)
+        if word: add('data', True, 'a word though it fits in a byte'); return
+        if not data and not code: return
+        logic = i.mnemonic in (M.AND, M.OR, M.XOR, M.TEST, M.IMUL, M.ADC, M.SBB)
+        if logic: doubt('number', i.mnemonic and 'an operand of logic or of a long') if data and not s.far_data else None; return
+        if data and s.far_data:
+            if s.with_ds(f, n, i): add('data', True, 'the offset of a far pointer into DS'); return
+        o = None
+        if data and i.mnemonic == M.ADD and i.op0_kind == OpKind.REGISTER and 'use' in s.rules:
+            # what it is added to: a pointer (the number is a member's or an element's offset), or a
+            # scaled index (the number is the array's address)
+            o = s.made(f, n, i.op0_register)
+            if o == 'ptr': doubt('number', 'added to a pointer'); return
+        u = set()
+        if 'use' in s.rules:
+            if i.op0_kind == OpKind.REGISTER and i.op0_register in WORD and i.mnemonic in (M.MOV, M.ADD, M.SUB): u = s.track(f, n, i.op0_register)
+            elif i.op0_kind == OpKind.MEMORY:
+                k = s.slot(f, i); u = {('slot',) + k} if k else set()
+            elif i.op0_kind == OpKind.REGISTER and i.mnemonic == M.CMP: u = {('reg', f.start, i.op0_register)} if i.op0_register in (R.SI, R.DI) else set()
+            elif i.mnemonic == M.PUSH: u = {s.argument(f, n)}
+        ks = {s.kind(x) for x in u} - {None}
+        if code and 'fn' in ks: add('code', True, 'called, or passed where a function is'); return
+        if data and not s.far_data and 'ptr' in ks:
+            if i.mnemonic != M.ADD or o == 'idx': add('data', True, 'used as a pointer'); return
+            if v in s.sure or s.text(v) > 2: add('data', False, 'used as a pointer, and a variable begins there'); doubt('address', 'the sum is a pointer, and a variable begins there'); return
+            doubt('number', 'the sum is a pointer: which of the two is the address is not seen'); return
+        if ks: doubt('number', 'used as a number' if 'num' in ks else 'used as a ' + '/'.join(sorted(ks))); return
+        t = s.text(v) if data else 0
+        if data and not s.far_data and i.mnemonic == M.ADD and o == 'idx': add('data', False, 'added to a scaled index'); doubt('address', 'added to a scaled index'); return
+        if data and not s.far_data and i.mnemonic in (M.MOV, M.PUSH):
+            if t > 2 and not s.printable(s.ds[v - 1]): add('data', False, 'a text begins there'); doubt('address', 'a text begins there'); return
+            if v in s.sure: add('data', False, 'a variable begins there'); doubt('address', 'a variable begins there'); return
+        doubt('number', 'nothing shows its use' + (', a function begins there' if v in s.at else ', a text begins there' if t > 2 else ''))
+
+    def made(s, f, n, reg=None):
+        """how the value of a register was made before instruction n: 'ptr' (a pointer), 'idx' (a
+        scaled index), 'num' (another number) or None. Without reg: BX, the base of n's own memory operand"""
+        wide = reg is None and s.msize(f.code[n][0]) != 1; reg = R.BX if reg is None else reg
+        for q in range(n - 1, max(-1, n - 16), -1):
+            if reg in (R.SI, R.DI): return 'ptr' if wide else s.uses((f.start, reg))
+            i = f.code[q][0]; one = i.op_count and i.op0_kind == OpKind.REGISTER
+            if i.flow_control in (FC.CALL, FC.INDIRECT_CALL) and reg in WORD: return s.uses(('ret', i.near_branch_target)) if reg == R.AX and i.flow_control == FC.CALL else None
+            if i.mnemonic in (M.IMUL, M.MUL) and reg == R.AX: return 'idx'
+            if not one or i.op0_register not in WORD: continue
+            if i.op0_register != reg: continue
+            if i.mnemonic in (M.SHL, M.IMUL): return 'idx'
+            if i.mnemonic in (M.AND, M.SHR, M.SAR, M.XOR): return 'num'
+            if i.mnemonic == M.ADD:
+                if i.op1_kind == OpKind.REGISTER and i.op1_register in (R.SI, R.DI) and s.uses((f.start, i.op1_register)) == 'ptr': return 'ptr'
+                if i.op1_kind == OpKind.MEMORY:
+                    k = s.slot(f, i)
+                    if k and (wide or s.uses(k) == 'ptr'): return 'ptr'
+                continue
+            if i.mnemonic == M.LEA: return 'ptr'
+            if i.mnemonic != M.MOV: continue
+            if i.op1_kind == OpKind.MEMORY:
+                k = s.slot(f, i)
+                if k is None: return 'ptr' if wide else None
+                return 'ptr' if wide else s.uses(k)
+            if i.op1_kind == OpKind.REGISTER and i.op1_register in WORD: reg = i.op1_register; continue
+            return None
+        return None
+
+    def chain(s):
+        """a constant that nothing tells about and that is just where a known string ends, with a
+        string (an empty one, too) there: the next string"""
+        ends = {r.val + s.text(r.val) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val) > 1}
+        go = True
+        while go:
+            go = False
+            for d in s.doubts:
+                v = d['val']
+                if d['taken'] != 'number' or 'nothing shows' not in d['why'] or v not in ends or not s.text(v): continue
+                f = s.at[d['fn']]; i = next(i for i, c in f.code if i.ip <= d['at'] < i.ip + i.len)
+                if i.mnemonic not in (M.MOV, M.PUSH): continue
+                d['taken'], d['why'] = 'address', 'just past the end of a string'; go = True; ends.add(v + s.text(v))
+                s.refs.append(Ref(d['at'], v, 'data', 'imm', False, d['why'], f.start, i.ip))
+
+    def lonely(s):
+        """a function nothing calls has its address taken somewhere, or is never used: the constant
+        equal to its start is that address"""
+        if 'lonely' not in s.rules: return
+        called = {r.val for r in s.refs if r.space == 'code' and r.fn is not None and r.form != 'table'}
+        for d in s.doubts:
+            if d['kind'] == 'address or number' and d['taken'] == 'number' and d['val'] in s.at and d['val'] not in called and 'nothing shows' in d['why']:
+                d['taken'], d['why'] = 'address', 'a function nothing calls begins there'
+                f = s.at[d['fn']]; i = next(i for i, c in f.code if i.ip <= d['at'] < i.ip + i.len)
+                s.refs.append(Ref(d['at'], d['val'], 'code', 'imm', False, d['why'], f.start, i.ip))
+
+    # ================================================================ initialised data
+    def refs_of_data(s):
+        """the addresses in the C files' _DATA: a relocated DGROUP marks a far pointer. A near one is
+        a word equal to the start of a string that no code uses, right after the string before it"""
+        s.dref = []
+        for a, v in sorted(s.rel.items()):
+            o = a - s.dg
+            if not s.user_data(o): continue
+            t = w16(s.ds, o - 2)
+            if v == s.r.dgroup: s.dref.append(Ref(s.dg + o - 2, t, 'data', 'pointer', True, 'far pointer', loc=3))
+            else: s.dref.append(Ref(s.dg + o - 2, v * 16 + t, 'far', 'pointer', True, 'far pointer', loc=3, add=v))
+        if 'data' not in s.rules: return
+        used = {r.val for r in s.refs if r.space == 'data'}; taken = {r.at - s.dg + k for r in s.dref for k in range(4)}
+        texts = {r.val: s.text(r.val) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val)}
+        cand = {}
+        for o in range(s.c0_data + (s.c0_data & 1), s.lib_data - 1, 2):
+            if o in taken: continue
+            v = w16(s.ds, o)
+            if v in s.at and v >= 0x100: cand[o] = 'code'
+            elif not s.far_data and s.user_data(v) and v > o and s.text(v) > 1 and (s.ds[v - 1] == 0 or v in used): cand[o] = 'data'
+        # a function nothing calls and no code points to: a word of the data equal to its start
+        if 'lonely' in s.rules:
+            known = {r.val for r in s.refs if r.space == 'code' and r.form != 'table'}
+            for f in s.fns:
+                if f.start in known or f.start < 0x100: continue
+                b = struct.pack('<H', f.start); o = s.ds.find(b, s.c0_data, s.lib_data)
+                while o >= 0:
+                    if o not in taken:
+                        s.dref.append(Ref(s.dg + o, f.start, 'code', 'pointer', False, 'a function nothing calls')); taken |= {o, o + 1}
+                        s.doubts.append(dict(at=s.dg + o, fn=None, val=f.start, kind='address or number', taken='address', why='in data: a function nothing calls begins there'))
+                    o = s.ds.find(b, o + 1, s.lib_data)
+        # words side by side that are all such addresses, or one an instruction reads as a pointer
+        runs = [];
+        for o in sorted(set(cand) - taken):
+            if runs and o - runs[-1][-1] == 2 and cand[o] == cand[runs[-1][-1]]: runs[-1].append(o)
+            else: runs.append([o])
+        for r in runs:
+            for o in r:
+                v = w16(s.ds, o); use = s.uses(('g', o)); up = len(r) > 1 and all(w16(s.ds, b) == w16(s.ds, a) + s.text(w16(s.ds, a)) for a, b in zip(r, r[1:])) if cand[o] == 'data' else False
+                intext = any(a <= o < a + n for a, n in texts.items())
+                yes = not intext and (use == ('ptr' if cand[o] == 'data' else 'fn') or up or len(r) > 2)
+                why = 'used so' if use else 'strings end to end' if up else 'several side by side' if len(r) > 2 else 'inside a text' if intext else 'alone'
+                if yes: s.dref.append(Ref(s.dg + o, v, cand[o], 'pointer', use is not None or up, why))
+                if not (use or up): s.doubts.append(dict(at=s.dg + o, fn=None, val=v, kind='address or number', taken='address' if yes else 'number', why='in data: ' + why))
+
+    # ================================================================ strings and variables
+    def split_data(s):
+        """s.vars: addresses of variables; s.strings {address: length}. A string is only pointed to,
+        once, reads as text, and comes in the order of the functions"""
+        direct = {r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed') and s.mine(r.val)}
+        point = defaultdict(list)
+        for r in s.refs + s.dref:
+            if r.space == 'data' and r.form in ('imm', 'pointer') and s.mine(r.val): point[r.val].append(r)
+        s.vars = set(direct); s.strings = {}; s.owner = {}
+        order = {f.start: k for k, f in enumerate(s.fns)}
+        cand = []
+        for v, rs in sorted(point.items()):
+            t = s.text(v) if s.user_data(v) else 0
+            # a direct operand inside it: an array
+            if v in direct or not t or any(v < x < v + t for x in direct): s.vars.add(v); continue
+            fs = [order[r.fn] for r in rs if r.fn is not None]
+            nxt = min([x for x in direct if x > v] + [x for x in point if x > v] + [s.lib_data])
+            if not s.all_text(v, nxt): s.vars.add(v); s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken='variable', why='a text, but what follows it is none')); continue
+            cand.append((v, t, fs, len(rs)))
+        # the longest run in which functions do not go back
+        lnd = []; seq = [(v, t, min(fs)) for v, t, fs, n in cand if fs]
+        best = []; prev = []
+        for k, (v, t, f) in enumerate(seq):
+            lo = bisect.bisect_right([b[0] for b in best], f)
+            prev.append(best[lo - 1][1] if lo else None)
+            if lo == len(best): best.append((f, k))
+            else: best[lo] = (f, k)
+        k = best[-1][1] if best else None; ok = set()
+        while k is not None: ok.add(seq[k][0]); k = prev[k]
+        for v, t, fs, n in cand:
+            doubt = lambda what, why: s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken=what, why=why))
+            if fs and v not in ok: s.vars.add(v); doubt('variable', 'a text, but not in the order of the functions'); continue
+            if len(set(fs)) > 1: s.vars.add(v); doubt('variable', 'a text that several functions use'); continue
+            s.strings[v] = t
+            s.owner[v] = min(fs) if fs else None
+            if n > 1: doubt('string', 'a text used more than once by a function')
+        # a text right before a variable's place, with no string before it since the last variable, is
+        # the last variable or the first string: nothing tells them apart
+        vs = sorted(s.vars);
+        for v in sorted(s.strings):
+            p = max([x for x in vs if x < v], default=None); q = [x for x in s.strings if p is not None and p < x < v]
+            if p is not None and not q and s.user_data(p):
+                s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken='string', why='the first text after a variable: an array of characters would look the same'))
+        s.pair_up()
+
+    def all_text(s, v, end):
+        """is [v, end) of the data nothing but strings end to end (and what aligns the next file, or
+        that file's first variables, which begin at an even place)?"""
+        p = v; first = True
+        while p < end:
+            t = s.text(p)
+            if not t: return not first and p % 2 == 0
+            p += t; first = False
+        return True
+
+    def pair_up(s):
+        """the second word of a long or far pointer has no name of its own: it is the first's + 2"""
+        s.halves = set()
+        if 'pairs' not in s.rules: return
+        W = defaultdict(set)
+        four = {r.val for r in s.refs if r.space == 'data' and r.size == 4}
+        for f in s.fns:
+            L = [(n, i) for n, (i, c) in enumerate(f.code)]
+            ref = {}
+            for r in s.refs:
+                pass
+        byfn = defaultdict(list)
+        for r in s.refs:
+            if r.space == 'data' and r.form in ('direct', 'indexed') and r.size == 2: byfn[r.fn].append(r)
+        for a, rs in byfn.items():
+            f = s.at[a]; pos = {i.ip: n for n, (i, c) in enumerate(f.code)}; I = [i for i, c in f.code]
+            rs.sort(key=lambda r: r.ip)
+            for x, y in zip(rs, rs[1:]):
+                if abs(x.val - y.val) != 2 or pos[y.ip] - pos[x.ip] > 2: continue
+                lo, hi = (x, y) if x.val < y.val else (y, x); p, q = I[pos[lo.ip]], I[pos[hi.ip]]
+                if (p.memory_base, p.memory_index) != (q.memory_base, q.memory_index): continue
+                reg = lambda i, k: i.op_register(k) if i.op_kind(k) == OpKind.REGISTER else None
+                m = {p.mnemonic, q.mnemonic}
+                long = m in ({M.ADD, M.ADC}, {M.SUB, M.SBB}) \
+                    or m == {M.MOV} and (reg(p, 0), reg(q, 0)) == (R.AX, R.DX) or m == {M.MOV} and p.op0_kind == q.op0_kind == OpKind.MEMORY and (reg(p, 1), reg(q, 1)) in ((R.AX, R.DX), (R.DX, R.AX)) \
+                    or m == {M.MOV} and (reg(p, 0), reg(q, 0)) in ((R.DX, R.AX), (R.BX, R.CX)) \
+                    or m == {M.MOV} and q.op0_kind == OpKind.MEMORY and q.op1_kind == OpKind.REGISTER and q.op1_register == R.DS \
+                    or m == {M.PUSH} and (lo.ip > hi.ip) and s.far_data and lo.val in four \
+                    or m == {M.MOV, M.OR}
+                if long: s.halves.add(hi.val)
+        s.halves |= {v + 2 for v in four}
+        s.halves -= four
+        s.halves = {v for v in s.halves if v - 2 in s.vars}
+        # a chain of three words side by side: the middle one cannot be both
+        for v in sorted(s.halves):
+            if v - 2 in s.halves: s.halves.discard(v)
+        s.vars -= s.halves
+
+    # ================================================================ switches seen in the code
+    def signs(s):
+        """what each function's code shows of its file's switches: f.sw[x] True or False when one of
+        the two settings cannot give this code, f.signs[x] how many times it is seen"""
+        for f in s.fns:
+            f.sw, f.signs = {}, {}
+            def seen(x, v):
+                f.signs.setdefault(x, Counter())[v] += 1
+            I = [i for i, c in f.code]; reg = lambda i, k: i.op_register(k) if k < i.op_count and i.op_kind(k) == OpKind.REGISTER else None
+            if f.fn:
+                if f.framed: seen('N', f.fn.stkchk)
+                if not f.framed: seen('k', True)
+                elif not f.fn.frame and not f.fn.saved and not any(i.memory_base == R.BP for i in I): seen('k', False)
+            targets = {i.near_branch_target for i in I if i.flow_control in BRANCH} | {x for t in (f.fn.tables.values() if f.fn else ()) for x in t}
+            for n, i in enumerate(I):
+                j = I[n + 1] if n + 1 < len(I) else None; k = I[n + 2] if n + 2 < len(I) else None
+                if i.flow_control in (FC.CALL, FC.INDIRECT_CALL) and j is not None:
+                    # one or two words dropped: -G takes the quicker instructions, without it the shorter
+                    if j.mnemonic == M.POP and reg(j, 0) == R.CX: seen('G', False)
+                    elif j.mnemonic == M.INC and reg(j, 0) == R.SP and k is not None and k.mnemonic == M.INC and reg(k, 0) == R.SP: seen('G', True)
+                    elif j.mnemonic == M.ADD and reg(j, 0) == R.SP and j.immediate(1) == 4: seen('G', True)
+                # a jump to the next instruction, or code that nothing reaches: -O takes both out (it
+                # can leave a jump that nothing reaches)
+                if i.flow_control == FC.UNCONDITIONAL_BRANCH and (i.near_branch_target == i.next_ip or j is not None and j.ip not in targets and j.flow_control != FC.UNCONDITIONAL_BRANCH): seen('O', False)
+            for x, c in f.signs.items():
+                if len(c) == 1: f.sw[x] = next(iter(c))
+                elif x == 'O': f.sw[x] = False                  # one is enough: -O leaves none
+                elif x == 'G': f.sw[x] = c[True] > c[False]
+
+    # ================================================================ modules
+    def limits(s, allowed=None):
+        """[(first function, last function + 1)]: each of these runs of function numbers holds the
+        first function of a new file; with the reason"""
+        F = s.fns; out = []
+        for k in range(1, len(F)):
+            if F[k].start - F[k - 1].end > 1: out.append((k, k, 'other code between'))
+        for x in ('N', 'k', 'G'):
+            last = None
+            for k, f in enumerate(F):
+                v = f.sw.get(x)
+                if v is None: continue
+                if last is not None and last[1] != v: out.append((last[0] + 1, k, '-' + x + ('-' if x == 'k' else '')))
+                last = (k, v)
+        V = sorted(v for v in s.vars if s.user_data(v)); S = sorted((v, o) for v, o in s.owner.items() if o is not None)
+        for (a, f), (b, g) in zip(S, S[1:]):
+            if g <= f: continue
+            q = bisect.bisect_right(V, a)
+            if q < len(V) and V[q] < b: out.append((f + 1, g, 'a variable between two strings'))
+            elif 'pad' in s.rules and b - (a + s.strings[a]) == 1 and b % 2 == 0: out.append((f + 1, g, 'a byte that aligns'))
+        return out
+
+    def settings(s, f):
+        """the settings of (-G, -O) the function's code allows, to be tried"""
+        g, o = f.sw.get('G'), f.sw.get('O')
+        return [(G, O) for G in (True, False) if g in (None, G) for O in (True, False) if o in (None, O)]
+
+    def miss(s, f, c):
+        """what is against function f being compiled with (-G, -O, -Z) = c"""
+        g, o, z = c; n = 0.0
+        if f.sw.get('G') not in (None, g): n += 1
+        if f.sw.get('O') not in (None, o): n += 1
+        t = s.trial.get(f.start)
+        if t and any(v is not None for v in t.values()):
+            v = t.get(c, t.get((g, o, not z), 'not tried')); best = min(x for x in t.values() if x is not None)
+            if v != 'not tried' and (v is None or v > best): n += 1 if best == 0 else 0.5
+        return n
+
+    def modules(s, default=''):
+        """the files: of all the ways to cut the functions that respect limits(), the one with the
+        fewest functions against their file's setting plus one for each cut; between equal ones, the
+        cuts with the fewest variables used on both sides. default: the switches to give a file
+        whose code does not settle one"""
+        F = s.fns; n = len(F); users = defaultdict(set); order = {f.start: k for k, f in enumerate(F)}
+        for r in s.refs:
+            if r.fn is not None and r.space == 'data' and s.mine(r.val): users[r.val].add(order[r.fn])
+        cross = [0] * (n + 1)
+        for u in users.values():
+            for c in range(min(u) + 1, max(u) + 1): cross[c] += 1
+        top = max(cross) or 1
+        want = tuple(('-' + x) in default.split() for x in 'GOZ'); C = [(g, o, z) for g in (True, False) for o in (True, False) for z in (True, False)]
+        C.sort(key=lambda c: sum(a != b for a, b in zip(c, want)))
+        pre = [[0.0] for _ in C]
+        for f in F:
+            for p, c in zip(pre, C): p.append(p[-1] + s.miss(f, c))
+        lim = s.limits(); reach = [n] * (n + 1)                  # a file from a ends at reach[a] or before
+        for lo, hi, why in lim:
+            for a in range(lo): reach[a] = min(reach[a], hi)
+        best = [0.0] + [float('inf')] * n; frm = [0] * (n + 1)
+        for b in range(1, n + 1):
+            for a in range(b):
+                if reach[a] < b: continue
+                v = best[a] + min(p[b] - p[a] for p in pre) + (1 + 0.01 * cross[a] / top if a else 0)
+                if v < best[b] - 1e-9: best[b], frm[b] = v, a
+        cuts = []; b = n
+        while b: cuts.append(frm[b]); b = frm[b]
+        cuts.reverse(); s.mods = []
+        for k, a in enumerate(cuts):
+            b = cuts[k + 1] if k + 1 < len(cuts) else n; m = Module(F[a:b]); s.mods.append(m)
+            vs = [p[b] - p[a] for p in pre]; low = min(vs); ties = [c for c, v in zip(C, vs) if v == low]; c = ties[0]
+            m.sw = dict(zip('GOZ', c))
+            for x in 'Nk':
+                v = {f.sw[x] for f in m.fns if x in f.sw}; m.sw[x] = next(iter(v)) if len(v) == 1 else None
+            m.open = [x for q, x in enumerate('GOZ') if len({t[q] for t in ties}) > 1] + [x for x in 'Nk' if m.sw[x] is None]
+            m.against = [f for f in m.fns if s.miss(f, c) >= 1]
+            got = [(lo, hi, why) for lo, hi, why in lim if lo <= a <= hi] if a else []
+            m.why = ', '.join(sorted({w for _, _, w in got})) or ('the switches that decompile it' if a else 'the first')
+            lo, hi = max([g[0] for g in got], default=a), min([g[1] for g in got], default=a)
+            m.early = (F[min(lo, a)].start, F[max(hi, a)].start)
+            for f in m.fns: f.module = m
+        s.share_data(users)
+
+    def share_data(s, users):
+        """each file's part of _DATA and of _BSS: in the files' order; a variable goes to a file that
+        uses it where that is possible"""
+        import math
+        mod = {k: n for n, m in enumerate(s.mods) for k in range(s.fns.index(m.fns[0]), s.fns.index(m.fns[0]) + len(m.fns))}
+        for space, lo, hi in (('data', s.c0_data, s.lib_data), ('bss', s.bss_start, s.lib_bss)):
+            items = [(v, {mod[u] for u in users.get(v, ())}, 1) for v in s.vars if lo <= v < hi]
+            if space == 'data': items += [(v, {mod[o]} if o is not None else set(), 50) for v, o in s.owner.items()]
+            items.sort(key=lambda x: x[0]); n = len(s.mods)
+            cost = [0] * n; back = []
+            for v, u, w in items:
+                b = [0] * n; best = math.inf; arg = 0; new = [0] * n
+                for k in range(n):
+                    if cost[k] < best: best, arg = cost[k], k
+                    new[k] = best + (0 if k in u or not u else w); b[k] = arg
+                cost = new; back.append(b)
+            own = []; k = min(range(n), key=lambda k: cost[k]) if items else 0
+            for (v, u, w), b in zip(reversed(items), reversed(back)): own.append(k); k = b[k]
+            own.reverse(); p = lo
+            for k, m in enumerate(s.mods):
+                nxt = next((items[q][0] for q in range(len(items)) if own[q] > k), hi) if k + 1 < n else hi
+                nxt = max(p, nxt & ~1); setattr(m, space, (p, nxt)); p = nxt
+
+    # ================================================================ names and objects
+    def names(s):
+        """the starts that have a name, and the name and offset of any address"""
+        s.starts = sorted(s.vars); s.count = Counter(); s.name_of = {}
+        for v in s.starts: s.name_of[v] = f'_g_{v:04X}'; s.given[f'_g_{v:04X}'] = f'DS:{v:04X}'
+        for f in s.fns: s.func(f.start)
+        for r in s.refs + s.dref:
+            if r.space == 'data': s.count[r.val] += 1
+
+    def var(s, v):
+        """(name, offset in it) of a DGROUP address outside the strings"""
+        if not s.mine(v):
+            p = s.lib_place(v)
+            if p: s.given[p[0]] = f'DS:{v - p[1]:04X}'; return p
+            s.given[f'_g_{v:04X}'] = f'DS:{v:04X}'; return f'_g_{v:04X}', 0
+        k = bisect.bisect_right(s.starts, v) - 1
+        a = s.starts[k] if k >= 0 else v
+        s.given.setdefault(f'_g_{v if v not in s.halves else a:04X}', f'DS:{v if v not in s.halves else a:04X}')
+        if k < 0 or s.user_bss(v) != s.user_bss(a): return f'_g_{v:04X}', 0
+        if v in s.halves or v == a: return s.name_of[a], v - a
+        return f'_g_{v:04X}', 0
+
+    def func(s, v):
+        n = s.at[v].name if v in s.at else s.lib.get(v) or f'_sub_{s.base + v:X}'
+        s.given[n] = f'0000:{v:04X}'; return n
+
+    def write(s):
+        d = os.path.join(s.out, 'obj'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+        s.nfix = 0; s.given = {}; s.names()
+        code = defaultdict(list); data = []
+        for r in s.refs:
+            code[s.at[r.fn].module.name].append(r)
+        for m in s.mods:
+            b = s.module_object(m, code[m.name], [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]])
+            open(os.path.join(d, m.name + '.OBJ'), 'wb').write(b)
+        s.tables()
+
+    def module_object(s, m, refs, drefs):
+        ext = []; fx = {1: {}, 2: {}}
+        num = {}
+        def E(n):
+            if n not in num: ext.append(n); num[n] = len(ext)
+            return num[n]
+        text = bytearray(s.image[m.start:m.end]); dat = bytearray(s.ds[m.data[0]:m.data[1]])
+        DS, CS = (1, 1), (5, None)
+        def target(r):
+            """(frame, (method, index), the value the bytes hold) for an address"""
+            v = r.val
+            if r.space == 'code':
+                if m.start <= v < m.end: return CS, (0, 1), v - m.start
+                return CS, (2, E(s.func(v))), 0
+            if m.data[0] <= v < m.data[1]: return DS, (0, 2), v - m.data[0]
+            if m.bss[0] <= v < m.bss[1]: return DS, (0, 3), v - m.bss[0]
+            if v in s.strings: return DS, (2, E(f'_g_{v:04X}')), 0
+            n, o = s.var(v); return DS, (2, E(n)), o
+        for r in refs:
+            at = r.at - m.start
+            if r.space == 'code' and r.form == 'call':
+                if m.start <= r.val < m.end: struct.pack_into('<H', text, at, (r.val - r.at - 2) & 0xFFFF); continue
+                fx[1][at] = (1, False, CS, (2, E(s.func(r.val)))); struct.pack_into('<H', text, at, 0); continue
+            if r.space == 'far':
+                fx[1][at] = (3, True, CS, (2, E(f'_sub_{s.base + r.val:X}'))); struct.pack_into('<HH', text, at, 0, 0); continue
+            if r.space == 'seg':
+                if r.val == s.r.dgroup: fx[1][at] = (2, True, DS, (1, 1))
+                else: fx[1][at] = (2, True, CS, (2, E(f'_seg_{r.val:04X}')))
+                struct.pack_into('<H', text, at, 0); continue
+            fr, t, held = target(r); fx[1][at] = (1, True, fr, t); struct.pack_into('<H', text, at, held)
+        for r in drefs:
+            at = r.at - s.dg - m.data[0]; size = 4 if r.loc == 3 else 2
+            if at + size > len(dat): continue
+            if r.space == 'far': fx[2][at] = (3, True, CS, (2, E(f'_sub_{s.base + r.val:X}'))); dat[at:at + 4] = bytes(4); continue
+            fr, t, held = target(r); fx[2][at] = (r.loc, True, fr, t); struct.pack_into('<H', dat, at, held)
+            if size == 4: dat[at + 2:at + 4] = b'\0\0'
+        s.nfix += len(fx[1]) + len(fx[2])
+        # ---- the records
+        nm = lambda n: bytes([len(n)]) + n.encode('latin1')
+        out = [make_record(0x80, nm(m.name + '.C'))]
+        lnames = ['', '_TEXT', 'CODE', '_DATA', 'DATA', '_BSS', 'BSS', 'DGROUP']
+        out.append(make_record(0x96, b''.join(nm(n) for n in lnames)))
+        for align, n, sn, cn in ((1, len(text), 2, 3), (2, len(dat), 4, 5), (2, m.bss[1] - m.bss[0], 6, 7)):
+            out.append(make_record(0x98, bytes([align << 5 | 2 << 2]) + struct.pack('<H', n) + bytes([sn, cn, 1])))
+        out.append(make_record(0x9A, bytes([8, 0xFF, 2, 0xFF, 3])))
+        for k in range(0, len(ext), 20):
+            out.append(make_record(0x8C, b''.join(nm(n) + b'\0' for n in ext[k:k + 20])))
+        for grp, seg, lst in ((0, 1, [(f.name, f.start - m.start) for f in m.fns]),
+                              (1, 2, [(s.name_of[v], v - m.data[0]) for v in s.starts if m.data[0] <= v < m.data[1]]),
+                              (1, 3, [(s.name_of[v], v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])):
+            for k in range(0, len(lst), 20):
+                out.append(make_record(0x90, bytes([grp, seg]) + b''.join(nm(n) + struct.pack('<HB', a, 0) for n, a in lst[k:k + 20])))
+        for seg, b in ((1, text), (2, dat)):
+            p = 0; F = fx[seg]; size = {1: 2, 2: 2, 3: 4}
+            while p < len(b):
+                e = min(p + 1000, len(b))
+                for a in sorted(F):                      # no fixup across two records
+                    if a < e < a + size[F[a][0]]: e = a
+                out.append(make_record(0xA0, bytes([seg]) + struct.pack('<H', p) + bytes(b[p:e]))); body = b''
+                for a in sorted(F):
+                    if not p <= a < e: continue
+                    loc, rel, fr, t = F[a]; o = a - p
+                    body += bytes([0x80 | (0x40 if rel else 0) | loc << 2 | o >> 8, o & 0xFF, fr[0] << 4 | 4 | t[0]])
+                    if fr[1] is not None: body += index(fr[1])
+                    body += index(t[1])
+                    if len(body) > 900: out.append(make_record(0x9C, body)); body = b''
+                if body: out.append(make_record(0x9C, body))
+                p = e
+        out.append(make_record(0x8A, b'\0'))
+        return b''.join(out)
+
+    # ================================================================ the tables
+    def tables(s):
+        W = lambda n: open(os.path.join(s.out, n), 'w')
+        b = {True: '+', False: '-', None: '?'}
+        sw = lambda d: ' '.join(f'{x}{b[d.get(x)]}' for x in SWITCHES)
+        with W('modules.tsv') as o:
+            o.write('# module\tfirst\tlast\t_DATA\t_BSS\tswitches seen (+ given, - not, ? the code does not say)\tcould begin between\twhy it begins\n')
+            for m in s.mods: o.write(f'{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{m.data[0]:04X}-{m.data[1]:04X}\t{m.bss[0]:04X}-{m.bss[1]:04X}\t{sw(m.sw)}\t{m.early[0]:04X}-{m.early[1]:04X}\t{m.why}\n')
+        with W('switches.tsv') as o:
+            o.write('# module\tfirst\tlast\tfunctions\tswitches\tnot settled by the code\n')
+            for m in s.mods: o.write(f"{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{len(m.fns)}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in 'GONkZ' if m.sw.get(x))}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in m.open)}\n")
+        with W('functions.tsv') as o:
+            o.write('# module\tstart\tend\tname\tswitches seen\tnote\n')
+            for f in s.fns: o.write(f'{f.module.name}\t{f.start:04X}\t{f.end:04X}\t{f.name}\t{sw(f.sw)}\t{f.note or ""}\n')
+        one = 0
+        with W('names.tsv') as o:
+            o.write('# address\tname\tplaces that hold it\twhat\n')
+            for v in s.starts:
+                n = s.count[v] + sum(s.count[x] for x in (v + 2,) if x in s.halves); one += n == 1
+                o.write(f'DS:{v:04X}\t{s.name_of[v]}\t{n}\tvariable\n')
+            for v in sorted(s.strings): o.write(f'DS:{v:04X}\t\t{s.count[v]}\tstring of {s.strings[v]} bytes\n')
+            for f in s.fns: o.write(f'0000:{f.start:04X}\t{f.name}\t{sum(r.val == f.start and r.space == "code" and r.form != "table" for r in s.refs + s.dref)}\tfunction\n')
+        with W('doubts.tsv') as o:
+            o.write('# where\tin function\tvalue\tthe doubt\ttaken for\twhy\n')
+            for d in sorted(s.doubts, key=lambda d: (d['kind'], d['at'])):
+                w = f'DS:{d["at"] - s.dg:04X}' if d['at'] >= s.dg else f'0000:{d["at"]:04X}'
+                o.write(f'{w}\t{s.at[d["fn"]].name if d["fn"] is not None else ""}\t{d["val"]:04X}\t{d["kind"]}\t{d["taken"]}\t{d["why"]}\n')
+        c = Counter((d['kind'], d['taken']) for d in s.doubts)
+        s.summary = dict(functions=len(s.fns), bytes=sum(f.end - f.start for f in s.fns), other_routines=len(s.others), modules=len(s.mods),
+                         fixups=s.nfix, variables=len(s.starts), strings=len(s.strings), one_witness=one, library=len(s.libmods), found_by=s.found_by,
+                         doubts={f'{k}, taken for a {t}': n for (k, t), n in sorted(c.items())}, listing=s.use_listing)
+        json.dump(s.summary, W('summary.json'), indent=1)
+
+    def analyse(s):
+        s.load(); s.find(); s.pending = []; s.decided = []
+        s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
+        return s
+
+
+def main(argv):
+    path, a = config.pop_config(argv); out = None; lst = True; rules = RULES
+    while a:
+        x = a.pop(0)
+        if x == '--out': out = a.pop(0)
+        elif x == '--no-listing': lst = False
+        elif x == '--without': rules = tuple(r for r in rules if r not in a[0].split(',')); a.pop(0)
+        else: sys.exit(__doc__)
+    p = Program(path, out, lst, rules).analyse(); p.write()
+    for k, v in p.summary.items(): print(f'{k}: {v}')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
