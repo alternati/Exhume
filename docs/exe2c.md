@@ -52,7 +52,8 @@ The head of `exeobj.py` says what in the compiler, the linker or the EXE format 
 - **A missing fixup does not show in the bytes.** Where the objects lack one, the C has the address as a number and still matches. The judge therefore lists every matching function that makes a pointer of a number inside DGROUP. `control` measures what that search and the other checks see: it plants missing, invented and misplaced fixups and changes switches.
 - An address held in only one place of the code or the data has one witness. `report.md` counts them.
 - Two adjoining files with the same switches and no strings or variables between them look like one. The C of their functions does not depend on it.
-- One function may compile the same with or without a switch. The switch is known for the file, through its other functions.
+- One function may compile the same with or without a switch. The switch is known for the file, through its other functions: one whose code excludes the other setting, or that comes back exact under one setting and not under the other. Where no function does, `switches.tsv` says the switch is not settled. That a file was compiled without `-Z` is never settled.
+- Near a file's limit a function can be put in the neighbouring file and get its switches. `modules.tsv` says between which functions the limit could lie.
 
 `tools/tests/objtruth.py` compares recovered objects with the compiler's own, for a program built from known sources.
 

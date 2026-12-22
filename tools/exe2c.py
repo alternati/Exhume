@@ -102,6 +102,9 @@ class Stage:
         if os.path.exists(t):
             s.P.trial = {int(a, 16): {tuple(x == '+' for x in c): v for c, v in d.items()} for a, d in json.load(open(t)).items()}
             s.P.modules(s.cfg.c_opts)
+        t = os.path.join(s.out, 'addresses.json')      # what the decompile step settled
+        if os.path.exists(t):
+            for a, v in json.load(open(t)).items(): s.P.is_address(int(a, 16), v)
         s.P.write(); s.symbols()
 
     def base_opts(s):
@@ -134,8 +137,10 @@ class Stage:
             for f in m.fns: jobs.append((f.start, os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, o, s.opt['budget']))
         jobs.sort(key=lambda j: -(P.at[j[0]].end - j[0])); t0 = time.time(); res = s.pool(jobs); s.fns = []
         # a number of the objects' doubts that the C makes a pointer of is an address: once more so
-        flip = {k for k, r in res.items() if r['verdict'] == 'EXACT' and s.P.is_address(k, s.numbers(r['text']))}
+        flip = {k: s.numbers(r['text']) for k, r in res.items() if r['verdict'] == 'EXACT' and s.P.is_address(k, s.numbers(r['text']))}
         if flip:
+            t = os.path.join(s.out, 'addresses.json'); old = json.load(open(t)) if os.path.exists(t) else {}
+            json.dump({**old, **{f'{k:04X}': v for k, v in sorted(flip.items())}}, open(t, 'w'))
             P.write(); s.symbols(); again = s.pool([j for j in jobs if j[0] in flip]); print(f'decompile: {len(flip)} functions again with an address that was a number')
             res.update({k: r for k, r in again.items() if r['verdict'] == 'EXACT'})
         for d in ('src', 'targets', 'obj'): shutil.rmtree(os.path.join(s.out, d), ignore_errors=True)

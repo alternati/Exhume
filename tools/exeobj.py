@@ -980,7 +980,12 @@ class Program:
             m.sw = dict(zip('GOZ', c))
             for x in 'Nk':
                 v = {f.sw[x] for f in m.fns if x in f.sw}; m.sw[x] = next(iter(v)) if len(v) == 1 else None
-            m.open = [x for q, x in enumerate('GOZ') if len({t[q] for t in ties}) > 1] + [x for x in 'Nk' if m.sw[x] is None]
+            # settled only by a function whose code excludes the other setting, or that comes back exact
+            # under one and not the other: a function that is never exact only leans to a setting. That
+            # a file has no -Z is never settled: what needs it shows it, but the decompiler can miss
+            # under -Z a function that it finds without
+            hard = lambda k: sum(s.miss(f, k) >= 1 for f in m.fns); h = [hard(k) for k in C]; mine = hard(c)
+            m.open = [x for q, x in enumerate('GOZ') if x == 'Z' and not c[q] or any(k[q] != c[q] and v <= mine for k, v in zip(C, h))] + [x for x in 'Nk' if m.sw[x] is None]
             m.against = [f for f in m.fns if s.miss(f, c) >= 1]
             got = [(lo, hi, why) for lo, hi, why in lim if lo <= a <= hi] if a else []
             m.why = ', '.join(sorted({w for _, _, w in got})) or ('the switches that decompile it' if a else 'the first')
