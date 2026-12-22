@@ -288,7 +288,7 @@ class Fn:
         j = at(k)
         if j is not None and j.mnemonic == M.CMP and j.op1_kind == OpKind.REGISTER and j.op1_register == R.SP:
             s.stkchk = True
-            if at(k + 1).mnemonic != M.JA or at(k + 2).flow_control != FlowControl.CALL: raise NoDraft('stack check')
+            if at(k + 1).mnemonic not in (M.JA, M.JB) or at(k + 2).flow_control != FlowControl.CALL: raise NoDraft('stack check')
             k += 3
         elif s.body0: pass
         if k >= len(o): raise NoDraft('empty')
@@ -1188,7 +1188,7 @@ class Lifter:
                     out.append(Stmt(kind='ifb', cond=invert(c), target=x)); return out + s.go(p, T, st, depth)
         if s.rule('order'):
             L = fn.blk.get(F)
-            if L and F not in fn.epi and len(L) == 1 and L[0].flow_control == FlowControl.UNCONDITIONAL_BRANCH and len(fn.pred[F]) == 1 and T != L[0].next_ip:
+            if L and F not in fn.epi and len(L) == 1 and L[0].flow_control == FlowControl.UNCONDITIONAL_BRANCH and len(fn.pred[F]) == 1 and T != L[0].next_ip and T > p:
                 a = s.go(F, L[0].near_branch_target, st, depth); b = s.go(p, T, st, depth)
                 if len(a) == 1 and a[0].kind in ('goto', 'return'): out.append(Stmt(kind='if', cond=invert(c), target=a[0])); return out + b
         then = s.go(p, T, st, depth); other = s.go(p, F, st, depth)
