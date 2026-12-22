@@ -197,6 +197,16 @@ class Stage(unittest.TestCase):
         q = self.S.source(self.by[self.fn('_title')], open(os.path.join(self.S.out, 'src', self.by[self.fn('_title')]['stem'] + '.C'), encoding='latin1').read(), 'other')
         r = self.S.judge([p, q]); self.assertFalse(r[p][0]); self.assertTrue(r[q][0], r[q][1])
 
+    def test_control_leaves_results(self):
+        """the control builds its spoiled sources elsewhere: what the judge left is the same after it"""
+        import hashlib
+        def all_of(*d):
+            return {p: hashlib.sha1(open(p, 'rb').read()).hexdigest() for x in d for r, _, fs in os.walk(os.path.join(self.S.out, x)) for p in (os.path.join(r, f) for f in fs)}
+        for f in self.S.fns:                             # the other tests judge sources of their own
+            if f['match']: self.assertTrue(self.S.judge([os.path.join(self.S.out, 'src', f['stem'] + '.C')]))
+        old = all_of('src', 'targets', 'obj', 'objects'); names = open(os.path.join(self.S.out, 'symbols.tsv')).read(); self.S.step_control()
+        self.assertGreater(len(all_of('control/obj')), 0); self.assertEqual(all_of('src', 'targets', 'obj', 'objects'), old); self.assertEqual(open(os.path.join(self.S.out, 'symbols.tsv')).read(), names)
+
     def test_declarations(self):
         """the bodies the decompiler stands in for the file's other functions become declarations"""
         p = self.S.source(dict(self.by[self.fn('_none')], stem='FXXXX'), 'int other(int a) { return 0; }\nvoid ' + self.fn('_none')[1:] + '(void)\n{\n    other(1);\n}\n', 'other')

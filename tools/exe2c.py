@@ -14,7 +14,8 @@ Steps, in order (all when none is named):
                 match.py and verify.py: a match is both. The decompiler's EXACT is only a candidate
     control     what sees a mistake: in each matching source two globals of one type change places; and
                 each matching function is done again from an object with a planted fault (a fixup
-                missing, invented, pointing to the next variable) or under one switch changed
+                missing, invented, pointing to the next variable) or under one switch changed. All of it
+                is built under control/: src/, targets/ and obj/ stay as the judge left them
     report      report.md and report.json
 
 It reads the EXE, the listing when there is one, exhume.toml, the toolchain, and nothing of the
@@ -194,11 +195,22 @@ class Stage:
         return s.fns
 
     # ---------------------------------------------------------------- judge
-    def judge(s, files):
-        """{path: (match, why)}: each source built by build.py, then match.py and verify.py"""
+    def judge(s, files, where=None):
+        """{path: (match, why)}: each source built by build.py, then match.py and verify.py. where: a
+        directory for the objects other than obj/, which holds the good sources' and nothing else"""
         if not files: return {}
+        old = s.r.dcfg_path; objs = os.path.join(where or s.out, 'obj')
+        if where:
+            os.makedirs(objs, exist_ok=True); s.r.dcfg_path = os.path.join(where, 'exhume.toml')
+            was = 'build = ' + json.dumps(os.path.join(s.out, 'obj')); t = open(old).read()
+            if t.count(was) != 1: sys.exit(f'exe2c: no {was} in {old}')
+            open(s.r.dcfg_path, 'w').write(t.replace(was, 'build = ' + json.dumps(objs)))
+        try: return s.judged(files, objs)
+        finally: s.r.dcfg_path = old
+
+    def judged(s, files, objs):
         # no object of an earlier build is judged in the place of one that was not built
-        obj = lambda p: os.path.join(s.out, 'obj', os.path.splitext(os.path.basename(p))[0])
+        obj = lambda p: os.path.join(objs, os.path.splitext(os.path.basename(p))[0])
         for p in files: shutil.rmtree(obj(p), ignore_errors=True)
         b = s.r.tool('build.py', *files, '--batch', '12', check=False)
         if not any(os.path.exists(os.path.join(obj(p), os.path.basename(obj(p)) + '.OBJ')) for p in files): sys.exit('exe2c: build.py built nothing: ' + (b.stdout + b.stderr)[-600:])
@@ -264,7 +276,7 @@ class Stage:
             if not pair: none += 1; continue
             k = t.index('\n{'); swap = dict(zip(pair, pair[::-1])); p = os.path.join(d, f['stem'] + '.C'); files[p] = f
             open(p, 'w', encoding='latin1').write(t[:k] + re.sub(r'\bg_[0-9A-F]{4}\b', lambda m: swap.get(m.group(0), m.group(0)), t[k:]))
-        res = s.judge(list(files)); ok = [p for p in files if res[p][0]]; by = {k: sum(res[p][1].startswith(k) for p in files) for k in ('match', 'verify')}
+        res = s.judge(list(files), d); ok = [p for p in files if res[p][0]]; by = {k: sum(res[p][1].startswith(k) for p in files) for k in ('match', 'verify')}
         json.dump(dict(tried=len(files), accepted=len(ok), match=by['match'], verify=by['verify'], none=none), open(os.path.join(s.out, 'control.json'), 'w'))
         print(f'control: {len(files)} sources with two globals exchanged: {by["match"]} refused by match.py, {by["verify"]} by verify.py, {len(ok)} accepted; {none} matching functions have no two globals of one type')
         if ok: sys.exit('control: accepted: ' + ' '.join(os.path.basename(p) for p in ok))
@@ -293,7 +305,7 @@ class Stage:
         # one directory after another: the objects are named by the source's stem
         for k in sorted({k for _, k in files.values()}):
             L = [q for q, x in files.items() if x[1] == k]
-            for q, (ok, why) in s.judge(L).items(): seen[files[q]] = why.split(':')[0] + '.py' if not ok else 'the search for numbers' if s.numbers(open(q, encoding='latin1').read()) and not by[files[q][0]].get('numbers') else 'none'
+            for q, (ok, why) in s.judge(L, d).items(): seen[files[q]] = why.split(':')[0] + '.py' if not ok else 'the search for numbers' if s.numbers(open(q, encoding='latin1').read()) and not by[files[q][0]].get('numbers') else 'none'
         n = {}
         for (st, k), x in seen.items(): n.setdefault(k, {}).setdefault(x, []).append(st)
         json.dump({k: {x: sorted(v) for x, v in d.items()} for k, d in n.items()}, open(os.path.join(s.out, 'faults.json'), 'w'), indent=1)
