@@ -61,7 +61,7 @@ def true_program(d):
 
 
 def recovered(d):
-    R = dict(fix={}, near=set(), mods=[], names={}, strings=set(), vars=set())
+    R = dict(fix={}, near=set(), mods=[], names={}, strings=set(), vars=set(), values=set())
     S = [l.rstrip('\n').split('\t') for l in open(os.path.join(d, 'modules.tsv')) if l[0] != '#']
     import config
     dg = config.load(os.path.join(d, 'exhume.toml')).dgroup_para * 16
@@ -74,7 +74,7 @@ def recovered(d):
     for l in open(os.path.join(d, 'names.tsv')):
         if l[0] == '#': continue
         a, n, k, what = l.rstrip('\n').split('\t')
-        if a[:3] == 'DS:': (R['strings'] if what.startswith('string') else R['vars']).add(int(a[3:], 16))
+        if a[:3] == 'DS:': (R['strings'] if what.startswith("string") else R["values"] if what.startswith("values") else R['vars']).add(int(a[3:], 16))
     return R
 
 

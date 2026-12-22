@@ -37,7 +37,7 @@ modules     besides that: a switch is a file's, so two functions that show diffe
             files, and a zero byte that only aligns the next string is a file's end.
 
 Names: _sub_1XXXX and _g_XXXX (capitals and no underscore for a pascal function), the library's own
-where it is the library's. A string has no name.
+where it is the library's. A string has no name, nor have the values a local array begins with.
 
 Limits: one code segment for all the C files (small, compact), near calls. Two files side by side
 with the same switches, no strings and no variable between them are taken for one."""
@@ -53,7 +53,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('closure', 'fill', 'gaps', 'use', 'headers', 'data', 'pairs', 'pad', 'lonely')
+RULES = ('closure', 'fill', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'pad', 'lonely')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -199,7 +199,8 @@ class Program:
         while todo:
             a, n = todo.pop()
             if s.covered(a): continue
-            hit = [(at, m) for at, m in s.index.get(n, []) if s.fits(m, a - at)]
+            placed = {v[1] for v in s.libmods.values()}         # a module is linked once
+            hit = [(at, m) for at, m in s.index.get(n, []) if m[0] not in placed and s.fits(m, a - at)]
             if len(hit) != 1: continue
             at, m = hit[0]; k += 1
             todo += [(x, y) for x, ys in s.place(a - at, m[0], m[1]).items() for y in ys]
@@ -349,7 +350,7 @@ class Program:
 
     # ================================================================ addresses and numbers
     def refs_of_code(s):
-        s.refs = []; s.cls = {}
+        s.refs = []; s.cls = {}; s.values = {}
         for f in s.fns:
             if f.fn: s.classes(f)
         if 'use' in s.rules: s.params()
@@ -588,14 +589,35 @@ class Program:
                 j = J(q)
                 if ds(j) and j.mnemonic == M.MOV: return True
             return False
-        if a is not None and ds(a) and not (a.mnemonic == M.MOV and a.op0_kind == OpKind.MEMORY): return True
-        r = i.op0_register if i.op0_kind == OpKind.REGISTER else None
-        for q in range(n + 1, min(n + 5, len(C))):
-            j = J(q)
-            if ds(j): return True
+        # in a register r: `push ds; mov r,X; push r`; `mov dx,ds; mov ax,X`; and after it `push ds;
+        # push r`, `mov dx,ds`, or r and DS stored in two words side by side
+        if i.op0_kind != OpKind.REGISTER or i.op0_register not in WORD: return False
+        r = i.op0_register; reg = lambda j, k: j.op_register(k) if j is not None and k < j.op_count and j.op_kind(k) == OpKind.REGISTER else None
+        if a is not None and ds(a) and reg(a, 0) is not None and (a.mnemonic == M.MOV or b is not None and b.mnemonic == M.PUSH and reg(b, 0) == r): return True
+        stored = None
+        for q in range(n + 1, min(n + 6, len(C))):
+            j, k = J(q), J(q + 1)
             if j.flow_control != FC.NEXT: break
-            if j.mnemonic == M.PUSH and j.op0_kind == OpKind.REGISTER and j.op0_register == r: break
+            if ds(j) and j.mnemonic == M.PUSH: return k is not None and k.mnemonic == M.PUSH and reg(k, 0) == r
+            if ds(j) and reg(j, 0) is not None: return q <= n + 2 and reg(j, 0) in (R.DX, R.CX)
+            if j.mnemonic == M.MOV and j.op0_kind == OpKind.MEMORY and (reg(j, 1) == r or ds(j)):
+                o = k if stored is None else stored
+                for x in (o, k):
+                    if x is not None and x.mnemonic == M.MOV and x.op0_kind == OpKind.MEMORY and {reg(j, 1), reg(x, 1)} == {r, R.DS} and x.memory_base == j.memory_base \
+                            and abs(((x.memory_displacement - j.memory_displacement + 0x8000) & 0xFFFF) - 0x8000) == 2: return True
+                if reg(j, 1) == r: return False
+                stored = j
+            if j.mnemonic == M.PUSH and reg(j, 0) == r or j.mnemonic in (M.MOV, M.POP, M.LEA) and reg(j, 0) == r: break
         return False
+
+    def copied(s, f, n):
+        """how many bytes the compiler's helper copies from the constant of instruction n: an
+        initialised local array or structure is copied from its values, which have no name"""
+        for q in range(n + 1, min(n + 4, len(f.code))):
+            i = f.code[q][0]
+            if i.flow_control == FC.CALL and (s.lib.get(i.near_branch_target) or '').endswith('SCOPY@'):
+                j = f.code[q - 1][0]; return j.immediate(1) if j.mnemonic == M.MOV and j.op0_register == R.CX else 0
+        return 0
 
     def decide(s, f, n, at, v, form):
         """is the word an address? A Ref, or a number (kept in doubts when it could be one)"""
@@ -618,6 +640,7 @@ class Program:
         if not data and not code: return
         logic = i.mnemonic in (M.AND, M.OR, M.XOR, M.TEST, M.IMUL, M.ADC, M.SBB)
         if logic: doubt('number', i.mnemonic and 'an operand of logic or of a long') if data and not s.far_data else None; return
+        if data and s.copied(f, n): s.values[v] = max(s.values.get(v, 0), s.copied(f, n)); add('data', True, 'copied from'); return
         if data and s.far_data:
             if s.with_ds(f, n, i): add('data', True, 'the offset of a far pointer into DS'); return
         o = None
@@ -760,6 +783,7 @@ class Program:
         cand = []
         for v, rs in sorted(point.items()):
             t = s.text(v) if s.user_data(v) else 0
+            if v in s.values: continue
             # a direct operand inside it: an array
             if v in direct or not t or any(v < x < v + t for x in direct): s.vars.add(v); continue
             fs = [order[r.fn] for r in rs if r.fn is not None]
@@ -805,14 +829,52 @@ class Program:
     def pair_up(s):
         """the second word of a long or far pointer has no name of its own: it is the first's + 2"""
         s.halves = set()
-        if 'pairs' not in s.rules: return
-        W = defaultdict(set)
-        four = {r.val for r in s.refs if r.space == 'data' and r.size == 4}
+        if 'pairs' in s.rules: s.pairs()
+        if 'records' in s.rules: s.records()
+
+    def records(s):
+        """an array's index is scaled by the size of an element, so an address less than one element
+        after an array's, indexed by the same scale, is a member of the element: name + offset"""
+        size = defaultdict(set)
         for f in s.fns:
-            L = [(n, i) for n, (i, c) in enumerate(f.code)]
-            ref = {}
+            sc = s.scales(f) if f.fn else {}
             for r in s.refs:
-                pass
+                if r.fn == f.start and r.form == 'indexed' and r.space == 'data': size[r.val].add(sc.get(r.ip, 1))
+        last = None
+        for v in sorted(size):
+            if v not in s.vars: continue
+            S = max(size[v])
+            if last and v - last[0] < last[1] and last[1] in size[v] and (v < s.lib_data) == (last[0] < s.lib_data): s.halves.add(v); s.vars.discard(v)
+            else: last = (v, S) if S > 1 else None
+
+    def scales(s, f):
+        """{instruction: what divides the value of its base register}, for the DS operands"""
+        from math import gcd
+        out = {}; reg = {}; labels = {i.near_branch_target for i, _ in f.code if i.flow_control in BRANCH} | {x for t in f.fn.tables.values() for x in t}
+        val = {}                                                      # registers that hold a constant
+        for i, c in f.code:
+            if i.ip in labels: reg, val = {}, {}
+            if i.memory_base == R.BX: out[i.ip] = reg.get(R.BX, 1)
+            elif i.memory_base in (R.SI, R.DI): out[i.ip] = reg.get(i.memory_base, 1)
+            if i.flow_control in (FC.CALL, FC.INDIRECT_CALL): reg, val = {}, {}; continue
+            if not i.op_count or i.op0_kind != OpKind.REGISTER: continue
+            d = i.op0_register; src = i.op1_register if i.op_count > 1 and i.op1_kind == OpKind.REGISTER else None; imm = i.op_count > 1 and i.op1_kind not in (OpKind.REGISTER, OpKind.MEMORY)
+            if i.mnemonic == M.MOV:
+                val.pop(d, None); reg.pop(d, None)
+                if imm: val[d] = i.immediate(1) & 0xFFFF
+                elif src: reg[d] = reg.get(src, 1); val.update({d: val[src]} if src in val else {})
+            elif i.mnemonic == M.SHL:
+                k = val.get(R.CL) if src == R.CL else i.immediate(1) if imm else 1
+                reg[d] = reg.get(d, 1) << min(k or 0, 15)
+            elif i.mnemonic in (M.IMUL, M.MUL) and i.op_count == 1:
+                reg[R.AX] = reg.get(R.AX, 1) * val.get(d, 1) if d != R.AX else 1; val.pop(R.AX, None); reg.pop(R.DX, None); val.pop(R.DX, None)
+            elif i.mnemonic == M.ADD and src: reg[d] = gcd(reg.get(d, 1), reg.get(src, 1))
+            elif i.mnemonic in (M.PUSH, M.CMP, M.TEST): pass
+            else: reg.pop(d, None); val.pop(d, None)
+        return out
+
+    def pairs(s):
+        four = {r.val for r in s.refs if r.space == 'data' and r.size == 4}
         byfn = defaultdict(list)
         for r in s.refs:
             if r.space == 'data' and r.form in ('direct', 'indexed') and r.size == 2: byfn[r.fn].append(r)
@@ -958,7 +1020,7 @@ class Program:
         mod = {k: n for n, m in enumerate(s.mods) for k in range(s.fns.index(m.fns[0]), s.fns.index(m.fns[0]) + len(m.fns))}
         for space, lo, hi in (('data', s.c0_data, s.lib_data), ('bss', s.bss_start, s.lib_bss)):
             items = [(v, {mod[u] for u in users.get(v, ())}, 1) for v in s.vars if lo <= v < hi]
-            if space == 'data': items += [(v, {mod[o]} if o is not None else set(), 50) for v, o in s.owner.items()]
+            if space == 'data': items += [(v, {mod[o]} if o is not None else set(), 50) for v, o in s.owner.items()] + [(v, {mod[k] for k in users.get(v, ())}, 50) for v in s.values]
             items.sort(key=lambda x: x[0]); n = len(s.mods)
             cost = [0] * n; back = []
             for v, u, w in items:
@@ -1027,7 +1089,7 @@ class Program:
                 return CS, (2, E(s.func(v))), 0
             if m.data[0] <= v < m.data[1]: return DS, (0, 2), v - m.data[0]
             if m.bss[0] <= v < m.bss[1]: return DS, (0, 3), v - m.bss[0]
-            if v in s.strings: return DS, (2, E(f'_g_{v:04X}')), 0
+            if v in s.strings or v in s.values: return DS, (2, E(f'_g_{v:04X}')), 0
             n, o = s.var(v); return DS, (2, E(n)), o
         for r in refs:
             at = r.at - m.start
@@ -1102,6 +1164,7 @@ class Program:
             for v in s.starts:
                 n = s.count[v] + sum(s.count[x] for x in (v + 2,) if x in s.halves); one += n == 1
                 o.write(f'DS:{v:04X}\t{s.name_of[v]}\t{n}\tvariable\n')
+            for v in sorted(s.values): o.write(f'DS:{v:04X}\t\t{s.count[v]}\tvalues of a local, {s.values[v]} bytes\n')
             for v in sorted(s.strings): o.write(f'DS:{v:04X}\t\t{s.count[v]}\tstring of {s.strings[v]} bytes\n')
             for f in s.fns: o.write(f'0000:{f.start:04X}\t{f.name}\t{sum(r.val == f.start and r.space == "code" and r.form != "table" for r in s.refs + s.dref)}\tfunction\n')
         with W('doubts.tsv') as o:
