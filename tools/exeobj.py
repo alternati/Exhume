@@ -51,7 +51,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely')
+RULES = ('gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -206,17 +206,43 @@ class Program:
         return (s.libdata[max(k)], v - max(k)) if k else None
 
     def headers(s):
-        """{function: [is the parameter a pointer?]} from the prototypes of the toolchain's headers"""
-        s.proto = {}
+        """s.proto {function: what each parameter is: 'ptr', 'fn' (of a function), 'num', 'long' (two
+        words) or None}, s.gives {function: 'ptr'} from the prototypes of the toolchain's headers"""
+        s.proto = {}; s.gives = {}; types = {}
         if 'headers' not in s.rules: return
-        home = s.cfg.home; pat = re.compile(r'\b(\w+)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)\s*;')
+        home = s.cfg.home; texts = []
         for d in (home, os.path.join(home, 'INCLUDE')):
             for f in sorted(glob.glob(os.path.join(d, '*.[Hh]'))):
                 t = re.sub(r'/\*.*?\*/', ' ', open(f, encoding='latin1').read(), flags=re.S)
-                for m in pat.finditer(t):
-                    args = [a.strip() for a in re.sub(r'\([^()]*\)', '()', m.group(2)).split(',')]
-                    if args in ([''], ['void']): continue
-                    s.proto.setdefault(m.group(1), ['ptr' if '*' in a or '[' in a else None if a == '...' or not a else 'fn' if '(' in a else 'num' for a in args])
+                texts.append(re.sub(r'\b(_Cdecl|_CType|cdecl|pascal|far|near|const|register|volatile)\b', ' ', re.sub(r'^[ \t]*#(?:.*\\\n)*.*$', '', t, flags=re.M)))
+        def what(a):
+            """a declaration without its declarator's name: what it makes"""
+            a = a.strip(); w = re.findall(r'\w+', a)
+            if re.search(r'\(\s*\*', a): return 'fn'
+            if '*' in a or '[' in a: return 'ptr'
+            known = next((types[x] for x in w if x in types), None)
+            if known: return known
+            if {'long', 'float'} & set(w) and 'double' not in w: return 'long'
+            return 'num' if {'int', 'char', 'short', 'unsigned', 'signed'} & set(w) else None
+        for t in texts:
+            for m in re.finditer(r'\btypedef\s+([^;{}]+);', t):
+                n = re.search(r'\(\s*\*\s*(\w+)\s*\)', m.group(1)) or re.search(r'(\w+)\s*$', m.group(1)); k = what(m.group(1))
+                if n and k: types.setdefault(n.group(1), k)
+        for t in texts:
+            for m in re.finditer(r'\b(\w+)\s*\(', t):
+                p = m.end(); depth = 1; cut = [p]
+                while p < len(t) and depth and t[p] not in ';{}':
+                    depth += {'(': 1, ')': -1}.get(t[p], 0)
+                    if t[p] == ',' and depth == 1: cut.append(p + 1)
+                    p += 1
+                if depth or not re.match(r'\s*(\)\s*\([^;{}]*\)\s*)?;', t[p:p + 200]): continue
+                cut.append(p); args = [t[x:y - 1].strip() for x, y in zip(cut, cut[1:])]; before = t[:m.start()][-60:]
+                if re.search(r'\*\s*$', before): s.gives.setdefault(m.group(1), 'ptr') if not re.search(r'\(\s*\*\s*$', before) else None
+                if args not in ([''], ['void']): s.proto.setdefault(m.group(1), [what(a) for a in args])
+
+    def prototype(s, n): return s.proto.get(n.lstrip('_')) or s.proto.get(n[1:]) or ()
+    def result(s, n): return s.gives.get(n.lstrip('_')) or s.gives.get(n[1:])
+    def width(s, a): return 4 if a == 'long' or a == 'ptr' and s.far_data else 2
 
     # ================================================================ the functions
     def frame(s, a): return s.image[a:a + 3] in (b'\x55\x8b\xec', b'\x55\x89\xe5') or s.image[a:a + 1] == b'\xc8'
@@ -307,6 +333,9 @@ class Program:
         for f, i, at, v, form in s.pending:
             if form != 'indexed': s.decide(f, i, at, v, form)
         s.refs += s.decided
+        if 'flow' in s.rules:
+            import typeflow
+            typeflow.settle(s)
         if not s.far_data: s.chain()
         s.lonely()
 
@@ -454,13 +483,11 @@ class Program:
             if t is None: return None
             n = s.lib.get(t)
             if n:
-                p = s.proto.get(n.lstrip('_')) or s.proto.get(n[1:])
-                if not p: return None
                 q = 0
-                for a in p:              # the offset of each parameter: far pointers and longs shift it
-                    if q == k: return a
+                for a in s.prototype(n): # the offset of each parameter: far pointers and longs shift it
+                    if q == k: return 'num' if a == 'long' else a
                     if a is None: return None
-                    q += 4 if a == 'ptr' and s.far_data else 2
+                    q += s.width(a)
                 return None
             g = s.at.get(t)
             if g is None or not g.fn: return None
@@ -611,6 +638,13 @@ class Program:
             if v in s.sure: add('data', False, 'a variable begins there'); doubt('address', 'a variable begins there'); return
         doubt('number', 'nothing shows its use' + (', a function begins there' if v in s.at else ', a text begins there' if t > 2 else ''))
 
+    def word(s, o): return w16(s.ds, o)
+
+    def as_address(s, d, space, sure, why):
+        """a constant that a doubt took for a number is an address"""
+        f = s.at[d['fn']]; i = next(i for i, c in f.code if i.ip <= d['at'] < i.ip + i.len)
+        d['taken'], d['why'] = 'address', why; s.refs.append(Ref(d['at'], d['val'], space, 'imm', sure, why, f.start, i.ip))
+
     def made(s, f, n, reg=None):
         """how the value of a register was made before instruction n: 'ptr' (a pointer), 'idx' (a
         scaled index), 'num' (another number) or None. Without reg: BX, the base of n's own memory operand"""
@@ -685,6 +719,7 @@ class Program:
             else: s.dref.append(Ref(s.dg + o - 2, v * 16 + t, 'far', 'pointer', True, 'far pointer', loc=3, add=v))
         if 'data' not in s.rules: return
         used = {r.val for r in s.refs if r.space == 'data'}; taken = {r.at - s.dg + k for r in s.dref for k in range(4)}
+        flow = s.flow.words() if 'words' in s.rules and 'flow' in s.rules else {}      # words that code follows or calls
         texts = {r.val: s.text(r.val) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val)}
         cand = {}
         for o in range(s.c0_data + (s.c0_data & 1), s.lib_data - 1, 2):
@@ -724,12 +759,15 @@ class Program:
             else: runs.append([o])
         for r in runs:
             for o in r:
-                v = w16(s.ds, o); use = s.uses(('g', o)); up = len(r) > 1 and all(w16(s.ds, b) == w16(s.ds, a) + s.text(w16(s.ds, a)) for a, b in zip(r, r[1:])) if cand[o] == 'data' else False
+                v = w16(s.ds, o); use = s.uses(('g', o)) if o not in flow else 'ptr' if cand[o] == 'data' else 'fn'; up = len(r) > 1 and all(w16(s.ds, b) == w16(s.ds, a) + s.text(w16(s.ds, a)) for a, b in zip(r, r[1:])) if cand[o] == 'data' else False
                 intext = any(a <= o < a + n for a, n in texts.items())
                 yes = not intext and (use == ('ptr' if cand[o] == 'data' else 'fn') or up or len(r) > 2)
                 why = 'used so' if use else 'strings end to end' if up else 'several side by side' if len(r) > 2 else 'inside a text' if intext else 'alone'
-                if yes: s.dref.append(Ref(s.dg + o, v, cand[o], 'pointer', use is not None or up, why))
+                if yes: s.dref.append(Ref(s.dg + o, v, cand[o], 'pointer', use is not None or up, why)); taken |= {o, o + 1}
                 if not (use or up): s.doubts.append(dict(at=s.dg + o, fn=None, val=v, kind='address or number', taken='address' if yes else 'number', why='in data: ' + why))
+
+        for o, (k, ip) in sorted(flow.items()):
+            if not {o, o + 1} & taken: s.dref.append(Ref(s.dg + o, w16(s.ds, o), 'code' if k == 'fn' else 'data', 'pointer', True, f'{"called" if k == "fn" else "used as a pointer"} at {ip:04X}')); taken |= {o, o + 1}
 
     # ================================================================ strings and variables
     def split_data(s):

@@ -36,6 +36,29 @@ int walk(int (*f)(int), int n) { int s; s = 0; while (n-- > 0) { s += (*f)(n); d
 int last(void) { switch (depth) { case 1: return 4; case 2: return 7; case 3: return 1; case 4: return 12; case 5: return total; } return 0; }
 """),
 }
+# constants whose use is seen only in another function: a member set in one file and followed in another,
+# a result through a parameter, either arm of ?:, a function given to a function, pointers compared and
+# subtracted; and numbers equal to places of the data and of the code
+BOX = 'struct part { int kind; int *rows; char *title; int (*run)(int); }; struct box { int w; struct part front, back; };\n'
+FLOW = {
+    'SETS': ('-G -O', '#include <stdlib.h>\n#include <string.h>\n' + BOX + """extern int twice(int); extern int count; extern void fill(struct box *b), give(int **p, char **q);
+static int gap[60]; static int one[20] = { 5, 6, 7 }; static int two[20] = { 9, 1 }; static char tag[30] = "a tag"; static char tog[30] = "other"; static struct box boxes; static int *now;
+static void leave(void) { count = 9; }
+static void sets(struct box *b) { b->front.rows = one; b->back.rows = two; b->front.title = tag; b->back.title = tog; b->front.run = twice; b->back.run = twice; fill(b); }
+static int outs(int n) { int *p; char *q; give(&p, &q); return p[n] + q[1]; }
+static void arms(int n) { now = n ? one : two; *now = n; strcpy(n > 2 ? tag : tog, "new"); atexit(leave); }
+static int below(int n) { int *p; int t = 0; for (p = one; p < one + 20; p++) t += *p; if (now >= two + 4) t += n; return t; }
+static int apart(int *p) { *p = 1; return p - two; }
+static int plain(int n) { int a = 300; if (n > 260) a += n; if (n * 2 == 400) a = 280; return a * 3 + (n & 270); }
+int main(void) { sets(&boxes); arms(outs(2)); return below(1) + apart(two + 3) + plain(4) + gap[2]; }
+"""),
+    'USES': ('-O -Z', '#include <stdio.h>\n' + BOX + """int count; static int store[25] = { 1, 2, 3 }; static char word[12] = "word";
+int twice(int n) { return n * 2; }
+static void each(struct box *b, struct part *t) { int i; for (i = 0; i < 3; i++) t->rows[i] += b->w; puts(t->title); b->w = (*t->run)(4); }
+void fill(struct box *b) { each(b, &b->front); each(b, &b->back); }
+void give(int **p, char **q) { *p = store; *q = word; }
+"""),
+}
 STUB = '''import json, os
 class Object:
     def __init__(s, data, opts): s.data, s.opts = data, opts
@@ -146,6 +169,22 @@ class Recovered(unittest.TestCase):
 
 class RecoveredCompact(Recovered):
     model = 'c'
+
+
+@unittest.skipIf(missing(), missing())
+class Flow(unittest.TestCase):
+    """typeflow.py: constants whose use is seen only somewhere else, all found and none invented"""
+
+    def try_model(self, model):
+        import exeobj, objtruth
+        d = tempfile.mkdtemp(prefix='flow'); self.addCleanup(shutil.rmtree, d, True); build(d, model, FLOW); missed = {}
+        for name, rules in (('with', exeobj.RULES), ('without', tuple(r for r in exeobj.RULES if r != 'flow'))):
+            P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, name), rules=rules).analyse(); P.write()
+            c, T, R = objtruth.compare(os.path.join(d, name), d); missed[name] = c['fixups: missed']; self.assertEqual(c['fixups: invented'], 0, name)
+        self.assertEqual(missed['with'], 0, R['lost']); self.assertGreater(missed['without'], 4)
+
+    def test_small(self): self.try_model('s')
+    def test_compact(self): self.try_model('c')
 
 
 @unittest.skipIf(missing(), missing())
