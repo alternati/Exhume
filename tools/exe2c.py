@@ -1,0 +1,237 @@
+"""The C of a stripped Turbo C++ 1.01 program, by tools alone: the EXE's modules as objects
+(tools/exeobj.py), each file's switches, a decompiler that works from objects, and the project's own
+verdict on every function (match.py and verify.py).
+
+    python3 tools/exe2c.py [--config PATH] [--no-listing] [STEP ...]
+
+Steps, in order (all when none is named):
+    objects     the EXE's functions, modules, data, fixups and names (exeobj.py)
+    switches    -G, -O and -Z of each module where its code does not show them: each function is
+                decompiled under every setting its code allows; a file has the setting under which
+                most of its functions come back exact, and a file ends where the setting changes
+    decompile   every function of every object, under its module's switches
+    judge       each C the decompiler calls exact, compiled by the project's toolchain (build.py), then
+                match.py and verify.py: a match is both. The decompiler's EXACT is only a candidate
+    control     the judge's own test: in each matching source two globals of one type change places
+    report      report.md and report.json
+
+It reads the EXE, the listing when there is one, exhume.toml, the toolchain, and nothing of the
+project's own (C sources, target tables, symbols.tsv). Everything goes to [exe2c] out (default
+<build>/exe2c), deleted first by `objects`. No model is called; the same inputs give the same files.
+
+[exe2c] in exhume.toml:
+    decompiler = "PATH"     the decompiler's checkout (tools/decompile.py and tools/objview.py in it);
+                            the environment's EXHUME_DECOMPILER wins. It is not part of Exhume
+    out = "build/exe2c"
+    budget = 400            compiles a function may take; switches_budget = 40 while trying switches
+The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.md has the rest."""
+import json, os, re, shutil, sys, time
+import concurrent.futures as cf, multiprocessing as mp
+here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
+import config, exeobj
+
+STEPS = ('objects', 'switches', 'decompile', 'judge', 'control', 'report')
+
+
+# ---------------------------------------------------------------- in a worker process
+_tool = {}
+
+
+def _start(path, lib, root):
+    os.environ['TCC101_LIB'] = lib; os.environ['TCC101_ROOT'] = root
+    sys.path.insert(0, os.path.join(path, 'tools'))
+    import decompile, objview
+    _tool.update(d=decompile, o=objview, objs={})
+
+
+def _run(job):
+    """(key, result) of one function: the decompiler's stable call"""
+    key, path, name, opts, budget = job; t0 = time.time()
+    try:
+        k = (path, tuple(opts))
+        if k not in _tool['objs']:
+            _tool['objs'].clear(); _tool['objs'][k] = open(path, 'rb').read()
+        ob = _tool['o'].Object(_tool['objs'][k], opts)
+        r = _tool['d'].decompile(ob, name, opts, budget)
+        out = dict(verdict=r.verdict, text=r.text, score=r.score, why=list(r.why or []), gotos=r.gotos, compiles=r.compiles)
+    except Exception as x:                       # the tool's own failure: said, and the function has no C
+        out = dict(verdict='INCOMPLETE', text='', score=None, why=[f'the decompiler stopped: {type(x).__name__}: {x}'], gotos=0, compiles=0)
+    out['seconds'] = time.time() - t0
+    return key, out
+
+
+class Stage:
+    def __init__(s, path, listing=True, rules=exeobj.RULES):
+        import tcc101
+        s.path = path; s.cfg = config.load(path); o = s.cfg.raw.get('exe2c', {}); s.opt = dict(budget=400, switches_budget=40); s.opt.update(o)
+        root = s.cfg.root
+        d = os.environ.get('EXHUME_DECOMPILER') or o.get('decompiler')
+        if not d: sys.exit('exe2c: no decompiler: [exe2c] decompiler, or EXHUME_DECOMPILER')
+        s.decompiler = os.path.normpath(os.path.join(root, os.path.expanduser(d)))
+        if not os.path.exists(os.path.join(s.decompiler, 'tools', 'decompile.py')): sys.exit(f'exe2c: no tools/decompile.py in {s.decompiler}')
+        s.out = os.path.normpath(os.path.join(root, o.get('out', os.path.join(s.cfg.build, 'exe2c'))))
+        s.lib = str(tcc101.default_library()); s.workers = tcc101.default_workers()
+        s.P = exeobj.Program(path, s.out, listing, rules); s.r = s.P.r; s.ready = False
+
+    def tool_commit(s):
+        """what the decompiler's checkout says it is"""
+        p = os.path.join(s.decompiler, 'COMMIT')
+        if os.path.exists(p): return open(p).read().strip()
+        import subprocess
+        r = subprocess.run(['git', '-C', s.decompiler, 'rev-parse', 'HEAD'], capture_output=True, text=True)
+        return r.stdout.strip() or 'unknown'
+
+    def pool(s, jobs):
+        """{key: result}, in parallel; big functions first so that no long one is left for the end"""
+        if not jobs: return {}
+        with cf.ProcessPoolExecutor(s.workers, mp_context=mp.get_context('spawn'), initializer=_start, initargs=(s.decompiler, s.lib, s.cfg.home)) as ex:
+            return dict(ex.map(_run, jobs))
+
+    # ---------------------------------------------------------------- objects, switches
+    def step_objects(s):
+        s.P.analyse(); s.P.write(); s.ready = True
+        c = s.P.summary; print(f"objects: {c['functions']} functions ({c['bytes']} bytes) in {c['modules']} modules, {c['fixups']} fixups, {c['variables']} variables, {c['strings']} strings")
+
+    def need(s):
+        if not s.ready: s.step_objects()
+
+    def base_opts(s):
+        """the project's switches without the ones a module decides"""
+        return re.sub(r'\s*-(N|k|G|O|Z)-?(?=\s|$)', '', ' ' + s.cfg.c_opts).split()
+
+    def opts(s, sw):
+        return s.base_opts() + [t for x, t in (('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z')) if sw.get(x)]
+
+    def step_switches(s):
+        s.need(); P = s.P; P.trial = {}; n = 0; t0 = time.time()
+        def tried(want):
+            jobs = [((f.start, c), os.path.join(s.out, 'obj', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'))), s.opt['switches_budget']) for f, c in want]
+            jobs.sort(key=lambda j: -(P.at[j[0][0]].end - j[0][0]))
+            for (a, c), r in s.pool(jobs).items(): P.trial.setdefault(a, {})[c] = 0 if r['verdict'] == 'EXACT' else r['score']
+            return len(jobs)
+        # -G and -O first; then -Z, under what each file turned out to have
+        n += tried([(f, c + (False,)) for f in P.fns for c in P.settings(f)]); P.modules(s.cfg.c_opts)
+        n += tried([(f, (f.module.sw['G'], f.module.sw['O'], True)) for f in P.fns])
+        json.dump({f'{a:04X}': {''.join('+' if x else '-' for x in c): v for c, v in t.items()} for a, t in sorted(P.trial.items())}, open(os.path.join(s.out, 'trial.json'), 'w'), indent=0)
+        P.modules(s.cfg.c_opts); P.write()
+        print(f'switches: {n} trials, {time.time() - t0:.0f} s; {len(P.mods)} modules')
+        for m in P.mods: print(f'  {m.name} {m.start:04X}-{m.end - 1:04X} {len(m.fns):4d} functions  {" ".join(s.opts(m.sw)):28} {"not settled by the code: " + " ".join("-" + x for x in m.open) if m.open else ""}')
+
+    # ---------------------------------------------------------------- decompile
+    def step_decompile(s):
+        s.need(); P = s.P; jobs = []
+        for m in P.mods:
+            o = s.opts(m.sw)
+            for f in m.fns: jobs.append((f.start, os.path.join(s.out, 'obj', m.name + '.OBJ'), f.name, o, s.opt['budget']))
+        jobs.sort(key=lambda j: -(P.at[j[0]].end - j[0])); t0 = time.time(); res = s.pool(jobs); s.fns = []
+        for d in ('src', 'targets', 'objc'): shutil.rmtree(os.path.join(s.out, d), ignore_errors=True)
+        for d in ('src', 'targets'): os.makedirs(os.path.join(s.out, d), exist_ok=True)
+        for m in P.mods:
+            for f in m.fns:
+                r = res[f.start]; e = dict(name=f.name, start=f.start, end=f.end, module=m.name, opts=' '.join(s.opts(m.sw)), stem=f'F{f.start:04X}', note=f.note, **{k: r[k] for k in ('verdict', 'score', 'why', 'gotos', 'compiles')})
+                s.fns.append(e)
+                if r['verdict'] != 'INCOMPLETE': s.source(e, r['text'])
+        s.symbols(); s.save(); n = {v: [f for f in s.fns if f['verdict'] == v] for v in ('EXACT', 'NEAR', 'INCOMPLETE')}
+        print(f'decompile: {len(s.fns)} functions in {time.time() - t0:.0f} s: ' + ', '.join(f'{len(x)} {v} ({sum(f["end"] - f["start"] for f in x)} bytes)' for v, x in n.items()))
+
+    def source(s, e, text, src='src'):
+        """one function as a source of its own. The bodies the decompiler stands in for functions of the
+        same file become declarations: in near code a call to either is the same bytes, and the
+        function's own file has only the function"""
+        mine = e['name'].lstrip('_').lower()
+        def decl(m): return m.group(0) if m.group(2).lower() == mine else m.group(1).rstrip() + ';'
+        text = re.sub(r'^([^\n{};/#]*?\b(\w+)\s*\([^{};]*\))\s*\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}[^\n]*$', decl, text, flags=re.M)
+        head = f"/* target: {e['stem']} */\n/* opts: {e['opts']} */\n/* {e['name']}: recovered by tools/exe2c.py */\n"
+        p = os.path.join(s.out, src, e['stem'] + '.C'); os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, 'w', encoding='latin1').write(head + text)
+        pub = e['name'][1:] if e['name'].startswith('_') else e['name']
+        s.r.write_table(e['stem'], s.r.hdr + e['start'], e['end'] - e['start'], e['start'], [(0, pub)], 'one function, found by tools/exeobj.py')
+        return p
+
+    def symbols(s):
+        """every name of the objects with its address: from exeobj.py, not from the C"""
+        P = s.P
+        with open(os.path.join(s.out, 'symbols.tsv'), 'w') as o:
+            o.write('# name\taddress\tname source\n# generated by tools/exe2c.py from tools/exeobj.py\'s names\n'); done = set()
+            def put(n, a, w):
+                if n not in done: done.add(n); o.write(f'{n}\t{a}\t{w}\n')
+            for n, a in sorted(P.given.items()): put(n, a, 'recovered')
+
+    def save(s): json.dump(s.fns, open(os.path.join(s.out, 'exe2c.json'), 'w'), indent=1)
+    def load(s):
+        if not hasattr(s, 'fns'): s.fns = json.load(open(os.path.join(s.out, 'exe2c.json')))
+        return s.fns
+
+    # ---------------------------------------------------------------- judge
+    def judge(s, files):
+        """{path: (match, why)}: each source built by build.py, then match.py and verify.py"""
+        if not files: return {}
+        s.r.tool('build.py', *files, '--batch', '12', check=False)
+        def one(p):
+            m = s.r.tool('match.py', p, '--no-build', check=False); last = lambda t, n: ' / '.join(x.strip() for x in [l for l in t.strip().splitlines() if l.strip()][-n:]) or 'no output'
+            if 'WHOLE SEGMENT MATCHES' not in m.stdout: return p, (False, 'match: ' + last(m.stdout + m.stderr, 1))
+            v = s.r.tool('verify.py', p, check=False)
+            if v.returncode or 'fixups and data verified' not in v.stdout: return p, (False, 'verify: ' + last(v.stdout + v.stderr, 3))
+            return p, (True, '')
+        with cf.ThreadPoolExecutor(os.cpu_count() or 2) as ex: return dict(ex.map(one, files))
+
+    def step_judge(s):
+        fns = s.load(); s.r.exe_facts(); src = {f['stem']: os.path.join(s.out, 'src', f['stem'] + '.C') for f in fns if f['verdict'] == 'EXACT'}
+        res = s.judge(list(src.values()))
+        for f in fns: f['match'], f['judge'] = res.get(src.get(f['stem']), (False, f['verdict']))
+        s.save(); ok = [f for f in fns if f['match']]; size = lambda L: sum(f['end'] - f['start'] for f in L)
+        print(f'judge: {len(ok)} of {len(fns)} functions match ({size(ok)} of {size(fns)} bytes, {100 * size(ok) / max(1, size(fns)):.1f}%); {sum(bool(f["gotos"]) for f in ok)} with goto')
+        for f in fns:
+            if f['verdict'] == 'EXACT' and not f['match']: print(f"  exact for the decompiler, refused: {f['name']}: {f['judge']}")
+
+    # ---------------------------------------------------------------- control
+    def step_control(s):
+        fns = s.load(); s.r.exe_facts(); d = os.path.join(s.out, 'control'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d); files = {}; none = 0
+        for f in fns:
+            if not f.get('match'): continue
+            t = open(os.path.join(s.out, 'src', f['stem'] + '.C'), encoding='latin1').read(); kinds = {}
+            for m in re.finditer(r'^extern ([^;()]*?)(g_[0-9A-F]{4})\b([^;()]*);', t, re.M): kinds.setdefault((m.group(1), m.group(3)), []).append(m.group(2))
+            pair = next((v[:2] for v in kinds.values() if len(v) > 1), None)
+            if not pair: none += 1; continue
+            k = t.index('\n{'); swap = dict(zip(pair, pair[::-1])); p = os.path.join(d, f['stem'] + '.C'); files[p] = f
+            open(p, 'w', encoding='latin1').write(t[:k] + re.sub(r'\bg_[0-9A-F]{4}\b', lambda m: swap.get(m.group(0), m.group(0)), t[k:]))
+        res = s.judge(list(files)); ok = [p for p in files if res[p][0]]; by = {k: sum(res[p][1].startswith(k) for p in files) for k in ('match', 'verify')}
+        json.dump(dict(tried=len(files), accepted=len(ok), match=by['match'], verify=by['verify'], none=none), open(os.path.join(s.out, 'control.json'), 'w'))
+        print(f'control: {len(files)} sources with two globals exchanged: {by["match"]} refused by match.py, {by["verify"]} by verify.py, {len(ok)} accepted; {none} matching functions have no two globals of one type')
+        if ok: sys.exit('control: accepted: ' + ' '.join(os.path.basename(p) for p in ok))
+
+    # ---------------------------------------------------------------- report
+    def step_report(s):
+        fns = s.load(); size = lambda L: sum(f['end'] - f['start'] for f in L); tot = max(1, size(fns)); sm = json.load(open(os.path.join(s.out, 'summary.json')))
+        A = [f for f in fns if f.get('match')]; R = [f for f in fns if f['verdict'] == 'EXACT' and not f.get('match')]
+        rows = [('match', A), ('exact for the decompiler, refused by match.py or verify.py', R)] + [(v.lower(), [f for f in fns if f['verdict'] == v]) for v in ('NEAR', 'INCOMPLETE')]
+        L = [f'# The C of {s.cfg.raw["project"]["name"]} from its EXE', '', f'Decompiler: {s.tool_commit()}. Listing: {"used" if sm["listing"] else "none"}.', '', '| result | functions | bytes | share |', '|---|---|---|---|']
+        L += [f'| {n} | {len(x)} | {size(x)} | {100 * size(x) / tot:.1f}% |' for n, x in rows] + [f'| all | {len(fns)} | {size(fns)} | 100% |', '']
+        L += [f'{sum(bool(f["gotos"]) for f in A)} of the matching functions have a goto.', '', f"Objects: {sm['modules']} modules, {sm['fixups']} fixups, {sm['variables']} variables ({sm['one_witness']} held by one instruction only), {sm['strings']} strings."]
+        L += [f'- {k}: {n}' for k, n in sm['doubts'].items()] + ['', '| module | first | last | functions | switches | not settled by the code |', '|---|---|---|---|---|---|']
+        for l in open(os.path.join(s.out, 'switches.tsv')):
+            if l[0] != '#': m, a, b, n, o, u = l.rstrip('\n').split('\t'); L.append(f'| {m} | {a} | {b} | {n} | {" ".join(s.base_opts() + o.split())} | {u} |')
+        c = os.path.join(s.out, 'control.json')
+        if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."]
+        L += ['', '| function | module | bytes | result | bytes that differ | why |', '|---|---|---|---|---|---|']
+        for f in fns:
+            what = 'match' if f.get('match') else 'refused' if f['verdict'] == 'EXACT' else f['verdict'].lower()
+            L.append(f"| {f['name']} | {f['module']} | {f['end'] - f['start']} | {what} | {f['score'] or ''} | {'; '.join(f['why']) if f['verdict'] == 'INCOMPLETE' else f['judge'] if what == 'refused' else ''}{' ' + f['note'] if f['note'] else ''} |")
+        open(os.path.join(s.out, 'report.md'), 'w').write('\n'.join(L) + '\n'); print('report: ' + os.path.relpath(os.path.join(s.out, 'report.md'), s.r.root))
+
+
+def main(argv):
+    path, a = config.pop_config(argv); lst = True; steps = []; rules = exeobj.RULES
+    while a:
+        x = a.pop(0)
+        if x == '--no-listing': lst = False
+        elif x == '--without': v = a.pop(0).split(','); rules = tuple(r for r in rules if r not in v)
+        else: steps.append(x)
+    bad = [x for x in steps if x not in STEPS]
+    if bad: sys.exit(f'exe2c: no step {bad[0]}')
+    S = Stage(path, lst, rules)
+    for x in steps or STEPS: getattr(S, 'step_' + x)()
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])
