@@ -15,6 +15,13 @@ seg = lambda p: f'_seg_{p:04X}'                          # as exeobj.py names a 
 far = lambda p: f'_far_{p:04X}'                          # as farcode.py names a far variable's
 
 
+def placed(P, spans):
+    """[(segment, place)] of the relocated words of a piece of the EXE in the order of its table; spans: [(segment,
+    from, to)]. None when the table is sorted"""
+    if not hasattr(P, '_table'): order(P, P.mods[0])
+    return [(k, a - lo) for a in P._table for k, lo, hi in spans if lo <= a < hi] or None
+
+
 def order(P, m):
     """[(segment, place)] of module m's relocated words, 1 its code, 2 its _DATA and 4 and 5 its rows, in the order of the EXE's table;
     None when that is sorted, as in an EXE that was packed: it says nothing then"""
@@ -25,6 +32,23 @@ def order(P, m):
     d = P.dg + m.data[0], P.dg + m.data[1]
     where = {r[0] + 4: (k, 6 * n + 4) for k, (_, L) in enumerate(P.rows.get(m.name, ()), 4) for n, r in enumerate(L)}
     return [(1, a - m.start) if m.start <= a < m.end else (2, a - d[0]) if d[0] <= a < d[1] else where[a] for a in P._table if m.start <= a < m.end or d[0] <= a < d[1] or a in where] or None
+
+
+def before_library(P):
+    """(where the library's code begins, where the start-up's ends)"""
+    end = P.libspans[0][1]; first = min((a for a, _ in P.libspans[1:] if a >= (end if P.far_code else P.mods[-1].end)), default=None)
+    if first is None: first = end if P.far_code else P.mods[-1].end
+    # a segment that begins at a paragraph has zeros before it
+    return (end if not any(P.image[end:first]) else first) if P.far_code else (first if any(P.image[P.mods[-1].end:first]) else P.mods[-1].end), end
+
+
+def files_before(P, lo, hi):
+    """how many files the linker met before the code [lo, hi): the relocations come in the order it met them"""
+    order(P, P.mods[0]); at = {}
+    for k, a in enumerate(P._table):
+        x = 'here' if lo <= a < hi else next((m.name for m in P.mods if m.start <= a < m.end), None)
+        if x: at.setdefault(x, k)
+    return sum(at.get(m.name, 1 << 30) < at['here'] for m in P.mods) if 'here' in at else 0
 
 
 def mixed(P, m, objb):
@@ -113,7 +137,8 @@ def segments(P, wanted, unnamed=0):
         segs.append((1 if o % 16 else 3, f'S{p:04X}', cls, bytes(body))); wanted.setdefault(far(p), (p, 0)); L = [(n, a[1] - (o - p * 16) & 0xFFFF) for n, a in wanted.items() if a[0] == p]
         pubs.append((0, k, L))
     segs.append((2, '_DATA', 'DATA', b''))
-    return objwrite.write('SEGMENTS', segs, [('DGROUP', [len(segs)])], ext, pubs, fx), hi * 16 - at0
+    spans = [(num[p], at0 if p == S[0] else p * 16, e * 16) for p, e in zip(S, ends)]
+    return objwrite.write('SEGMENTS', segs, [('DGROUP', [len(segs)])], ext, pubs, fx, placed(P, spans)), hi * 16 - at0
 
 
 def around(P, objs):

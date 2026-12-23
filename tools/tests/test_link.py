@@ -9,8 +9,10 @@ import concurrent.futures as cf, os, re, shutil, subprocess, sys, tempfile, unit
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOLS = os.path.dirname(HERE); sys.path[:0] = [HERE, TOOLS]
 from test_exeobj import missing, TC
 
+TASM = os.path.join(os.environ.get('EXHUME_TASM') or os.path.join(os.path.dirname(TC), 'TASM'), 'TASM.EXE')
 A = '#include <stdio.h>\n#include <string.h>\n#include <stdlib.h>\n'; EMU = ['EMU.LIB', 'MATH{M}.LIB']
 two = lambda a, b, **k: dict(files={'MAIN': ('-G -O', A + a), 'MORE': ('-O', A + b)}, **k)
+ASM = "%s_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _twice\n_twice proc %s\n %s\n ret\n_twice endp\n_TEXT ends\n end\n"
 MAIN = 'extern int more(int); int main(void) { return more(3); }\n'
 PROGRAMS = {
     # rows of the start-up's tables, in a file with other data and in one without
@@ -30,6 +32,10 @@ PROGRAMS = {
     'twins': ('s', dict(files={'MAIN': ('-P', 'class box { public: int n; box(int k) { n = k; } int get() { return n; } };\nint main() { box *p = new box(3); int k = p->get(); delete p; return k; }\n')})),
     'same_code': ('cl', two('extern void _graphexit(int); extern int more(int); int main(void) { _graphexit(1); return more(3); }\n', 'extern void far *_graphgetmem(unsigned); int more(int n) { return n + (_graphgetmem(n) != 0); }\n')),
     'one_of_two': ('cl', two('extern void far *_graphgetmem(unsigned); extern int more(int); int main(void) { return more(3) + (_graphgetmem(5) != 0); }\n', 'int more(int n) { return n + 1; }\n')),
+    # other languages' code in _TEXT: in large, where no C file is, calling one; and without a frame before the C files and behind them
+    'text_in_large': ('l', dict(files={'MAIN': ('-G -O', A + 'extern int far twice(int); extern int more(int); int main(void) { return twice(4) + more(1); }\n'), 'TWICE': ('asm', ASM % ('extrn _more:far\n', 'far', 'mov ax,seg _more\n push ax\n call _more\n pop cx')), 'MORE': ('-O', A + 'static int k = 2; int more(int n) { puts("more"); return n + k; }\n')})),
+    'no_frame_first': ('s', dict(files={'TWICE': ('asm', ASM % ('', 'near', 'mov bx,sp\n shl ax,cl')), 'MAIN': ('-G -O', A + 'extern int twice(int); int main(void) { return twice(4); }\n')})),
+    'no_frame_last': ('c', dict(files={'MAIN': ('-G -O', A + 'extern int twice(int); int main(void) { return twice(4); }\n'), 'TWICE': ('asm', ASM % ('', 'near', 'mov bx,sp\n shl ax,cl'))})),
     # GRAPHICS.LIB: called far in the same segment, and its first module has only data
     'graphics': ('scl', two('#include <graphics.h>\nextern int more(int); int main(void) { int d = 0, m; initgraph(&d, &m, ""); line(1, 2, 3, 4); return more(1); }\n', '#include <graphics.h>\nint more(int n) { outtextxy(n, 3, "text"); circle(5, 5, n); closegraph(); return n; }\n', libs=['GRAPHICS.LIB'])),
     # far variables; behind the emulator's code; and one that nothing names, before one that only data name
@@ -45,13 +51,17 @@ def make(d, model, p):
     import tcc101
     C = tcc101.Compiler(); M = model.upper(); objs = list(p['files'])
     for n, (o, s) in p['files'].items():
+        if o == 'asm': open(os.path.join(d, n + '.ASM'), 'w', newline='').write(s.replace('\n', '\r\n')); continue
         r = C.compile(['-c', '-w-', '-m' + model, *o.split(), n + '.C'], files={n + '.C': s.encode()}, root=TC); b = r.outputs.get(n + '.OBJ')
         if not b: raise AssertionError(f'{n}: {r.console}')
         open(os.path.join(d, n + '.OBJ'), 'wb').write(b)
     L = ['C0' + M, *p.get('before', []), *objs, *p.get('after', [])]
     open(os.path.join(d, 'L.RSP'), 'w', newline='').write(f"{p.get('link', '/c /m /s')} {' '.join(L)}\r\nP.EXE\r\nP.MAP\r\n{' '.join(x.format(M=M) for x in [*p.get('libs', []), 'C{M}.LIB'])}\r\n")
     cmd = ['node', os.path.join(TOOLS, 'dosrun.mjs'), d, '-t', '120', '--stage', TC]
-    for n in objs: cmd += ['-f', os.path.join(d, n + '.OBJ')]
+    asm = [n for n in objs if p['files'][n][0] == 'asm']
+    if asm and not os.path.exists(TASM): raise unittest.SkipTest('no TASM in ' + TASM)
+    for n in objs: cmd += ['-f', os.path.join(d, n + ('.ASM' if n in asm else '.OBJ'))]
+    for n in asm: cmd += ['--stage', os.path.dirname(TASM), '-c', f'TASM /ml {n}.ASM', '-o', n + '.OBJ']
     r = subprocess.run(cmd + ['-f', os.path.join(d, 'L.RSP'), '-c', 'TLINK @L.RSP', '-o', 'P.EXE', '-O', 'P.MAP'], capture_output=True, text=True)
     if not os.path.exists(os.path.join(d, 'P.EXE')): raise unittest.SkipTest('no DOS to link in: ' + (r.stdout + r.stderr)[-200:])
     open(os.path.join(d, 'exhume.toml'), 'w').write(f'[project]\nname = "P"\nroot = "."\nbuild = "build"\n[binary]\nexe = "P.EXE"\n[toolchain]\nprofile = "borland-tc101"\nhome = "{TC}"\nstage = ["{TC}"]\nnative = "tcc101"\nc_opts = "-m{model}"\n')

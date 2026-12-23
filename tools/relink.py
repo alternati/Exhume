@@ -64,9 +64,14 @@ def between(P, lo, hi, wanted):
     body = bytearray(P.image[lo:hi]); pubs = [(n, a[0] * 16 + a[1] - lo) for n, a in wanted.items() if a[0] != 'DS' and lo <= a[0] * 16 + a[1] < hi]
     ext = []; fx = {}
     for at, v in unrelocated(P, lo, hi):
+        if P.far_code and v not in (0, P.r.dgroup):
+            # a file's segment has no name in large: the function called, or the first of the file
+            to = v * 16 + W(P.image, at - 2); call = P.image[at - 3] == 0x9A and at - 3 >= lo and to in P.at; n = P.at[to].name if call else next((m.fns[0].name for m in P.mods if P.para(m.start) == v), seg(v))
+            if n not in ext: ext.append(n)
+            fx[at - lo - 2 * call] = (3 if call else 2, True, (5, None), (2, ext.index(n) + 1)); body[at - lo - 2 * call:at - lo + 2] = bytes(4 if call else 2); continue
         if v not in (0, P.r.dgroup) and seg(v) not in ext: ext.append(seg(v))
         fx[at - lo] = (2, True, (1, 1), (1, 1)) if v == P.r.dgroup else (2, True, (5, None), (2, ext.index(seg(v)) + 1) if v else (0, 1)); body[at - lo:at - lo + 2] = b'\0\0'
-    return objwrite.write('GAP', [(1, '_TEXT', 'CODE', bytes(body)), (2, '_DATA', 'DATA', b'')], [('DGROUP', [2])], ext, [(0, 1, pubs)], {1: fx, 2: {}})
+    return objwrite.write('GAP', [(1, '_TEXT', 'CODE', bytes(body)), (2, '_DATA', 'DATA', b'')], [('DGROUP', [2])], ext, [(0, 1, pubs)], {1: fx, 2: {}}, linkparts.placed(P, [(1, lo, hi)]))
 
 
 def plan(P, files, out, replace={}, unnamed=0):
@@ -77,15 +82,24 @@ def plan(P, files, out, replace={}, unnamed=0):
     for n, a in P.given.items(): p, o = a.split(':'); addr[n] = ('DS' if p == 'DS' else int(p, 16), int(o, 16))
     rec = {m.name: open(os.path.join(P.out, 'objects', m.name + '.OBJ'), 'rb').read() for m in P.mods if m.name not in right}
     used = {P.new.get(n, n) for b in [*objs.values(), *rec.values()] for o in [omffix.fixups(b)] for n in {o['ext'][f['target'][1]] for f in o['fixups'] if f['target'][0] == 2}}
-    wanted = {n: addr[n] for n in sorted(used) if n in addr} | ({} if P.far_code else {seg(v): (v, 0) for a, v in sorted(P.rel.items()) if P.mods[0].start <= a < P.mods[-1].end and v not in (0, P.r.dgroup)}); rows = []; have = set(); prev = None; linkparts.start_rows(P, wanted)
+    wanted = {n: addr[n] for n in sorted(used) if n in addr} | ({} if P.far_code else {seg(v): (v, 0) for a, v in sorted(P.rel.items()) if P.mods[0].start <= a < P.mods[-1].end and v not in (0, P.r.dgroup)}); rows = []; have = set(); linkparts.start_rows(P, wanted)
     P.mixed = [m.name for m in P.mods if m.name in rec and linkparts.mixed(P, m, rec[m.name])]
-    for m in P.mods:
-        if prev is not None and m.start > prev and not P.far_code:
-            b = between(P, prev, m.start, wanted); st = f'G{prev:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', m.start - prev, 0)); have |= set(omffix.fixups(b)['pubs'])
+    def gap(lo, hi):
+        if hi <= lo: return
+        b = between(P, lo, hi, wanted); st = f'G{lo:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', hi - lo, 0)); have.update(omffix.fixups(b)['pubs'])
+    # the linker puts the files' code behind the start-up's and before the library's: in large, that is only what is in
+    # _TEXT, no C file's
+    first, prev = linkparts.before_library(P)
+    ahead = linkparts.files_before(P, prev, first) if P.far_code else 0
+    for k, m in enumerate(P.mods):
+        if not P.far_code: gap(prev, m.start)
+        elif k == ahead: gap(prev, first)
         b = named(P, m, objs[m.name], wanted) if m.name in objs else copied(P, m, wanted); open(os.path.join(out, m.name + '.OBJ'), 'wb').write(b); have |= set(omffix.fixups(b)['pubs'])
-        rows.append((m.name, 'C' if m.name in right else 'copied', m.end - m.start, m.data[1] - m.data[0])); prev = m.end
+        rows.append((m.name, 'C' if m.name in right else 'copied', m.end - m.start, m.data[1] - m.data[0])); prev = prev if P.far_code else m.end
         if m.name in P.rows and m.name in right: b, n = linkparts.rows_object(P, m); st = f'I{m.start:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', n, 0))
         elif m.name in P.rows: rows[-1] = (*rows[-1][:2], rows[-1][2] + 6 * sum(len(L) for _, L in P.rows[m.name]), rows[-1][3])
+    if not P.far_code: gap(prev, first)
+    elif ahead == len(P.mods): gap(P.libspans[0][1], first)
     for st, b in ('SEGMENTS', linkparts.segments(P, wanted, unnamed)), ('TAIL', linkparts.tail(P, wanted)):
         if b: open(os.path.join(out, st + '.OBJ'), 'wb').write(b[0]); have |= set(omffix.fixups(b[0])['pubs']); rows.append((st, 'between', b[1], 0))
     # what neither they nor the library's publics name
