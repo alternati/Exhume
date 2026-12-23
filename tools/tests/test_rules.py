@@ -1,0 +1,128 @@
+"""The conditions of the stage's rules on small invented programs (ruleprogs.py): each is compiled in-process by Turbo
+C++ 1.01 (the tc101 port's library), linked by TLINK in DOS, and analysed from the EXE alone, with its rule and
+without. What is wrong in each analysis is counted against the compiler's own objects:
+
+    addresses  fixups missed, invented or of another kind        limits     files begun where none does, or not begun
+    strings    strings and variables taken for each other        constants  the same of floating constants
+    variables  a name inside another variable (`a + 1`: the price of an address, and no fault of the rule that finds it)
+                                                                 functions  not found, or none of the program's
+    joined     a variable that code names inside another     names      the program's own of a library's name without it
+    switches   a function said to show a switch its file does not have
+    link       the EXE linked again with everything copied is not the EXE (only where the program asks for it)
+    unsure     not wrong, but not said: functions where a file could begin, a limit only tried, a part with a range,
+               the switches of a file that its code does not show
+    parts      where a file's _DATA or _BSS begins is said wrong
+    stops      the analysis or the link stops with an error
+
+A program where the rule `acts` has to have less wrong with it, or no more wrong and less unsure. In one that comes `near`, the rule must do no harm.
+A program with `wrong` shows that the rule's condition is not right: an expected failure, with the reason beside it.
+
+    python3 -m unittest tools.tests.test_rules              the tests
+    python3 tools/tests/test_rules.py [--tsv] [NAME ...]    what is wrong with the rule and without, for each program
+
+Needs what test_exeobj.py needs, and TASM (EXHUME_TASM) for the programs with assembler."""
+import concurrent.futures as cf, os, shutil, subprocess, sys, tempfile, unittest
+from collections import Counter
+TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, TOOLS); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from ruleprogs import PROGS
+from test_exeobj import EXHUME, TC, missing
+TASM = os.environ.get('EXHUME_TASM') or os.path.join(EXHUME, 'toolchain', 'borland-tc101', 'TASM')
+
+
+def make(d, p):
+    """compile, assemble and link the program p in d, as test_exeobj.build does"""
+    import includes, tcc101
+    C = tcc101.Compiler(); M = p.model.upper(); asm = []; root = TC
+    if not includes.installed(TC): root = os.path.join(d, 'root'); includes.root(TC, root)
+    for n, (sw, src) in p.files.items():
+        if sw == 'asm': open(os.path.join(d, n + '.ASM'), 'w', newline='').write(src.replace('\n', '\r\n')); asm.append(n); continue
+        for kind, ext in (('-c', '.OBJ'), ('-S', '.ASM')):
+            r = C.compile([kind, '-w-', '-IC:\\INCLUDE', '-m' + p.model, *sw.split(), n + '.C'], files={n + '.C': src.encode()}, root=root); b = r.outputs.get(n + ext)
+            if not b: raise AssertionError(f'{n} does not compile: {r.console[-300:]}')
+            open(os.path.join(d, n + ext), 'wb').write(b)
+    L = [f'C0{M}', *p.first, *p.files, *p.objs]; libs = [x.format(M=M) for x in p.libs] + [f'C{M}.LIB']
+    open(os.path.join(d, 'L.RSP'), 'w', newline='').write(p.link + ' ' + '+\r\n'.join(L) + '\r\nP.EXE\r\nP.MAP\r\n' + ' '.join(libs) + '\r\n')
+    cmd = ['node', os.path.join(TOOLS, 'dosrun.mjs'), d, '-t', '60', '--stage', TC] + (['--stage', os.path.join(TASM, 'TASM.EXE')] if asm else [])
+    for n in p.files: cmd += ['-f', os.path.join(d, n + ('.ASM' if n in asm else '.OBJ'))]
+    for n in asm: cmd += ['-c', f'TASM /ml {n}.ASM', '-o', n + '.OBJ']
+    r = subprocess.run(cmd + ['-f', os.path.join(d, 'L.RSP'), '-c', 'TLINK @L.RSP', '-o', 'P.EXE', '-O', 'P.MAP'], capture_output=True, text=True)
+    if not os.path.exists(os.path.join(d, 'P.EXE')):
+        log = os.path.join(d, 'RUN.LOG'); raise AssertionError('no EXE: ' + (open(log, encoding='latin1').read() if os.path.exists(log) else r.stdout + r.stderr)[-300:])
+    for n in asm: os.remove(os.path.join(d, n + '.ASM'))       # objtruth.py reads the compiler's
+    open(os.path.join(d, 'exhume.toml'), 'w').write(f'[project]\nname="P"\nroot="."\nbuild="build"\n[binary]\nexe="P.EXE"\n[toolchain]\nprofile="borland-tc101"\nhome="{TC}"\nstage=["{TC}"]\nnative="tcc101"\nc_opts="-m{p.model}"\n')
+
+
+def judged(d, p, out):
+    """{what: how many are wrong} in the analysis without the rules `out`"""
+    import exeobj, objtruth, relink
+    rec = os.path.join(d, 'without' if p.rule in out else 'with'); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), rec, rules=tuple(r for r in exeobj.RULES if r not in out)).analyse(); Q.write()
+    c, T, R = objtruth.compare(rec, d); asm = {n for n, (sw, _) in p.files.items() if sw == 'asm'}; w = Counter(); g = lambda *k: sum(c[x] for x in k)
+    spans = [(a, b, n) for a, b, n in T['spans']]; mine = lambda a: next((n for x, y, n in spans if x <= a < y), None)
+    # the words of an assembler's file are not the compiler's to find
+    w['addresses'] = sum(k.startswith(('missed', 'fixups: invented', '(')) and mine(a) not in asm for a, k in R['lost'])
+    w['parts'] = sum('begins there, not' in k for a, k in R['lost'])
+    starts = {a for a, b, n in spans if n not in asm} ; w['limits'] = len(starts ^ {m.start for m in Q.mods}) if any(f.fn for f in Q.fns) else len(starts)
+    w['strings'] = g('strings: taken for variables', 'strings: not seen', 'variables: taken for strings', 'strings: inside another')
+    w['constants'] = g('constants: taken for variables', 'variables: taken for constants')
+    pools = lambda v: any(a <= v < b for a, b, _ in T.get('pools', ())); w['variables'] = sum(v not in T['vars'] and not pools(v) for v in Q.starts)
+    own = {v: n for v, n in T['vars'].items() if v not in Q.strings} if isinstance(T['vars'], dict) else {}; direct = {r.val for r in Q.refs if r.space == 'data' and r.form == 'direct'}
+    w['joined'] = sum(v in direct and v not in Q.starts for v in own); w['names'] = sum(n in Q.libpubs and Q.name_of.get(v) != n for v, n in own.items())
+    fns = {a for n, a in T['publics'].items() if mine(a) and a < T['dg'] and mine(a) not in asm}; w['functions'] = len(fns ^ set(Q.at))
+    for f in Q.fns:
+        n = mine(f.start)
+        if n is None or n in asm or '#pragma option' in p.files[n][1]: continue
+        sw = p.files[n][0].split(); w['switches'] += sum(v != (('-' + x if x != 'k' else '-k-') in sw) for x, v in f.sw.items())
+    for x in open(os.path.join(rec, 'limits.tsv')).read().splitlines()[1:]:
+        l = x.split('\t'); w['unsure'] += sum(int(l[1], 16) <= a <= int(l[2], 16) for a in Q.at) if l[3] == 'unknown' else l[3] != 'shown'
+    w['unsure'] += open(os.path.join(rec, 'data.tsv')).read().count(': range ') + sum(len(x.split('\t')[-1].split()) for x in open(os.path.join(rec, 'switches.tsv')).read().splitlines()[1:])
+    if p.equal:
+        r = relink.link(Q, [dict(name=m.name, exe='differs') for m in Q.mods], os.path.join(rec, 'link'))[0]; w['link'] = int(not (r and r['equal']))
+    return {k: n for k, n in w.items() if n}
+
+
+def measure(name):
+    """(name, what is wrong with the rule, what without it, None) or (name, None, None, why it was not measured)"""
+    p = PROGS[name]; d = tempfile.mkdtemp(prefix='rule')
+    def tried(out):
+        try: return judged(d, p, out)
+        except (Exception, SystemExit): return {'stops': 1}
+    try: make(d, p); return name, tried(p.alone), tried((*p.alone, p.rule)), None
+    except (Exception, SystemExit) as x: return name, None, None, f'{type(x).__name__}: {x}'[-400:]
+    finally: shutil.rmtree(d, True)
+
+
+def measured(names):
+    with cf.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex: return {r[0]: r[1:] for r in ex.map(measure, names)}
+
+
+def verdict(p, on, off):
+    """None when the rule does there what it has to, else what is wrong"""
+    total = lambda x: (sum(x.values()) - x.get('unsure', 0) - x.get('variables', 0), x.get('variables', 0), x.get('unsure', 0)); worse = {k: (off.get(k, 0), n) for k, n in on.items() if n > off.get(k, 0) and k != 'unsure' and not (k == 'variables' and on.get('addresses', 0) < off.get('addresses', 0))}
+    if worse: return 'the rule makes wrong: ' + ', '.join(f'{k} {a} -> {b}' for k, (a, b) in worse.items())
+    if p.kind == 'acts' and not total(on) < total(off): return f'the rule corrects nothing: {on or "nothing wrong"} with it, {off or "nothing wrong"} without'
+
+
+@unittest.skipIf(missing(), missing())
+class Rules(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): cls.got = measured(PROGS)
+
+
+def test(name):
+    def run(s):
+        on, off, why = s.got[name]
+        if why: s.fail(why)
+        v = verdict(PROGS[name], on, off)
+        if v: s.fail(v)
+    run.__doc__ = PROGS[name].wrong
+    return unittest.expectedFailure(run) if PROGS[name].wrong else run
+
+
+for _n in PROGS: setattr(Rules, 'test_' + _n, test(_n))
+
+if __name__ == '__main__':
+    a = sys.argv[1:]; tsv = '--tsv' in a; names = [n for n in PROGS if not [x for x in a if x[0] != '-'] or any(n.startswith(x) for x in a)]
+    for n, (on, off, why) in measured(names).items():
+        v = why or verdict(PROGS[n], on, off); x = PROGS[n].wrong
+        print('\t'.join([n, PROGS[n].model, str(on), str(off), v or 'right', x or '']) if tsv else f"{'ok  ' if bool(v) == bool(x) and not why else 'LOOK'} {n:22} with {on} without {off} | {v or 'right'}")
