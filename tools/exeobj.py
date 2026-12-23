@@ -532,10 +532,10 @@ class Program:
         return len(t) + 1 if ok == len(t) or len(t) >= 4 and ok * 4 >= len(t) * 3 and not any(c < 7 for c in t) else 0
 
     def inside_text(s, v):
-        """is DS:v past the first character of a text of at least four?"""
-        a = v
-        while a > s.c0_data and s.printable(s.ds[a - 1]): a -= 1
-        return a < v and s.ds[v] != 0 and s.text(a) > 4
+        """is DS:v past the beginning of a text that something points to?"""
+        if s.ds[v] == 0: return False
+        a = s.ds.rfind(b'\0', 0, v) + 1
+        return any(r.space == 'data' and r.form in ('imm', 'pointer') and a <= r.val < v and s.text(r.val) > 1 for r in s.refs + getattr(s, 'dref', []))
 
     @staticmethod
     def printable(c): return 32 <= c < 127 or c in (9, 10, 13)

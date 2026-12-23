@@ -167,6 +167,9 @@ class Stage:
         def decl(m): return m.group(0) if m.group(2).lower() == mine else m.group(1).rstrip() + ';'
         text = re.sub(r'^([^\n{};/#]*?\b(\w+)\s*\([^{};]*\))\s*\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}[^\n]*$', decl, text, flags=re.M)
         text = s.literals(text)
+        # an offset pushed without a segment is a function's or, where data is far, a near variable's:
+        # the decompiler takes a name of the objects' data for a function
+        if s.P.far_data: text = re.sub(r'^extern [\w ]+?\b(g_[0-9A-F]{4})\(\);', r'extern char near \1[];', text, flags=re.M)
         head = f"/* target: {e['stem']} */\n/* opts: {e['opts']} */\n/* {e['name']}: recovered by tools/exe2c.py */\n"
         p = os.path.join(s.out, src, e['stem'] + '.C'); os.makedirs(os.path.dirname(p), exist_ok=True)
         open(p, 'w', encoding='latin1').write(head + text)

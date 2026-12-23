@@ -24,9 +24,11 @@ may get pointers to several objects, even of several types (`free(void *)`). Eac
 linked with the member at that place in every object it gets.
 
 A node is a pointer when something reads or writes through it, when it goes with DS as the two halves
-of a far pointer, or when a function of the library whose prototype has a pointer there gets it; code
+of a far pointer, or when a function of the library whose prototype, or format string, has a pointer
+there gets it; code
 when it is called; a number when it is multiplied, divided, shifted, negated, masked, extended, part
-of a long, or in a signed comparison (pointers are compared without sign)."""
+of a long, read by halves, or in a signed comparison (pointers are compared without sign)."""
+import re
 from collections import defaultdict
 from iced_x86 import FlowControl as FC, Mnemonic as M, OpKind, Register as R
 
@@ -49,10 +51,10 @@ class Kind:
 class Node:
     """a word: up (the union), kind, into: the object a pointer to it has, spots: {(object, offset)}
     it is known to point to, far: how many calls away the code is that names it,
-    here: (where, value) of the constant it is a use of"""
-    __slots__ = ('up', 'kind', 'into', 'spots', 'far', 'here')
+    here: (where, value) of the constant it is a use of, own: the evidence of its own function"""
+    __slots__ = ('up', 'kind', 'into', 'spots', 'far', 'here', 'own')
 
-    def __init__(s): s.up = None; s.kind = Kind(); s.into = None; s.spots = set(); s.far = 0; s.here = None
+    def __init__(s): s.up = None; s.kind = Kind(); s.into = None; s.spots = set(); s.far = 0; s.here = None; s.own = {}
 
 
 class Obj:
@@ -80,6 +82,8 @@ class Flow:
         s.reads = {f.start: s.live(f) for f in P.fns if f.fn}
         s.wanted = s.results()
         for f in P.fns:
+            if f.fn and s.wanted.get(f.start): s.reads[f.start] = s.live(f, s.wanted[f.start])
+        for f in P.fns:
             if f.fn: s.function(f)
         s.solve(); s.sum = s.summed()
 
@@ -97,6 +101,7 @@ class Flow:
             a, b = top(a), top(b)
             if a is b: continue
             s.alike(a, b); s.changed = True; b.up = a; a.spots |= b.spots; b.spots = set(); a.far = min(a.far, b.far)
+            for k, v in b.own.items(): a.own.setdefault(k, v)
             if a.into is None: a.into = b.into
             elif b.into is not None: todo += s.merge(a.into, b.into)
 
@@ -134,10 +139,11 @@ class Flow:
         if not isinstance(n, Node): return
         w = s.why(n)
         if kind not in w: w[kind] = ip; s.changed = True
+        if kind not in top(n).own: top(n).own[kind] = ip; s.changed = True
 
     def points(s, o, off, ip):
         """the node of the address of a known place: a pointer"""
-        n = Node(); n.spots.add((o, off)); n.kind.why['ptr'] = ip; return n
+        n = Node(); n.spots.add((o, off)); n.kind.why['ptr'] = n.own['ptr'] = ip; return n
 
     def moved(s, n, d):
         """the node of n + d"""
@@ -179,7 +185,13 @@ class Flow:
 
     def is_(s, n, k):
         """is there evidence that n is of kind k, and none that it is of the other?"""
-        w = s.why(n) if isinstance(n, Node) else {}; return k in w and not {'ptr', 'num'} - {k} & set(w)
+        w = s.shown(n) if isinstance(n, Node) else {}; return k in w and not {'ptr', 'num'} - {k} & set(w)
+
+    def shown(s, n):
+        """the evidence of what n is. A cast, or a `void *`, can link a pointer with a number: where
+        the evidence is contradictory, what its own function shows of it goes first"""
+        w = s.why(n)
+        return top(n).own if 'ptr' in w and 'num' in w and top(n).own else w
 
     def arithmetic(s):
         """of a sum that is a pointer one part is the pointer and the other a number; a pointer less a
@@ -253,8 +265,8 @@ class Flow:
         if mn in (M.LOOP, M.JCXZ): rd.add(R.CX)
         return rd & set(WORDS), wr & set(WORDS)
 
-    def live(s, f):
-        """{block: registers needed at its start}; a function's result is dealt with apart"""
+    def live(s, f, result=()):
+        """{block: registers needed at its start}; result: the ones its callers read"""
         F = f.fn; gen = {}
         for b, L in F.blk.items():
             need, done = set(), set()
@@ -265,6 +277,7 @@ class Flow:
                         and not any(R.AX in s.uses(j)[1] or j.flow_control == FC.CALL for j in L[k + 1:]): rd = rd | {R.AX}
                 need |= rd - done; done |= wr
                 if i.flow_control in (FC.CALL, FC.INDIRECT_CALL): done |= {R.AX, R.BX, R.CX, R.DX}
+            if b in F.epi or L[-1].flow_control == FC.RETURN: need |= set(result) - done
             gen[b] = need, done
         live = {b: set(gen[b][0]) for b in F.blk}; go = True
         while go:
@@ -310,7 +323,7 @@ class Flow:
         """a node of the constant at `at`, a new one for each use: the compiler takes a register that
         holds the number already for another thing of the same value"""
         n = Node(); n.kind.consts.append((at, v)); s.consts.setdefault(at, []).append(n); n.here = at, v
-        if at in s.data: n.spots.add((s.dgroup, v)); n.kind.why['ptr'] = at
+        if at in s.data: n.spots.add((s.dgroup, v)); n.kind.why['ptr'] = n.own['ptr'] = at
         return n
 
     def again(s, n): return s.constant(*n.here) if isinstance(n, Node) and n.here else n
@@ -368,6 +381,8 @@ class Flow:
             at = ip + c.immediate_offset
             return None if at in P.rel else s.constant(at, i.immediate(i.op_count - 1) & 0xFFFF)
         def after(q=1): return L[k + q] if k + q < len(L) else None
+        for q in range(0 if mn in (M.CMP, M.TEST) else 1, i.op_count):      # half of it by itself: no pointer
+            if reg(q) in HALF and not (mn == M.XOR and reg(0) == reg(1)): s.mark(val(HALF[reg(q)]), 'num', ip)
         if any(kind(q) == OpKind.MEMORY for q in range(i.op_count)) and mn != M.LEA:
             cell, base = mem(); s.mark(base, 'ptr', ip)
             if P.in_ds(i): s.mark(base, 'near', ip)
@@ -490,7 +505,7 @@ class Flow:
         elif dst in WORDS: regs[dst] = None
 
     def number(s, ip):
-        n = Node(); n.kind.why['num'] = ip; return n
+        n = Node(); n.kind.why['num'] = n.own['num'] = ip; return n
 
     @staticmethod
     def jump(L, k):
@@ -521,27 +536,47 @@ class Flow:
         return None
 
     def used(s, g):
-        """the offsets from BP a function's own code names above its frame"""
+        """the offsets from BP a function's own code names above its frame. One it only takes the address
+        of is no parameter: with va_start it is whatever comes after the last"""
         if not hasattr(s, '_used'): s._used = {}
         if g.start not in s._used:
-            s._used[g.start] = {i.memory_displacement for i, _ in g.code if i.memory_base == R.BP and 4 <= i.memory_displacement < TOP}
+            s._used[g.start] = {i.memory_displacement for i, _ in g.code if i.mnemonic != M.LEA and i.memory_base == R.BP and 4 <= i.memory_displacement < TOP}
         return s._used[g.start]
 
     def library(s, f, name, args, ip):
         """what the prototype in the toolchain's header says of each argument"""
-        q = 0
+        q = 0; last = None
         for a in s.P.prototype(name):
+            if a is None and isinstance(last, Node): s.format(name, last, args[q:], ip)
             if a is None or q >= len(args): return
-            if args[q] != 'ds': s.mark(args[q], 'num' if a == 'long' else a, ip)
+            if args[q] != 'ds': s.mark(args[q], 'num' if a == 'long' else a, ip); last = args[q]
             q += s.P.width(a) // 2
+
+    def format(s, name, fmt, args, ip):
+        """what the format string of a printf or scanf says of the arguments after it"""
+        P = s.P; v = next((v for at, v in top(top(fmt).kind).consts if fmt.here == (at, v)), None)
+        if v is None or not re.search(r'(printf|scanf)$', name) or not P.text(v): return
+        t = P.ds[v:v + P.text(v) - 1].decode('latin1'); q = 0; far = P.far_data
+        for star, width, size, c in re.findall(r'%[-+ #0]*(\*?)([\d.]*\*?)([hlLNF]*)([a-zA-Z%\[])', t):
+            if c == '%': continue
+            if name.endswith('scanf'):
+                if star: continue
+                kinds = ['ptr']
+            else: kinds = ['num'] * ((star == '*') + width.count('*')) + ['ptr' if c in 'sn' else None if c == 'p' else 'real' if c in 'eEfgG' else 'long' if 'l' in size else 'num']
+            for k in kinds:
+                if q >= len(args) or k is None: return
+                if args[q] != 'ds' and k != 'real': s.mark(args[q], 'num' if k == 'long' else k, ip)
+                q += 4 if k == 'real' else 2 if k == 'long' or k == 'ptr' and (far or 'F' in size) and 'N' not in size else 1
 
     # ---------------------------------------------------------------- the answers
     def what(s, at):
         """'ptr', 'fn', 'num' or None for the constant at `at`, and where that is seen"""
         if at not in s.consts: return None, None
         if at in s.sum: return s.sum[at]
-        w = {k: ip for n in reversed(s.consts[at]) for k, ip in s.why(n).items()}; k = [x for x in ('ptr', 'fn', 'num') if x in w]
+        w = {k: ip for n in reversed(s.consts[at]) for k, ip in s.shown(n).items()}; k = [x for x in ('ptr', 'fn', 'num') if x in w]
         return (k[0], w[k[0]]) if len(k) == 1 else (None, None)
+
+    def mixed(s, at): return at not in s.sum and any({'ptr', 'num'} <= set(s.why(n)) for n in s.consts[at])
 
     def words(s):
         """{offset in DGROUP: ('ptr' | 'fn', where)} of the words of initialised data that are followed
@@ -562,32 +597,29 @@ class Flow:
         return out
 
 
+MIXED = 'used as a pointer, and also as a number'
+
+
 def unsettled(P):
     """{function: [(where, value, taken for, why)]}: the constants of the code that could be an address
-    or a number and of which nothing shows which. A number is certain, though nothing shows its use, when
+    or a number and of which nothing shows which, or contradictory things. A number is certain, though nothing shows its use, when
 
     - the same value is seen used as a number elsewhere: one constant of the program, written twice;
     - it falls inside a text, where nothing begins;
-    - a string begins there, and what points to it is known: the compiler writes a string for each
-      time it is in the source, so one place points to it;
     - data is far, nothing in the program has a near pointer, and it is no operand of a comparison or
       a subtraction (they take the offsets alone): elsewhere an offset goes with DS"""
     out = defaultdict(list); known = {d['val'] for d in P.doubts if d.get('num')}
     near = not P.far_data or not hasattr(P, 'flow') or any('near' in P.flow.why(n) for n in P.flow.nodes())
-    points = defaultdict(int)
-    for r in P.refs + P.dref:
-        if r.space == 'data': points[r.val] += 1
     for d in P.doubts:
         v, f = d['val'], d['fn']
         if d['kind'] != 'address or number' or f is None or d['taken'] != 'number' or d.get('num') or not d['why'].startswith(('nothing', 'used as', 'the sum')): continue
         if v not in P.at:
             i = next(i for i, c in P.at[f].code if i.ip <= d['at'] < i.ip + i.len)
             if v in known or P.user_data(v) and P.inside_text(v): continue
-            if v in P.strings and points[v] == 1 and '-d' not in P.cfg.c_opts.split(): continue
             if not near and i.mnemonic not in (M.CMP, M.SUB): continue
         out[f].append((d['at'], v, 'number', d['why']))
     for r in P.refs:
-        if r.space == 'data' and r.why == 'used as a pointer, and also as a number' and not P.text(r.val) > 2 and points[r.val] == 1: out[r.fn].append((r.at, r.val, 'address', r.why))
+        if r.space == 'data' and r.why == MIXED: out[r.fn].append((r.at, r.val, 'address', r.why))
     return {f: sorted(L) for f, L in out.items()}
 
 
@@ -600,7 +632,7 @@ def settle(P):
         for at, r in asked.items():
             k, ip = F.what(at)
             if k is None and P.user_data(r.val) and P.inside_text(r.val): k, ip = 'num', at
-            if k is None: r.sure = False; r.why = 'used as a pointer, and also as a number'
+            if k is None: r.sure = False; r.why = MIXED
             if k == 'num': P.refs.remove(r); P.doubts.append(dict(at=at, fn=r.fn, val=r.val, kind='address or number', taken='number', why=f'the same value is used as a number at {ip:04X}', num=True))
     # an index into an array that is a pointer elsewhere: the number is a member's offset
     F = Flow(P)
@@ -614,7 +646,8 @@ def settle(P):
             k, ip = F.what(d['at'])
             if k is None: continue
             v = d['val']; space = 'code' if k == 'fn' and (v in P.at or v in P.lib) else 'data' if k == 'ptr' and P.c0_data <= v <= P.bss_end else None
-            if space:
+            if space and F.mixed(d['at']): P.as_address(d, space, False, MIXED); more += 1
+            elif space:
                 P.as_address(d, space, True, f'the same value is {"called" if k == "fn" else "used as a pointer"} at {ip:04X}'); more += 1
             elif k == 'num': d['why'], d['num'] = f'the same value is used as a number at {ip:04X}', True
         if not more: break
