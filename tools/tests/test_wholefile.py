@@ -134,6 +134,15 @@ class Segments(unittest.TestCase):
     FILES = {'MAIN': ('-G -O', 'extern int far twice(int), far more(int); extern int kept; static int (far *way)(int) = more; int count = 2;\nint main(void) { count = twice(count); kept = (*way)(count); return kept; }\n'),
              'SIDE': ('-O -zCSIDE', 'int kept; int far more(int n) { kept = n + 3; return kept; }\nint far twice(int n) { int (far *f)(int) = more; return (*f)(n) * 2; }\n')}
 
+    def test_stack_length(self):
+        """a variable of the program that only the start-up reads, by its name: it has that name, and the library's is not linked"""
+        import exeobj, relink
+        F = {'MAIN': ('-O', 'extern unsigned _stklen = 8000; int count = 2; extern int more(int);\nint main(void) { count = more(count); return count; }\n'), 'MORE': ('-G -O', 'static int kept = 5; int more(int n) { kept += n; return kept; }\n')}
+        for m in 'scl':
+            d = tempfile.mkdtemp(prefix='stklen'); self.addCleanup(shutil.rmtree, d, True); build(d, m, F)
+            P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write(); self.assertIn('__stklen', P.name_of.values(), m)
+            c, rows, left, errs = relink.link(P, [dict(name=x.name, exe='differs') for x in P.mods], os.path.join(d, 'link')); self.assertIsNotNone(c, errs); self.assertTrue(c['equal'], (m, c))
+
     def test_link(self):
         import exeobj, relink
         d = tempfile.mkdtemp(prefix='segments'); self.addCleanup(shutil.rmtree, d, True); build(d, 'c', self.FILES)

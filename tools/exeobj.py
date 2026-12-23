@@ -164,6 +164,7 @@ class Program(FarCode):
             if m == 2:
                 near = f['frame'] and f['frame'][0] == 1          # through a group: data
                 if f['rel'] and near: data.setdefault(v, o['ext'][t])
+                elif f['rel']: s.loose.append((v, o['ext'][t]))    # the start-up's `mov di,_stklen` is through no group
                 elif not f['rel']: code.setdefault(v, []).append(o['ext'][t])
             elif m == 0 and f['rel']: bases[t][v] += 1
         segs = {}
@@ -180,7 +181,7 @@ class Program(FarCode):
         return code
 
     def library(s):
-        s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set()
+        s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set(); s.loose = []
         end = s.segments[1][0] if s.far_code and len(s.segments) > 1 else s.text_end
         for off, size, what, objb in libplace.found(s):
             if off + size <= end or not s.far_code: s.place(off, what, objb)
@@ -195,6 +196,8 @@ class Program(FarCode):
                 for n, (sg, a) in pubs.items():
                     if sg and segs[sg - 1][0] in ('_DATA', '_BSS'): holds.setdefault(n, (a, segs[sg - 1][2], sg, pubs))
                 p = ((end + page - 1) // page) * page
+        for v, n in s.loose:
+            if n in holds: s.libdata.setdefault(v, n)
         # an address with several names: the one the compiler calls a helper by (N_ in near code),
         # then the shortest
         helper = 'F_' if s.far_code else 'N_'
@@ -863,6 +866,7 @@ class Program(FarCode):
         """s.vars: addresses of variables; s.strings {address: length}. A string is only pointed to,
         once, reads as text, and comes in the order of the functions"""
         s.strides(); direct = {r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed') and s.mine(r.val)} - set(s.early) | {v for v in s.early.values() if s.mine(v)}
+        if 'called' in s.rules: direct |= {v for v in s.libdata if s.mine(v)}      # the program's own, that the library reads by its name
         point = defaultdict(list)
         for r in s.refs + s.dref:
             if r.space == 'data' and r.form in ('imm', 'pointer') and s.mine(r.val): point[r.val].append(r)
@@ -1262,7 +1266,7 @@ class Program(FarCode):
         """the starts that have a name, and the name and offset of any address"""
         s.starts = sorted(s.vars | s.odd); s.count = Counter(); s.name_of = {}
         # _stklen can be the program's own variable: it takes the place of the library's
-        for v in s.starts: s.name_of[v] = n = s.libdata[v] if v == s.stack else f'_g_{v:04X}'; s.given[n] = f'DS:{v:04X}'
+        for v in s.starts: s.name_of[v] = n = s.libdata[v] if v == s.stack or 'called' in s.rules and v in s.libdata and s.mine(v) else f'_g_{v:04X}'; s.given[n] = f'DS:{v:04X}'
         for f in s.fns: s.func(f.start)
         for r in s.refs + s.dref:
             if r.space == 'data': s.count[r.val] += 1
