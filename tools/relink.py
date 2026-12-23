@@ -6,18 +6,20 @@ What goes to TLINK, in the EXE's order:
 - each file that is right as a whole (wholefile.py): its C, compiled
 - for each other file an object with the EXE's own bytes: *copied*. An equal EXE made of them proves
   nothing, so their bytes are counted, and the count is given with every comparison
-- the code between two files that is no C file's (`G`...): copied too
+- the code between two files that is no C file's (`G`...), and that in segments of its own behind the
+  library's (SEGMENTS): copied too
 - NAMES.OBJ, no bytes: the addresses of the library's variables and functions that something of the program
   uses and no public of the library names. They are numbers from the EXE, said as such
 
 The control changes one thing at a time in the C of a file that is right (a constant, two variables of one
 type, an initial value), links again, and wants to see the difference."""
 import json, os, re, shutil, struct
-import exediff, fixups as omffix, objwrite
+import exediff, exeobj, fixups as omffix, objwrite, rebuild
 from context_omf import make_record
 
 W = lambda b, a: struct.unpack_from('<H', b, a)[0]
 nm = lambda n: bytes([len(n)]) + n.encode('latin1')
+seg = lambda p: f'_seg_{p:04X}'                          # as exeobj.py names a segment nothing else names
 
 
 def names_object(rows, ask=()):
@@ -27,26 +29,69 @@ def names_object(rows, ask=()):
     return b''.join(out + [make_record(0x8A, b'\0')])
 
 
+def unrelocated(P, lo, hi, o=None):
+    """the EXE's relocated words in the code [lo, hi) that no fixup of the object o makes: [(place, paragraph)]"""
+    has = {lo + f['off'] + (2 if f['loc'] == 3 else 0) for f in o['fixups'] if o['segs'][f['seg']][1] == 'CODE' and f['loc'] in (2, 3)} if o else set()
+    return [(a, v) for a, v in sorted(P.rel.items()) if lo <= a < hi and a not in has]
+
+
 def copied(P, m, wanted):
-    """the object of module m with the EXE's bytes, and the names among `wanted` that lie in it and that the
-    recovered object does not have (a string another file seems to use)"""
+    """the object of module m with the EXE's bytes, and the names of `wanted` (a string another file seems to use)"""
     code = [r for r in P.refs if P.at[r.fn].module is m]; b = P.module_object(m, code, [r for r in P.dref if m.data[0] <= r.at - P.dg < m.data[1]])
-    o = omffix.fixups(b); more = {1: [], 2: [], 3: []}
+    # a relocated word in code that no function was found in is a segment's all the same
+    lost = unrelocated(P, m.start, m.end, omffix.fixups(b))
+    if lost: b = P.module_object(m, code + [exeobj.Ref(at, v, 'seg', 'seg', True, 'relocated', None, at, loc=2) for at, v in lost], [r for r in P.dref if m.data[0] <= r.at - P.dg < m.data[1]])
+    return named(P, m, b, wanted)
+
+
+def named(P, m, b, wanted):
+    """the object b of module m with those names among `wanted` too that lie in it and that it does not have: one
+    more name for a place, no byte"""
+    o = omffix.fixups(b); more = {}; at = {n: next((k for k, g in enumerate(o['segs']) if g and (g[0] == n or n == 'CODE' and P.cfg.is_code_class(g[1]))), None) for n in ('CODE', '_DATA', '_BSS')}
     for n, a in wanted.items():
         if n in o['pubs']: continue
-        if a[0] == 'DS' and m.data[0] <= a[1] < m.data[1]: more[2].append((n, a[1] - m.data[0]))
-        elif a[0] == 'DS' and m.bss[0] <= a[1] < m.bss[1]: more[3].append((n, a[1] - m.bss[0]))
-        elif a[0] != 'DS' and m.start <= a[0] * 16 + a[1] < m.end: more[1].append((n, a[0] * 16 + a[1] - m.start))
-    end = make_record(0x8A, b'\0'); extra = b''.join(make_record(0x90, bytes([k > 1, k]) + b''.join(nm(n) + struct.pack('<HB', a, 0) for n, a in L[q:q + 20])) for k, L in more.items() for q in range(0, len(L), 20))
+        if a[0] == 'DS' and m.data[0] <= a[1] < m.data[1]: more.setdefault(at['_DATA'], []).append((n, a[1] - m.data[0]))
+        elif a[0] == 'DS' and m.bss[0] <= a[1] < m.bss[1]: more.setdefault(at['_BSS'], []).append((n, a[1] - m.bss[0]))
+        elif a[0] != 'DS' and m.start <= a[0] * 16 + a[1] < m.end: more.setdefault(at['CODE'], []).append((n, a[0] * 16 + a[1] - m.start))
+    end = make_record(0x8A, b'\0'); extra = b''.join(make_record(0x90, bytes([k != at['CODE'], k]) + b''.join(nm(n) + struct.pack('<HB', a, 0) for n, a in L[q:q + 20])) for k, L in more.items() if k for q in range(0, len(L), 20))
+    if not b.endswith(end): return b
     # the publics go before the data they do not depend on: any place before the end will do
     return b[:-len(end)] + extra + end
 
 
 def between(P, lo, hi, wanted):
     """the code [lo, hi) that is no file's, as it is"""
-    seg = P.para(lo); body = P.image[lo:hi]; pubs = [(n, a[0] * 16 + a[1] - lo) for n, a in wanted.items() if a[0] != 'DS' and lo <= a[0] * 16 + a[1] < hi]
-    ext = []; fx = {1: {}}
-    return objwrite.write('GAP', [(1, '_TEXT', 'CODE', body)], [], ext, [(0, 1, pubs)], fx)
+    body = bytearray(P.image[lo:hi]); pubs = [(n, a[0] * 16 + a[1] - lo) for n, a in wanted.items() if a[0] != 'DS' and lo <= a[0] * 16 + a[1] < hi]
+    ext = []; fx = {}
+    for at, v in unrelocated(P, lo, hi):
+        if v not in (0, P.r.dgroup) and seg(v) not in ext: ext.append(seg(v))
+        fx[at - lo] = (2, True, (1, 1), (1, 1)) if v == P.r.dgroup else (2, True, (5, None), (2, ext.index(seg(v)) + 1) if v else (0, 1)); body[at - lo:at - lo + 2] = b'\0\0'
+    return objwrite.write('GAP', [(1, '_TEXT', 'CODE', bytes(body)), (2, '_DATA', 'DATA', b'')], [('DGROUP', [2])], ext, [(0, 1, pubs)], {1: fx, 2: {}})
+
+
+def segments(P, wanted):
+    """(an object, its bytes) of the code in segments of its own behind the library's, where near code has only
+    other languages' and nothing but a relocated word tells one segment from the next: as it is, with the
+    relocated words and the names that others use. None if there is none"""
+    # the start-up names what comes behind them: its own segments, and DGROUP. The library can have segments too
+    # (the emulator), which the linker brings: the program's are those its files and their data reach
+    lo = P.text_end // 16; hi = min(v for a, v in P.rel.items() if a < P.libspans[0][1] and v >= lo); V = sorted({v for v in P.rel.values() if lo <= v < hi})
+    end = lambda p: next((v for v in V if v > p), hi); new = {v for a, v in P.rel.items() if P.mods[0].start <= a < P.mods[-1].end or P.c0_data <= a - P.dg < P.lib_data} & set(V); S = set()
+    while new: S |= new; new = {v for a, v in P.rel.items() if any(p * 16 <= a < end(p) * 16 for p in new)} & set(V) - S
+    S = sorted(S); hi = end(S[-1]) if S else hi
+    if P.far_code or not S or S != V[:len(S)] or S[0] != lo: return None
+    # the first may begin in the paragraph where the library's code ends
+    at0 = max([lo * 16] + [b for _, b in P.libspans if lo * 16 < b < lo * 16 + 16])
+    num = {0: 1, **{p: k + 2 for k, p in enumerate(S)}}; ends = [*S[1:], hi]; segs = [(1, '_TEXT', 'CODE', b'')]; fx = {k + 1: {} for k in range(len(S) + 2)}; pubs = []
+    for p, e in zip(S, ends):
+        o = at0 if p == lo else p * 16; body = bytearray(P.image[o:e * 16]); k = num[p]
+        for at, v in P.rel.items():
+            if not o <= at < e * 16 or v not in num and v != P.r.dgroup: continue
+            fx[k][at - o] = (2, True, (1, 1), (1, 1)) if v == P.r.dgroup else (2, True, (5, None), (0, num[v])); body[at - o:at - o + 2] = b'\0\0'
+        segs.append((1 if o % 16 else 3, f'S{p:04X}', 'CODE', bytes(body))); L = [(n, a[1] - (o - p * 16) & 0xFFFF) for n, a in wanted.items() if a[0] == p]
+        if L: pubs.append((0, k, L))
+    segs.append((2, '_DATA', 'DATA', b''))
+    return objwrite.write('SEGMENTS', segs, [('DGROUP', [len(segs)])], [], pubs, fx), hi * 16 - at0
 
 
 def plan(P, files, out, replace={}):
@@ -57,12 +102,14 @@ def plan(P, files, out, replace={}):
     for n, a in P.given.items(): p, o = a.split(':'); addr[n] = ('DS' if p == 'DS' else int(p, 16), int(o, 16))
     rec = {m.name: open(os.path.join(P.out, 'objects', m.name + '.OBJ'), 'rb').read() for m in P.mods if m.name not in right}
     used = {n for b in [*objs.values(), *rec.values()] for o in [omffix.fixups(b)] for n in {o['ext'][f['target'][1]] for f in o['fixups'] if f['target'][0] == 2}}
-    wanted = {n: addr[n] for n in used if n in addr}; rows = []; have = set(); prev = None
+    wanted = {n: addr[n] for n in used if n in addr} | ({} if P.far_code else {seg(v): (v, 0) for a, v in P.rel.items() if P.mods[0].start <= a < P.mods[-1].end and v not in (0, P.r.dgroup)}); rows = []; have = set(); prev = None
     for m in P.mods:
         if prev is not None and m.start > prev and not P.far_code:
             b = between(P, prev, m.start, wanted); st = f'G{prev:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', m.start - prev, 0)); have |= set(omffix.fixups(b)['pubs'])
-        b = objs.get(m.name) or copied(P, m, wanted); open(os.path.join(out, m.name + '.OBJ'), 'wb').write(b); have |= set(omffix.fixups(b)['pubs'])
+        b = named(P, m, objs[m.name], wanted) if m.name in objs else copied(P, m, wanted); open(os.path.join(out, m.name + '.OBJ'), 'wb').write(b); have |= set(omffix.fixups(b)['pubs'])
         rows.append((m.name, 'C' if m.name in right else 'copied', m.end - m.start, m.data[1] - m.data[0])); prev = m.end
+    b = segments(P, wanted)
+    if b: open(os.path.join(out, 'SEGMENTS.OBJ'), 'wb').write(b[0]); have |= set(omffix.fixups(b[0])['pubs']); rows.append(('SEGMENTS', 'between', b[1], 0))
     # what neither they nor the library's publics name
     import omf
     lib = set()
@@ -112,7 +159,12 @@ def link(P, files, where, replace={}):
     objs = [P.r.lib_file(P.r.startup())] + [os.path.join(where, r[0] + '.OBJ') for r in rows]; P.r.link_errors = []
     rc, errs = P.r.tlink(objs, os.path.join(where, 'run'), 'PROG', libraries(P), P.r.link_opts()); exe = os.path.join(where, 'run', 'PROG.EXE')
     if errs or not os.path.exists(exe): return None, rows, left, errs or [f'TLINK gave no EXE (exit {rc})']
-    return compare(P, open(exe, 'rb').read(), rows), rows, left, []
+    c = compare(P, open(exe, 'rb').read(), rows)
+    # an EXE that was packed and unpacked has its relocations sorted and a header that no linker wrote
+    if not c['equal'] and not c['differ'] and c['image'] == c['linked'] and 'missing' not in c['relocations']:
+        try: c['restyled'] = rebuild.restyle_header(open(exe, 'rb').read(), P.cfg.exe, exe); c['equal'] = open(exe, 'rb').read() == P.cfg.exe
+        except SystemExit: pass
+    return c, rows, left, []
 
 
 def faults(P, files):

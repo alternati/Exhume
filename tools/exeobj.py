@@ -62,7 +62,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'behind', 'inside', 'called', 'held')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -103,7 +103,7 @@ class Program(FarCode):
         m = re.search(r'-m([tsmclh])', s.cfg.c_opts); s.model = m.group(1) if m else 's'
         if s.model not in 'scl': sys.exit(f'exeobj: the {s.model} model is not handled: small, compact and large only')
         s.far_data = s.model in 'cl'; s.far_code = s.model == 'l'
-        s.doubts = []; s.trial = {}
+        s.doubts = []; s.trial = {}; s.firm = set()
 
     # ================================================================ the EXE and the library
     def load(s, fresh=True):
@@ -227,6 +227,8 @@ class Program(FarCode):
         lib = [(off, v) for off, v in sorted(s.libmods.items()) if off]
         d = [v[2]['_DATA'][0] for _, v in lib if v[2].get('_DATA', (0, 0))[1]]
         b = [v[2]['_BSS'][0] for _, v in lib if v[2].get('_BSS', (0, 0))[1]]
+        # the linker lays every segment in the order of the modules: one whose data is out of the order of the code disagrees with the rest
+        if 'agree' in s.rules: d, b = libplace.rising(d), libplace.rising(b)
         # a base outside its segment is of a module that only looks like the library's
         s.lib_data = min((x for x in d if s.c0_data <= x < s.bss_start), default=s.bss_start)
         s.lib_bss = min((x for x in b if s.bss_start <= x < s.bss_end), default=s.bss_end)
@@ -1168,8 +1170,9 @@ class Program(FarCode):
         if t and any(v is not None for v in t.values()):
             v = t.get(c, t.get((g, o, not z), 'not tried')); best = min(x for x in t.values() if x is not None)
             # exact under another setting and not under this is a proof: worth one more file, but not two
-            # (one function alone in the middle of its file would need a cut on each side)
-            if v != 'not tried' and (v is None or v > best): n += (1.5 if 'proof' in s.rules else 1) if best == 0 else 0.5
+            # (one function alone in the middle of its file would need a cut on each side), unless the other
+            # setting was tried with every compile a function may take (s.firm)
+            if v != 'not tried' and (v is None or v > best): n += (2.5 if f.start in s.firm else 1.5 if 'proof' in s.rules else 1) if best == 0 else 0.5
         return n
 
     def modules(s, default=''):
@@ -1285,6 +1288,9 @@ class Program(FarCode):
         """the name of a routine in another segment"""
         n = f'_sub_{s.base + r.val:X}'; s.given[n] = f'{r.add:04X}:{r.val - r.add * 16:04X}'; return n
 
+    def segment_name(s, p):
+        n = f'_seg_{p:04X}'; s.given[n] = f'{p:04X}:0000'; return n
+
     def write(s):
         d = os.path.join(s.out, 'objects'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
         s.nfix = 0; s.given = {}; s.names()
@@ -1359,7 +1365,7 @@ class Program(FarCode):
                 return CS, (2, E(s.func(v))), 0
             if m.data[0] <= v < m.data[1]: return DS, (0, 2), v - m.data[0]
             if m.bss[0] <= v < m.bss[1]: return DS, (0, 3), v - m.bss[0]
-            if v in s.strings or v in s.values or v in s.consts: return DS, (2, E(f'_g_{v:04X}')), 0
+            if v in s.strings or v in s.values or v in s.consts: s.given[f'_g_{v:04X}'] = f'DS:{v:04X}'; return DS, (2, E(f'_g_{v:04X}')), 0
             n, o = s.var(v); return CS if r.ip in s.checks else DS, (2, E(n)), o          # the compiler's own name has no group
         for r in refs:
             at = r.at - m.start
@@ -1376,7 +1382,7 @@ class Program(FarCode):
                 else:
                     # the segment half of a function's address: the function its offset half names
                     q = min((x for x in refs if x.space == 'code' and x.form == 'imm' and x.add == r.val and abs(x.at - r.at) < 16), key=lambda x: abs(x.at - r.at), default=None)
-                    fx[1][at] = (2, True, CS, (0, 1) if q and m.start <= q.val < m.end else (2, E(s.func(q.val) if q else f'_seg_{r.val:04X}')))
+                    fx[1][at] = (2, True, CS, (0, 1) if (m.start <= q.val < m.end if q else r.val == s.para(m.start)) else (2, E(s.func(q.val) if q else s.segment_name(r.val))))
                 struct.pack_into('<H', text, at, 0); continue
             fr, t, held = target(r); fx[1][at] = (1, True, fr, t); struct.pack_into('<H', text, at, held)
         for r in drefs:
@@ -1387,6 +1393,8 @@ class Program(FarCode):
             if size == 4: dat[at + 2:at + 4] = b'\0\0'
         for a, n in s.fp.items():
             if m.start <= a < m.end: fx[1][a - m.start] = (1, True, (4, None), (2, E(n)))
+        # the file with `main` asks the linker for the module that makes argv, when main has parameters: no other file does
+        if 'argv' in s.rules and '__setargv__' in s.libpubs and any(f.name == '_main' for f in m.fns): E('__setargv__')
         s.nfix += len(fx[1]) + len(fx[2])
         return objwrite.write(m.name + '.C', [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, '_DATA', 'DATA', dat), (2, '_BSS', 'BSS', m.bss[1] - m.bss[0])], [('DGROUP', [2, 3])], ext,
                               [(0, 1, [(f.name, f.start - m.start) for f in m.fns]),

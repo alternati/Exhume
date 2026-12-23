@@ -6,6 +6,8 @@
 2. An external decompiler, which works from objects, turns each function into C that it has compiled and compared.
 3. `match.py` and `verify.py` judge that C against the EXE. The decompiler's own "exact" only makes a candidate.
 
+Then the same for whole files: the decompiler writes each file, `tools/wholefile.py` judges it against the EXE, and `tools/relink.py` links the program again with the files that are right.
+
 No model is called, and the same inputs give the same files.
 
     python3 tools/exe2c.py --config exhume.toml                   every step
@@ -16,10 +18,10 @@ No model is called, and the same inputs give the same files.
 
 - `[binary] exe`. `listing` and `dgroup_para` are used when they are there. DGROUP is otherwise read from the startup code. The listing only adds places where a function may begin.
 - `[toolchain]` with the `borland-tc101` profile, its `home` with the `LIB` and `INCLUDE` directories, and `c_opts` with the memory model (`-ms`, `-mc` or `-ml`). The other switches in `c_opts` are used only for a file whose code does not settle them.
-- `[exe2c] decompiler`, or the environment's `EXHUME_DECOMPILER`: a directory with `tools/decompile.py` and `tools/objview.py`. The stage calls `objview.Object(data, opts)` and `decompile.decompile(ob, name, opts, budget)`, and reads `verdict`, `text`, `score`, `why`, `gotos` and `compiles` of the result. A decompiler whose `Object` has a parameter `strings` also gets the offsets in the object's `_DATA` where a string surely begins; the stage looks at the signature, and calls one without it as before.
+- `[exe2c] decompiler`, or the environment's `EXHUME_DECOMPILER`: a directory with `tools/decompile.py` and `tools/objview.py`. The stage calls `objview.Object(data, opts)` and `decompile.decompile(ob, name, opts, budget)`, and reads `verdict`, `text`, `score`, `why`, `gotos` and `compiles` of the result. A decompiler whose `Object` has a parameter `strings` also gets the offsets in the object's `_DATA` where a string surely begins; the stage looks at the signature, and calls one without it as before. The same goes for a parameter `constants`: the floating constants, as pairs of the offset in `_DATA` and the size in bytes (4, 8 or 10). The step `files` calls `whole.whole(ob, opts, budget, results)`; a decompiler without it gives no files.
 - The tc101 port's library (`TCC101_LIB`, docs/config.md, `native`) and a DOS.
 
-Last measured with the tc101 decompiler at 23f2043.
+Last measured with the tc101 decompiler at c415d57.
 
 It does not read C sources, target tables or symbols.tsv.
 
@@ -31,6 +33,7 @@ In `[exe2c] out`, default `<build>/exe2c`:
 |---|---|
 | `objects/M<start>.OBJ` | one object for each file found |
 | `objects/M<start>.strings` | the offsets in its `_DATA` where a string surely begins, in decimal, one per line; empty when there is none |
+| `objects/M<start>.constants` | its floating constants, `offset size` in decimal, one per line; only those `doubts.tsv` has nothing about |
 | `modules.tsv`, `switches.tsv` | where each file begins and why, between which functions the limit could also lie, its switches, and the ones the code does not settle |
 | `limits.tsv` | for each file, the run of functions its first is among, `shown` or `likely`, and by what, or `tried`: the decompiler finds these functions only under other switches, which is no proof of a file; and `unknown`: the runs with any of which one more file could begin, and nothing in the EXE says so |
 | `data.tsv` | what each file has in `_DATA` and `_BSS`, in order: where its parts begin and end (`shown`, `likely`, or a `range` that holds the place), each variable with its size at most, its name, and whether another file uses it, the strings, constants and arrays' values, and the bytes nothing refers to |
@@ -38,6 +41,8 @@ In `[exe2c] out`, default `<build>/exe2c`:
 | `doubts.tsv` | each value that could be an address or a number, each text that could be a string or a variable, what it was taken for, and why |
 | `symbols.tsv`, `constants.tsv` | for `verify.py`: the address of every name, and the places that hold a floating constant |
 | `src/F<start>.C`, `exe2c.json` | the C and the verdict of each function |
+| `files/M<start>.C`, `files.tsv` | each file as a whole; the decompiler's verdict, the EXE's, how many of its functions, bytes of `_DATA` and places in `_BSS` are right, and the first differences |
+| `link/`, `link.json` | the objects, TLINK's response file and map, and the EXE; whether it is the original, the bytes that differ, and **the bytes that are copied from the original** |
 | `doubtful.tsv` | the constants of matching functions that nothing shows to be a number or an address |
 | `control.json`, `faults.tsv`, `control/` | the controls: their results, and the objects they build, which are never those of the results |
 | `report.md` | all of it in tables |
@@ -52,6 +57,10 @@ The head of `exeobj.py` says what in the compiler, the linker or the EXE format 
 - **Floating point.** The linker turns the instructions of the 8087 into the emulator's interrupts; `tools/tcfloat.py` puts back the compiler's bytes and fixups, along the code that is reached. A file's floating constants stand among its strings, one copy of equal ones for the file, so a file reaches at least to the last function that reads its constants. A place the 8087 only reads is taken for a constant when nothing in the program can change it; beside an array that an index or a pointer walks it is taken for a variable, and `doubts.tsv` says so.
 - **Large model.** `tools/farcode.py`: each file has a code segment, and the relocated words name it, so the files' limits are exact, and so are the addresses of functions.
 - **Library.** Its modules are recognised by their bytes, and their own fixups name the functions and variables they use.
+
+The library's data begins where the first of its modules has its own, the emulator's FPINIT included. A module counts only where all its code is found, and only if its data comes in the order of the code, as the linker lays both: one that disagrees with the rest does not move the limit.
+
+A trial has few compiles. A function exact under other switches than its file's is therefore tried under the file's with all the compiles a function may take. If it is exact there too, it shows nothing. If not, it is of another file (`firm`), even alone between two functions of the first.
 
 `--without RULE,...` leaves rules out, to measure them (`exeobj.RULES`). A rule stays only if it finds more and loses nothing.
 
@@ -69,6 +78,23 @@ The head of `exeobj.py` says what in the compiler, the linker or the EXE format 
 - **Floating constants.** A function compiled alone has its own copy of a constant that the original file already had, so its `_DATA` lies in pieces. `verify.py` (`tools/fconst.py`) compares each constant where the EXE reads it, and accepts it only from a place `constants.tsv` lists. The same bytes in a variable are not enough: `v[1]` of an array that something else changes holds 0.3 too. A place with a doubt gives a doubtful match, never a clean one.
 
 `tools/tests/objtruth.py` compares recovered objects with the compiler's own, for a program built from known sources.
+
+## Whole files
+
+`files.tsv` has two verdicts for each file, and they do not say the same:
+
+- The decompiler compares its file with the recovered object: IDENTICAL, HOLES, FUNCTIONS, JOINED, PARTIAL, ASSEMBLER. A wrong object that it reproduces is IDENTICAL.
+- `tools/wholefile.py` puts the compiled file where the EXE has it, resolves the fixups as the linker would, and compares with the EXE: `equal`, `order` or `differs`. The recovered object is not used, only the places and the addresses of names.
+
+`order` means: the same variables with the same sizes (checked one by one, but for a byte that aligns the next), `_DATA` and the functions right by name, and only `_BSS` in another order. Turbo C++ orders variables without an initial value by its table of names, so the order is in names the EXE does not have. The decompiler has to choose them.
+
+A file that is not right takes nothing from its functions: a match is a match of the function.
+
+## The link
+
+`tools/relink.py` gives TLINK the start-up module, the files in the EXE's order, and the libraries. A file that is `equal` goes in as compiled C. Any other goes in as an object with the EXE's own bytes, and so does code that is no compiler's, between files or in segments of its own behind the library. **Those bytes are copied, and an equal EXE says nothing about them**: every result has their number beside it. An EXE that was packed and unpacked has a header no linker wrote; `rebuild.py`'s `restyle_header` lays it out again, and the result says what it changed.
+
+Its control changes a constant, exchanges two variables and changes an initial value, one at a time, in the C of a file that is right, links again, and must see each. A program without a file that has one of the three says so.
 
 ## The large model
 

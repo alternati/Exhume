@@ -13,7 +13,7 @@ HEAD = 'extern int count, table[]; extern double scale(double, int); extern char
 FILES = {
     'MAIN': ('-G -O', '#include <stdio.h>\n#include <string.h>\n' + HEAD + """int count = 3; static char line[41]; static int zeros[60]; int spare, other;
 static void put(char *s) { strcpy(line, s); puts(line); spare = count + 7; other = spare * 2; }
-int main(void) { put("a line"); put(title(count)); zeros[count] = step(2); printf("%f %d\\n", scale(2.0, last(1)), spare - other); return 0; }
+int main(int argc, char **argv) { if (argc > 3) put(argv[1]); put("a line"); put(title(count)); zeros[count] = step(2); printf("%f %d\\n", scale(2.0, last(1)), spare - other); return 0; }
 """),
     'RATE': ('-O -N', HEAD + """static double total;
 double half(double x) { return x * 0.75; }
@@ -69,6 +69,27 @@ class Whole(unittest.TestCase):
         for a, v in self.P.libmods.items():
             if a and v[2].get('_DATA'): self.assertIn((a, v[1].split(':')[1].split('.')[0]), at)
 
+    def test_disagrees(self):
+        """one module of the library with its data out of the others' order moves nothing"""
+        import copy, libplace
+        P = self.P; was = P.libmods, P.lib_data, P.lib_bss; off = max(P.libmods); v = copy.deepcopy(P.libmods[off]); v[2]['_DATA'] = (P.c0_data, 4)
+        try: P.libmods = {**P.libmods, off: v}; P.regions(); self.assertEqual((P.lib_data, P.lib_bss), was[1:])
+        finally: P.libmods = was[0]; P.regions()
+        self.assertEqual([libplace.rising(x) for x in ([], [5], [9, 1, 2, 3], [1, 2, 0, 3], [4, 4, 5, 1])], [[], [5], [1, 2, 3], [1, 2, 3], [4, 4, 5]])
+
+    def test_argv(self):
+        """the file with `main` asks for the library's module that makes argv, as the compiler's object does, and no other"""
+        import fixups
+        asks = lambda p: '__setargv__' in fixups.fixups(open(p, 'rb').read())['ext']
+        self.assertEqual([st for st in FILES if asks(os.path.join(self.P.out, 'objects', self.mod[st].name + '.OBJ'))], [st for st in FILES if asks(os.path.join(self.d, st + '.OBJ'))])
+
+    def test_firm(self):
+        """a function exact under one setting alone is a file of its own among others' only when the other setting had every compile"""
+        P = self.P; f = P.fns[1]; c = (f.module.sw['G'], f.module.sw['O'], f.module.sw['Z']); o = (c[0], not c[1], c[2]); was = P.trial, P.firm, dict(f.sw)
+        try:
+            f.sw.pop('G', None); f.sw.pop('O', None); P.trial = {f.start: {c: 9, o: 0}}; P.firm = set(); self.assertEqual((P.miss(f, c), P.miss(f, o)), (1.5, 0)); P.firm = {f.start}; self.assertEqual((P.miss(f, c), P.miss(f, o)), (2.5, 0))
+        finally: P.trial, P.firm = was[:2]; f.sw.clear(); f.sw.update(was[2])
+
     def test_pointers(self):
         """no variable begins inside a far pointer that a relocation shows"""
         P = self.P; v = self.T['publics']; self.assertFalse(P.pointers() & {x - k for x in P.vars for k in (1, 2, 3)}); self.assertIn(v['_table'] - P.dg, P.vars)
@@ -96,7 +117,7 @@ class Whole(unittest.TestCase):
         P = self.P; files = []
         for st in FILES:
             self.judged(st); a, _ = self.compiled(st); open(os.path.join(P.out, 'files', self.mod[st].name + '.OBJ'), 'wb').write(a); files.append(dict(name=self.mod[st].name, exe='equal'))
-        w = os.path.join(self.d, 'link'); c, rows, left, errs = relink.link(P, files, w); self.assertIsNotNone(c, errs); self.assertTrue(c['equal'], c); self.assertEqual({r[1] for r in rows} - {'names'}, {'C'})
+        w = os.path.join(self.d, 'link'); c, rows, left, errs = relink.link(P, files, w); self.assertIsNotNone(c, errs); self.assertTrue(c['equal'], (c, rows, left)); self.assertEqual({r[1] for r in rows} - {'names'}, {'C'})
         bad, _ = self.compiled('MAIN', lambda t: t.replace('count + 7', 'count + 9')); c = relink.link(P, files, w, {files[0]['name']: bad})[0]; self.assertFalse(c['equal']); self.assertEqual(c['differ'], {files[0]['name']: 1})
         c, rows, left, errs = relink.link(P, [dict(f, exe='differs') for f in files], w); self.assertIsNotNone(c, errs); self.assertEqual((c['differ'], {r[1] for r in rows} - {'names'}), ({}, {'copied'}))
         self.assertEqual(sum(r[2] + r[3] for r in rows), sum(m.end - m.start + m.data[1] - m.data[0] for m in P.mods))
@@ -104,6 +125,21 @@ class Whole(unittest.TestCase):
 
 class WholeSmall(Whole): model = 's'
 class WholeLarge(Whole): model = 'l'
+
+
+
+@unittest.skipIf(missing(), missing())
+class Segments(unittest.TestCase):
+    """code in a segment of its own, that near code calls far and data points to: no file's, copied with its relocations"""
+    FILES = {'MAIN': ('-G -O', 'extern int far twice(int), far more(int); extern int kept; static int (far *way)(int) = more; int count = 2;\nint main(void) { count = twice(count); kept = (*way)(count); return kept; }\n'),
+             'SIDE': ('-O -zCSIDE', 'int kept; int far more(int n) { kept = n + 3; return kept; }\nint far twice(int n) { int (far *f)(int) = more; return (*f)(n) * 2; }\n')}
+
+    def test_link(self):
+        import exeobj, relink
+        d = tempfile.mkdtemp(prefix='segments'); self.addCleanup(shutil.rmtree, d, True); build(d, 'c', self.FILES)
+        P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write(); w = os.path.join(d, 'link')
+        c, rows, left, errs = relink.link(P, [dict(name=m.name, exe='differs') for m in P.mods], w); self.assertIsNotNone(c, errs)
+        self.assertIn('SEGMENTS', [r[0] for r in rows]); self.assertTrue(c['equal'], (c, rows, left)); self.assertNotIn('restyled', c)
 
 
 if __name__ == '__main__': unittest.main()

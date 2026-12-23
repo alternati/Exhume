@@ -3,8 +3,6 @@ module is found; this says which of them are the module.
 
 - A module is where all its code is. mapsmall.py looks for a module's other blocks in the code too, and a
   `_BSS` of forty zeros is in any forty zeros.
-- The linker lays the files of its command line first, and behind them what it takes out of the libraries:
-  a function of the program can be the same bytes as one of the library's (one that only calls `free`).
 - The emulator's library, or the one for a real 8087, is a library too. Its FPINIT comes before the others,
   and so does its part of `_DATA`."""
 import os, re, struct
@@ -44,15 +42,15 @@ def found(P):
     if 'blocks' not in P.rules: return L
     L = [m for m in L if code_size(P, m[3]) == m[1]]
     if 'emulator' in P.rules and P.fp: L = sorted(L + floats(P), key=lambda m: m[0])
-    return L if P.far_code or 'behind' not in P.rules else behind(P, L)
+    return L
 
 
-def behind(P, L):
-    """without the modules among the program's own code: the library begins with the one that has the fewest
-    bytes of the other kind on either side"""
-    first, spans = [m for m in L if not m[0]], sorted({(m[0], m[0] + m[1]) for m in L if m[0]})
-    if not spans: return L
-    rows = [l.split('\t') for l in open(os.path.join(P.out, 'map', 'functions.tsv')) if l.strip() and l[0] != '#']
-    fns = [(int(f[0], 16), int(f[1])) for f in rows]; fns = [(a, n) for a, n in fns if not any(x <= a < y for x, y in spans)]
-    k = min(range(len(spans)), key=lambda k: sum(b - a for a, b in spans[:k]) + sum(n for a, n in fns if a >= spans[k][0]))
-    return first + [m for m in L if m[0] >= spans[k][0]]
+def rising(L):
+    """the longest run of L, with gaps, that never falls; of equal ones, the one that ends first"""
+    best = []                                                    # for each place: (length, the place before)
+    for k, x in enumerate(L):
+        n, j = max(((best[j][0], -j) for j in range(k) if L[j] <= x), default=(0, 1)); best.append((n + 1, -j))
+    if not L: return []
+    k = max(range(len(L)), key=lambda k: (best[k][0], -k)); out = []
+    while k >= 0: out.append(L[k]); k = best[k][1]
+    return out[::-1]

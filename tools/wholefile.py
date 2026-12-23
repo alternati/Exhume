@@ -47,6 +47,10 @@ class Placed:
         if not a: return None
         p, o = a.split(':'); return int(o, 16) if p == 'DS' else int(p, 16) * 16 + int(o, 16) - P.dg
 
+    def segment(s, name):
+        """the paragraph the program reaches a routine by: one in a segment of its own is not in the files'"""
+        return int(s.P.given[name].split(':')[0], 16)
+
     def owner(s, g, off):
         """(name, how far in it) of a place of the object"""
         L = [(a, n) for a, n in s.pubs.get(g, ()) if a <= off]
@@ -77,7 +81,7 @@ class Placed:
                     v = e
                 elif a is None: bad.append((at, f'nothing says where +{held:X} is')); continue
                 else: v = a + d
-            para = P.para(v + P.dg) if name and v < 0 or m == 0 and t == s.code else P.r.dgroup
+            para = s.segment(name) if name and v < 0 else P.para(v + P.dg) if m == 0 and t == s.code else P.r.dgroup
             if f['loc'] in (1, 5):
                 if not f['rel']: v = v - here - at - 2
                 elif para != P.r.dgroup or t == s.code and m == 0: v = v + P.dg - para * 16
@@ -107,7 +111,7 @@ class Placed:
 
     def literal(s, off):
         """is this place of _DATA behind every variable of the file? there its strings and constants are"""
-        s.P; v = s.pubs.get(s.data, ()); return not v or off >= s.pool
+        v = s.pubs.get(s.data, ()); return not v or off >= s.pool
 
     @property
     def pool(s):
@@ -159,5 +163,13 @@ def judge(P, m, objb, named):
     moved = [q for q, (a, v) in have.items() if v is None or v != lo + a]
     if moved: bss = 'order' if all(v is not None for _, v in have.values()) else 'a name without an address'
     if even(n) != even(hi - lo): bss = (bss + ', ' if bss else '') + f'{n} bytes for {hi - lo}'
+    if bss.startswith('order'):
+        # the same variables, with the same sizes? Between two of them there can be a byte that aligns the second
+        A = sorted((v, q) for q, (_, v) in have.items()); B = sorted((a, q) for q, (a, _) in have.items()); T = sorted({v for v in P.starts if lo <= v < hi}); gap = lambda L, end: {q: (L[k + 1][0] if k + 1 < len(L) else end) - v for k, (v, q) in enumerate(L)}
+        there, here = gap(A, hi), gap(B, n); wrong = [f'{q} has {here[q]} bytes for {there[q]}' for _, q in A if abs(here[q] - there[q]) > 1]
+        # `bss_NN` where nothing refers to is what the decompiler puts in bytes no variable is known to have
+        more = [q for v, q in A if v not in T and not (q.startswith('_bss_') and v not in P.count)]; less = [v for v in T if v not in {v for v, _ in A}]
+        if more or less: wrong = [f'{len(more)} that the EXE does not show, {len(less)} missing'] + wrong
+        if wrong: bss = 'other variables: ' + ', '.join(wrong[:3])
     if whole and not data and not bss and not why: return Verdict('equal', fns, data, bss, why)
     return Verdict('order' if good and not why and data in ('', 'order') and bss.startswith('order') else 'differs', fns, data, bss, why)

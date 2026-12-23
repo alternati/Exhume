@@ -145,6 +145,7 @@ class Stage:
         t = os.path.join(s.out, 'trial.json'); s.P.analyse(fresh=False); s.ready = True
         if os.path.exists(t):
             s.P.trial = {int(a, 16): {tuple(x == '+' for x in c): v for c, v in d.items()} for a, d in json.load(open(t)).items()}
+            f = os.path.join(s.out, 'firm.json'); s.P.firm = set(json.load(open(f))) if os.path.exists(f) and 'firm' in s.P.rules else set()
             s.P.modules(s.cfg.c_opts)
         s.settled()
         t = os.path.join(s.out, 'addresses.json')      # what the decompile step settled
@@ -159,6 +160,23 @@ class Stage:
     def opts(s, sw):
         return s.base_opts() + [t for x, t in (('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z')) if sw.get(x)]
 
+    def firm(s):
+        """a function exact under other switches than its file's: is that for want of compiles under the file's? With all
+        a function may take it is exact there too, and shows nothing, or it is not, and is of another file (P.firm)"""
+        P = s.P; P.firm = set(); done = set()
+        while True:
+            P.modules(s.cfg.c_opts); P.write(); c = lambda f: tuple(f.module.sw[x] for x in 'GOZ')
+            odd = [f for f in P.fns if 0 in P.trial.get(f.start, {}).values() and P.miss(f, c(f)) >= 1 and (f.start, c(f)) not in done]
+            if not odd: break
+            jobs = [((f.start, c(f)), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c(f)), N=f.sw.get('N'), k=f.sw.get('k'))), s.opt['budget']) for f in odd]
+            for (a, x), r in s.pool(jobs).items():
+                if r['verdict'] == 'EXACT': P.trial[a][x] = 0; P.firm.discard(a)
+                else: P.firm.add(a)
+            done |= {j[0] for j in jobs}
+        json.dump(sorted(P.firm), open(os.path.join(s.out, 'firm.json'), 'w'))
+        if done: print(f"switches: {len({a for a, _ in done})} functions exact under others than their file's, {len(P.firm)} of them not under its with every compile")
+        return len(done)
+
     def step_switches(s):
         s.need(); P = s.P; P.trial = {}; n = 0; t0 = time.time()
         def tried(want):
@@ -172,6 +190,7 @@ class Stage:
         if 'zeta' in P.rules: n += tried([(f, c + (True,)) for f in P.fns if 0 not in P.trial.get(f.start, {}).values() for c in P.settings(f)])
         P.modules(s.cfg.c_opts); P.write()                      # the files just cut have objects of their own
         n += tried([(f, c) for f in P.fns for c in [(f.module.sw['G'], f.module.sw['O'], True)] if c not in P.trial.get(f.start, {})])
+        if 'firm' in P.rules: n += s.firm()
         json.dump({f'{a:04X}': {''.join('+' if x else '-' for x in c): v for c, v in t.items()} for a, t in sorted(P.trial.items())}, open(os.path.join(s.out, 'trial.json'), 'w'), indent=0)
         P.modules(s.cfg.c_opts); P.write()
         print(f'switches: {n} trials, {time.time() - t0:.0f} s; {len(P.mods)} modules')
@@ -440,7 +459,7 @@ class Stage:
         if c is None: print('link: FAILED: ' + ' / '.join(errs[:6]))
         else:
             res['library'] = c['image'] - own
-            print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE, with {own - n['C'][0] - n['C'][1]} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}")
+            print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE{', with its header laid out again (' + '; '.join(c['restyled']) + ')' if c.get('restyled') else ''}, with {own - n['C'][0] - n['C'][1]} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}")
             import tcc101
             C = tcc101.Compiler(s.lib); by = {m.name: m for m in P.mods}
             what = dict(constant='a changed constant', variables='two exchanged variables', value='a changed initial value'); done = set()
