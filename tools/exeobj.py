@@ -57,7 +57,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -1104,7 +1104,9 @@ class Program(FarCode):
         t = s.trial.get(f.start)
         if t and any(v is not None for v in t.values()):
             v = t.get(c, t.get((g, o, not z), 'not tried')); best = min(x for x in t.values() if x is not None)
-            if v != 'not tried' and (v is None or v > best): n += 1 if best == 0 else 0.5
+            # exact under another setting and not under this is a proof: worth one more file, but not two
+            # (one function alone in the middle of its file would need a cut on each side)
+            if v != 'not tried' and (v is None or v > best): n += (1.5 if 'proof' in s.rules else 1) if best == 0 else 0.5
         return n
 
     def modules(s, default=''):

@@ -15,10 +15,11 @@ Steps, in order (all when none is named):
                 A match with a constant that could be an address or a number, and nothing says which
                 (typeflow.unsettled), or with a number made a pointer, is a doubtful one: it is counted
                 apart, and doubtful.tsv says why
-    control     what sees a mistake: in each matching source two globals of one type change places; and
-                each matching function is done again from an object with a planted fault (a fixup
-                missing, invented, pointing to the next variable) or under one switch changed. All of it
-                is built under control/: src/, targets/ and obj/ stay as the judge left them
+    control     what sees a mistake: in each matching source two globals of one type change places; a
+                floating variable that it only reads is written as the number it begins with; and each
+                matching function is done again from an object with a planted fault (a fixup missing,
+                invented, pointing to the next variable) or under one switch changed. All of it is
+                built under control/: src/, targets/ and obj/ stay as the judge left them
     report      report.md and report.json
 
 It reads the EXE, the listing when there is one, exhume.toml, the toolchain, and nothing of the
@@ -200,16 +201,20 @@ class Stage:
             if not x.group(3): text = re.sub(rf'&g_{x.group(2)}\b', lambda m: q, text)
         return text
 
+    def numeral(s, v, n):
+        """the C of the n-byte floating number at DS:v. A float as one: the compiler reads 80 bits, and
+        keeps as a float only what is one exactly"""
+        b = s.P.ds[v:v + n]; f = struct.unpack('<f' if n == 4 else '<d', b)[0]
+        q = repr(f) if n == 8 else next(f'{f:.{k}g}' for k in range(1, 18) if struct.pack('<f', float(f'{f:.{k}g}')) == b)
+        return (q if '.' in q or 'e' in q else q + '.0') + ('f' if n == 4 else '')
+
     def numerals(s, e, text):
         """a floating constant the decompiler left as a place of the file's data (`data_82`), as the number"""
         lo = s.P.at[e['start']].module.data[0]
         for x in re.finditer(r'^extern (?:float|double) data_([0-9a-f]+);\n', text, re.M):
             v = lo + int(x.group(1), 16); n = s.P.consts.get(v)
             if n not in (4, 8): continue
-            # a float as one: the compiler reads 80 bits, and keeps as a float only what is one exactly
-            b = s.P.ds[v:v + n]; f = struct.unpack('<f' if n == 4 else '<d', b)[0]
-            q = repr(f) if n == 8 else next(f'{f:.{k}g}' for k in range(1, 18) if struct.pack('<f', float(f'{f:.{k}g}')) == b)
-            q = (q if '.' in q or 'e' in q else q + '.0') + ('f' if n == 4 else '')
+            q = s.numeral(v, n)
             text = re.sub(rf'\bdata_{x.group(1)}\b', lambda m: q if q[0] != '-' else f'({q})', text.replace(x.group(0), ''))
         return text
 
@@ -333,7 +338,22 @@ class Stage:
             k = t.index('\n{'); swap = dict(zip(pair, pair[::-1])); p = os.path.join(d, f['stem'] + '.C'); files[p] = f
             open(p, 'w', encoding='latin1').write(t[:k] + re.sub(r'\bg_[0-9A-F]{4}\b', lambda m: swap.get(m.group(0), m.group(0)), t[k:]))
         res = s.judge(list(files), d); ok = [p for p in files if res[p][0]]; by = {k: sum(res[p][1].startswith(k) for p in files) for k in ('match', 'verify')}
-        json.dump(dict(tried=len(files), accepted=len(ok), match=by['match'], verify=by['verify'], none=none), open(os.path.join(s.out, 'control.json'), 'w'))
+        # a floating variable that a function only reads, as the number it begins with: the same bytes
+        nums = {}
+        for f in fns:
+            if not f.get('match'): continue
+            t = open(os.path.join(s.out, 'src', f['stem'] + '.C'), encoding='latin1').read()
+            for m in re.finditer(r'^extern (float|double) g_([0-9A-F]{4});\n', t, re.M):
+                v = int(m.group(2), 16); n = 4 if m.group(1) == 'float' else 8; name = 'g_' + m.group(2); body = t.replace(m.group(0), '')
+                if not s.P.user_data(v) or re.search(rf'&\s*{name}\b|(\+\+|--)\s*{name}\b|\b{name}\s*(\+\+|--|[-+*/]?=(?!=))', body): continue
+                x = struct.unpack('<f' if n == 4 else '<d', s.P.ds[v:v + n])[0]
+                if x != x or abs(x) == float('inf'): continue
+                q = s.numeral(v, n); d2 = os.path.join(d, 'number'); os.makedirs(d2, exist_ok=True); p = os.path.join(d2, f['stem'] + '.C'); nums[p] = f
+                open(p, 'w', encoding='latin1').write(re.sub(rf'\b{name}\b', lambda _: q if q[0] != '-' else f'({q})', body)); break
+        rn = s.judge(list(nums), d); clean = [p for p in nums if rn[p] == (True, '')]; half = sum(rn[p][0] and rn[p][1] != '' for p in nums)
+        json.dump(dict(tried=len(files), accepted=len(ok), match=by['match'], verify=by['verify'], none=none, numbers=len(nums), numbers_doubtful=half, numbers_clean=len(clean)), open(os.path.join(s.out, 'control.json'), 'w'))
+        if nums: print(f'control: {len(nums)} sources with a number for a floating variable: {len(nums) - half - len(clean)} refused, {half} doubtful, {len(clean)} accepted as clean')
+        if clean: sys.exit('control: a number for a variable, accepted as clean: ' + ' '.join(os.path.basename(p) for p in clean))
         print(f'control: {len(files)} sources with two globals exchanged: {by["match"]} refused by match.py, {by["verify"]} by verify.py, {len(ok)} accepted; {none} matching functions have no two globals of one type')
         if ok: sys.exit('control: accepted: ' + ' '.join(os.path.basename(p) for p in ok))
         M = [f for f in fns if f.get('match')]; n = s.opt['faults']; s.faults(M[::max(1, -(-len(M) // n))] if n else M, d)
@@ -384,7 +404,7 @@ class Stage:
         for l in open(os.path.join(s.out, 'switches.tsv')):
             if l[0] != '#': m, a, b, n, o, u = l.rstrip('\n').split('\t'); L.append(f'| {m} | {a} | {b} | {n} | {" ".join(s.base_opts() + o.split())} | {u} |')
         c = os.path.join(s.out, 'control.json')
-        if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."]
+        if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."] + ([f"A number written for a floating variable: {c['numbers']} sources, {c['numbers_doubtful']} doubtful, {c['numbers_clean']} accepted as clean, the others refused."] if c.get('numbers') else [])
         if D: L += ['', 'Matching functions with a constant that could be an address or a number. The bytes are the same either way:', '', '| function | where | value | taken for | why it is in doubt |', '|---|---|---|---|---|'] + [f"| {f['name']} | {'' if a is None else f'{a:04X}'} | {v:04X} | {t} | {w} |" for f in D for a, v, t, w in f['doubtful']]
         c = os.path.join(s.out, 'faults.json')
         if os.path.exists(c):
