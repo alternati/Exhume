@@ -134,6 +134,28 @@ class Segments(unittest.TestCase):
     FILES = {'MAIN': ('-G -O', 'extern int far twice(int), far more(int); extern int kept; static int (far *way)(int) = more; int count = 2;\nint main(void) { count = twice(count); kept = (*way)(count); return kept; }\n'),
              'SIDE': ('-O -zCSIDE', 'int kept; int far more(int n) { kept = n + 3; return kept; }\nint far twice(int n) { int (far *f)(int) = more; return (*f)(n) * 2; }\n')}
 
+    def test_relocation_order(self):
+        """data that no code refers to, between two files' own: only the order of the EXE's relocations tells whose it is"""
+        import exeobj, objtruth, relink
+        F = {'MAIN': ('-G -O', 'extern int more(int), put(int); int count = 5; static int *way = &count; int main(void) { int i; for (i = 0; i < 3; i++) *way += put(i); return more(count); }\n'),
+             'MORE': ('-O', 'int spare; int *one = &spare, *two = &spare; int more(int k) { int i; for (i = 0; i < 9; i++) k += i * k; return k; }\n'),
+             'LAST': ('-G -O', 'extern int count; int *last = &count; int put(int n) { int i; for (i = 0; i < n; i++) *last += i; return *last; }\n')}
+        m = 'l'; d = tempfile.mkdtemp(prefix='order'); self.addCleanup(shutil.rmtree, d, True); build(d, m, F); got = {}
+        for k, out in (('with', ()), ('without', ('relocs',))):
+            P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, k), rules=tuple(x for x in exeobj.RULES if x not in out)).analyse(); P.write()
+            got[k] = relink.link(P, [dict(name=x.name, exe='differs') for x in P.mods], os.path.join(d, 'link'))[0]
+        self.assertTrue(got['with']['equal'], got); self.assertFalse(got['without']['equal'])
+
+    def test_past_64k(self):
+        """a branch over a jump in a function that lies past the first 64K of the image: read as it is before"""
+        import types, tcc101, cfunc, fixups
+        from farcode import FarCode
+        b = tcc101.Compiler().compile(['-c', '-ml', '-O', 'T.C'], files={'T.C': ('extern int a, b; int f(int n) { if (n == a) { ' + 'b = b * 3 + n; a = a * 5 + b; ' * 12 + '} return n; }\n').encode()}, root=TC).outputs['T.OBJ']; o = fixups.fixups(b)
+        code = bytes(next(d for d in o['data'].values() if d) if isinstance(o['data'], dict) else next(d for d in o['data'] if d)); r = []
+        for at in (0x200, 0x10200):
+            c = FarCode.__new__(type('C', (FarCode,), {})); c.image = bytes(at) + code + bytes(32); c.far_code = True; c.segments = [(0, 0), (at, at >> 4)]; f = cfunc.Fn(c, at, at + len(code)); r.append([(p - at, str(i.mnemonic), i.len) for p, i in sorted(f.ins.items())])
+        self.assertEqual(r[0], r[1])
+
     def test_stack_length(self):
         """a variable of the program that only the start-up reads, by its name: it has that name, and the library's is not linked"""
         import exeobj, relink

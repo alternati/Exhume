@@ -76,7 +76,7 @@ class Fn:
             if -128 <= T - i.next_ip <= 127: continue
             if any(s.ctx.near(x) == j.ip for x in s.ins.values() if x.flow_control in (FlowControl.CONDITIONAL_BRANCH, FlowControl.UNCONDITIONAL_BRANCH)): continue
             del s.ins[j.ip]; n = j.next_ip
-            i.negate_condition_code(); i.near_branch16 = T; i.len += j.len; i.next_ip = n
+            i.negate_condition_code(); i.near_branch16 = T & 0xFFFF; i.len += j.len; i.next_ip = n
         s.order = sorted(s.ins)
 
     def jump_table(s, i):
