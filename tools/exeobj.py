@@ -57,7 +57,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'params')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -1043,6 +1043,17 @@ class Program(FarCode):
     def signs(s):
         """what each function's code shows of its file's switches: f.sw[x] True or False when one of
         the two settings cannot give this code, f.signs[x] how many times it is seen"""
+        # without -k a function has a frame if it has parameters, used or not: only one that is called
+        # with none, and has a frame it does not use, shows -k
+        bare, given = set(), set()
+        for f in s.fns:
+            I = [i for i, c in f.code]
+            for n, i in enumerate(I):
+                if i.flow_control != FC.CALL: continue
+                j = I[n + 1] if n + 1 < len(I) else None; b = [x for x in I[max(0, n - 2):n] if not (x.mnemonic == M.PUSH and x.op0_register == R.CS)]
+                drop = j is not None and (j.mnemonic == M.POP and j.op0_register == R.CX or j.mnemonic in (M.INC, M.ADD) and j.op0_register == R.SP)
+                (given if drop or b and b[-1].mnemonic == M.PUSH else bare).add(s.callee(i))
+            if any(i.flow_control == FC.RETURN and i.op_count for i in I): given.add(f.start)
         for f in s.fns:
             f.sw, f.signs = {}, {}
             def seen(x, v):
@@ -1051,7 +1062,7 @@ class Program(FarCode):
             if f.fn:
                 if f.framed: seen('N', f.fn.stkchk)
                 if not f.framed: seen('k', True)
-                elif not f.fn.frame and not f.fn.saved and not any(i.memory_base == R.BP for i in I): seen('k', False)
+                elif ('params' not in s.rules or f.start in bare - given) and not f.fn.frame and not f.fn.saved and not any(i.memory_base == R.BP for i in I): seen('k', False)
             targets = {s.near(i) for i in I if i.flow_control in BRANCH} | {x for t in (f.fn.tables.values() if f.fn else ()) for x in t}
             for n, i in enumerate(I):
                 j = I[n + 1] if n + 1 < len(I) else None; k = I[n + 2] if n + 2 < len(I) else None

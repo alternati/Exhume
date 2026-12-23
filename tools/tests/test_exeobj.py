@@ -265,6 +265,20 @@ int main(void) { char t[9]; int d[3]; return n1(9, t) + n2(1, 2, 3, d) + n3('a',
                     build(d, model, {'ONE': (o, src)}, (), ''); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse()
                     self.assertEqual([f.sw.get('N') for f in P.fns], ['-N' in o] * 4)
 
+    def test_unused_parameters(self):
+        """a frame nothing uses shows that -k- was not given, but not where the callers pass parameters"""
+        import exeobj
+        src = """int k1(int a, char *b) { return 4; }
+int k2(void) { return 5; }
+int seen;
+int main(void) { seen = k2(); return k1(1, "x"); }
+"""
+        for model in 'scl':
+            for o in ('', '-k-', '-k- -G -O'):
+                with self.subTest(model=model, opts=o), tempfile.TemporaryDirectory(prefix='bare') as d:
+                    build(d, model, {'ONE': (o, src)}, (), ''); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse()
+                    self.assertEqual([f.sw.get('k') for f in P.fns][:2], [None, '-k-' in o])
+
     def test_unsettled(self):
         """constants of which nothing shows what they are: an address nobody uses, and a number equal to
         a variable's place, are both reported, and a number compared with sign is not"""
