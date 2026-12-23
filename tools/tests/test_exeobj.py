@@ -328,11 +328,11 @@ double d; int put(char *s) { d += *s; return *s; }
 """)}
         for m in 'sc':
             r = {}
-            for out in ((), ('tail',), ('listed',)):
+            for out in ((), ('tail',), ('listed', 'held')):
                 d = tempfile.mkdtemp(prefix='list'); self.addCleanup(shutil.rmtree, d, True); build(d, m, F, ('EMU.LIB', f'MATH{m.upper()}.LIB'))
                 P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec'), rules=tuple(x for x in exeobj.RULES if x not in out)).analyse(); P.write(); r[out] = objtruth.compare(os.path.join(d, 'rec'), d)[0]
             self.assertEqual((r[()]['fixups: missed'], r[()]['constants: found'], r[()]['constants: taken for variables']), (0, 2, 0), m)
-            self.assertEqual(r[('listed',)]['constants: found'], 0, m)
+            self.assertEqual(r[('listed', 'held')]['constants: found'], 0, m)
             if m == 's': self.assertEqual(r[('tail',)]['fixups: missed'], 1)
 
     def test_unsettled(self):
@@ -448,7 +448,7 @@ class Stage(unittest.TestCase):
         self.assertIn(f['name'], open(os.path.join(self.S.out, 'doubtful.tsv')).read())
         for n in ('_none', '_title'): self.assertEqual(self.by[self.fn(n)]['doubtful'], [])
 
-    def test_no_answer(self): self.assertEqual(self.by[self.fn('_main')]['verdict'], 'INCOMPLETE')
+    def test_no_answer(self): self.assertEqual(self.by['_main']['verdict'], 'INCOMPLETE')
 
     def test_string_by_its_place(self):
         """a name of the place where a string stands becomes the string; one of a variable does not"""

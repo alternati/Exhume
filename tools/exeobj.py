@@ -10,6 +10,7 @@ Written into DIR (default <build>/objects, deleted first):
 
     objects/M<start>.OBJ a module: _TEXT, _DATA, _BSS, their publics, externs and fixups
     objects/M<start>.strings  the offsets in its _DATA where a string surely begins, one per line
+    objects/M<start>.constants  the same of the 8087's constants, each with its size
     limits.tsv           where each file begins: the functions it could begin with, whether that is shown, likely
                          or only tried, and by what; and where another could begin that nothing shows
     data.tsv             what each file has in _DATA and _BSS, in its order: where its parts begin and end and how
@@ -51,7 +52,7 @@ strings and no variable between them are taken for one: limits.tsv says where th
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata
+import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace
 from farcode import FarCode
 from cfunc import Fn, NotRead, WORD
 import objwrite
@@ -61,7 +62,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'behind', 'inside', 'called', 'held')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -181,7 +182,7 @@ class Program(FarCode):
     def library(s):
         s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set()
         end = s.segments[1][0] if s.far_code and len(s.segments) > 1 else s.text_end
-        for off, size, what, objb in s.r.library_modules():
+        for off, size, what, objb in libplace.found(s):
             if off + size <= end or not s.far_code: s.place(off, what, objb)
         s.found_by = {'mapsmall': len(s.libmods)}
         # the variables every module of the C and mathematics libraries defines
@@ -340,6 +341,9 @@ class Program(FarCode):
         for f in keep: s.sweep(f)
         for f in keep:
             f.name = f'SUB_{s.base + f.start:X}' if f.pascal else f'_sub_{s.base + f.start:X}'
+            # the start-up code calls `_main`, and other modules what the program gives the library (`_matherr`): it has its name
+            if 'called' in s.rules: f.name = next((n for n in sorted(s.libcode.get(f.start, ())) if n[0] == '_' and '@' not in n), f.name)
+        s.fn_named = {f.name: f.start for f in keep}
 
     def library_start(s, fns):
         """where the program's own code ends: the library module with the fewest bytes of the other kind on
@@ -363,7 +367,7 @@ class Program(FarCode):
 
     # ================================================================ addresses and numbers
     def refs_of_code(s):
-        s.refs = []; s.cls = {}; s.values = {}; s.stack = None; s.far_segments()
+        s.refs = []; s.cls = {}; s.values = {}; s.stack = None; s.checks = set(); s.far_segments()
         for f in s.fns:
             if f.fn: s.classes(f)
         if 'use' in s.rules: s.params()
@@ -374,6 +378,7 @@ class Program(FarCode):
             for i, c in f.code[:12]:
                 if i.mnemonic == M.CMP and i.op0_kind == OpKind.MEMORY and i.op1_kind == OpKind.REGISTER and i.op1_register == R.SP and i.memory_base == R.NONE:
                     s.libdata[i.memory_displacement] = {'s': '___brklvl', 'c': '__stklen', 'l': '__stklen'}[s.model]
+                    s.checks.add(i.ip)
                     if 'stack' in s.rules: s.stack = i.memory_displacement
                     break
         s.sure = {r.val for r in s.refs if r.space == 'data' and r.sure}
@@ -855,14 +860,14 @@ class Program(FarCode):
     def split_data(s):
         """s.vars: addresses of variables; s.strings {address: length}. A string is only pointed to,
         once, reads as text, and comes in the order of the functions"""
-        s.strides(); direct = {r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed') and s.mine(r.val)} - set(s.early)
+        s.strides(); direct = {r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed') and s.mine(r.val)} - set(s.early) | {v for v in s.early.values() if s.mine(v)}
         point = defaultdict(list)
         for r in s.refs + s.dref:
             if r.space == 'data' and r.form in ('imm', 'pointer') and s.mine(r.val): point[r.val].append(r)
         # the compiler keeps a source's floating constants among its strings, in the order of their
         # first use and one copy of equal ones for the file
         num = tcfloat.constants(s) if 'constants' in s.rules else {}; direct -= set(num); users = defaultdict(set)
-        s.vars = set(direct); s.strings = {}; s.owner = {}; s.consts = {}; s.shared = {}; s.maybe = set(); s.odd = set(); s.sizes = {}
+        s.vars = set(direct); s.strings = {}; s.owner = {}; s.consts = {}; s.shared = {}; s.maybe = set(); s.odd = set(); s.sizes = {}; s.held = set()
         order = {f.start: k for k, f in enumerate(s.fns)}
         for r in s.refs:
             if r.space == 'data' and r.val in num: users[r.val].add(order[r.fn])
@@ -976,6 +981,10 @@ class Program(FarCode):
         if 'pairs' in s.rules: s.pairs()
         if 'records' in s.rules: s.records()
 
+    def pointers(s):
+        """the places of _DATA that hold a far pointer, which its relocation shows"""
+        return {r.at - s.dg for r in s.dref if r.loc == 3}
+
     def strides(s):
         """s.stride: {address: the scales of the indexes it is used with}. s.early: {address: array}"""
         size = s.stride = defaultdict(set); s.early = {}; byfn = defaultdict(list)
@@ -994,6 +1003,13 @@ class Program(FarCode):
             if v not in s.early and S > 1 and w and any(a < v < a + n for a, n in texts):
                 s.early[v] = w
                 if S >= 4 and v + 2 in size: s.early[v + 2] = w
+        # nor inside a far pointer the data holds, which a relocation shows: an element too small to have
+        # the pointer in it is of the array behind it
+        if 'inside' in s.rules:
+            for p in s.pointers():
+                for v in (p + 1, p + 2, p + 3):
+                    S = max(size[v]) if v in size else 0
+                    if S == 2: s.early[v] = v + -(-(p + 4 - v) // S) * S
 
     def records(s):
         """an array's index is scaled by the size of an element, so an address less than one element
@@ -1054,6 +1070,8 @@ class Program(FarCode):
                     or 'dxbx' in s.rules and s.far_data and m == {M.MOV} and pos[y.ip] - pos[x.ip] == 1 and (x is hi and (reg(p, 0), reg(q, 0)) == (R.BX, R.DX) or x is lo and (reg(p, 1), reg(q, 1)) == (R.BX, R.DX))
                 if long: s.halves.add(hi.val)
         s.halves |= {v + 2 for v in four}
+        if 'inside' in s.rules:                           # a relocated far pointer is one: its two words can be pushed as any two
+            P = s.pointers(); s.vars |= {p for p in P if p + 2 in s.vars}; s.halves |= {p + 2 for p in P}; four |= P
         s.halves -= four
         s.halves = {v for v in s.halves if v - 2 in s.vars}
         # a chain of three words side by side: the middle one cannot be both
@@ -1207,7 +1225,20 @@ class Program(FarCode):
             m.why = ', '.join(sorted({w for _, _, w in got})) or ('the switches that decompile it' if a else 'the first')
             m.range = s.span(a, m, s.mods[k - 1] if k else None); m.early = (F[m.range.lo].start, F[m.range.hi].start)
             for f in m.fns: f.module = m
-        s.users = users; filedata.share(s, users)
+        for v in s.held: s.consts.pop(v); s.vars.add(v)
+        s.held = set(); s.users = users; filedata.share(s, users)
+        if 'held' in s.rules: s.hold(users)
+
+    def hold(s, users):
+        """a number that is a constant or a variable (s.maybe), behind the strings of the file whose functions
+        alone read it: a variable there would be another file's. Taken for one file, it has a constant there;
+        the doubt stays on record"""
+        for m in s.mods:
+            a, b = (s.fns.index(f) for f in (m.fns[0], m.fns[-1]))
+            first = min((v for v in [*s.strings, *s.consts] if m.data[0] <= v < m.data[1]), default=None)
+            for v in sorted(s.maybe):
+                if first is not None and first < v < m.data[1] and v in s.vars and v in s.sizes and all(a <= u <= b for u in users.get(v, ())): s.held.add(v)
+        for v in s.held: s.consts[v] = s.sizes[v]; s.vars.discard(v)
 
     def span(s, a, m, before):
         """the filecuts.Limit of the file m that begins with function a: of what shows it, the narrowest
@@ -1273,6 +1304,7 @@ class Program(FarCode):
 
     def write_strings(s, stem, m):
         with open(stem + '.strings', 'w') as o: o.write(''.join(f'{v}\n' for v in s.sure_strings(m)))
+        with open(stem + '.constants', 'w') as o: o.write(''.join(f'{v - m.data[0]} {n}\n' for v, n in sorted(s.consts.items()) if m.data[0] <= v < m.data[1]))
 
     def is_address(s, a, values):
         """function a uses these numbers as pointers: the doubts about them settled; were there any?"""
@@ -1320,7 +1352,7 @@ class Program(FarCode):
         def target(r):
             """(frame, (method, index), the value the bytes hold) for an address"""
             v = r.val
-            if r.form == 'indexed' and v in s.early: return DS, (2, E(s.name_of[s.early[v]])), (v - s.early[v]) & 0xFFFF
+            if r.form == 'indexed' and v in s.early: n, o = s.var(s.early[v]); return DS, (2, E(n)), (v - s.early[v] + o) & 0xFFFF
             if r.space == 'fardata': return CS, (2, E(s.far_name(r.add))), v
             if r.space == 'code':
                 if m.start <= v < m.end: return CS, (0, 1), v - m.start
@@ -1328,7 +1360,7 @@ class Program(FarCode):
             if m.data[0] <= v < m.data[1]: return DS, (0, 2), v - m.data[0]
             if m.bss[0] <= v < m.bss[1]: return DS, (0, 3), v - m.bss[0]
             if v in s.strings or v in s.values or v in s.consts: return DS, (2, E(f'_g_{v:04X}')), 0
-            n, o = s.var(v); return DS, (2, E(n)), o
+            n, o = s.var(v); return CS if r.ip in s.checks else DS, (2, E(n)), o          # the compiler's own name has no group
         for r in refs:
             at = r.at - m.start
             if r.space == 'code' and r.form == 'call' and r.loc == 3:

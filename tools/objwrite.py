@@ -28,11 +28,11 @@ def write(title, segs, groups, ext, pubs, fx):
         if isinstance(b, int): continue
         p = 0; F = fx.get(k, {})
         while p < len(b):
-            e = min(p + 1000, len(b))
+            e = min(p + 1024, len(b))
             for a in sorted(F):                      # no fixup across two records
                 if a < e < a + SIZE[F[a][0]]: e = a
             out.append(make_record(0xA0, bytes([k]) + struct.pack('<H', p) + bytes(b[p:e]))); body = b''
-            for a in sorted(F):
+            for a in sorted(F, reverse=True):         # as the compiler does: the linker's relocations have this order
                 if not p <= a < e: continue
                 loc, rel, fr, t = F[a]; o = a - p
                 body += bytes([0x80 | (0x40 if rel else 0) | loc << 2 | o >> 8, o & 0xFF, fr[0] << 4 | 4 | t[0]])

@@ -15,6 +15,14 @@ Steps, in order (all when none is named):
                 A match with a constant that could be an address or a number, and nothing says which
                 (typeflow.unsettled), or with a number made a pointer, is a doubtful one: it is counted
                 apart, and doubtful.tsv says why
+    files       each file as one C file, functions and data together, if the decompiler writes them
+                (`whole`), compiled whole and compared with the EXE byte by byte (wholefile.py): files.tsv
+                has the decompiler's verdict, against the object, and the EXE's. A file that is not
+                right takes no match away from its functions
+    link        the program linked again (relink.py): the files that are right from their C, the others
+                from the EXE's own bytes, the library by TLINK; compared with the EXE, with the bytes
+                of each kind counted; then a changed constant, two exchanged variables and a changed
+                initial value, which must each be seen
     control     what sees a mistake: in each matching source two globals of one type change places; a
                 floating variable that it only reads is written as the number it begins with; and each
                 matching function is done again from an object with a planted fault (a fixup missing,
@@ -33,12 +41,12 @@ project's own (C sources, target tables, symbols.tsv). Everything goes to [exe2c
     budget = 400            compiles a function may take; switches_budget = 40 while trying switches
     faults = 60             matching functions the control plants faults in, evenly spread; 0: all
 The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.md has the rest."""
-import inspect, json, os, re, shutil, struct, sys, time
+import inspect, json, os, pickle, re, shutil, struct, sys, time
 import concurrent.futures as cf, multiprocessing as mp
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, exeobj, fixups, fpu, objwrite, typeflow
+import config, exeobj, fixups, fpu, objwrite, typeflow, relink, wholefile
 
-STEPS = ('objects', 'switches', 'decompile', 'judge', 'control', 'report')
+STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'link', 'control', 'report')
 
 
 # ---------------------------------------------------------------- in a worker process
@@ -49,7 +57,16 @@ def _start(path, lib, root):
     os.environ['TCC101_LIB'] = lib; os.environ['TCC101_ROOT'] = root
     sys.path.insert(0, os.path.join(path, 'tools'))
     import decompile, objview
-    _tool.update(d=decompile, o=objview, objs={}, strings='strings' in inspect.signature(objview.Object).parameters)
+    _tool.update(d=decompile, o=objview, objs={}, lists=[x for x in ('strings', 'constants') if x in inspect.signature(objview.Object).parameters])
+
+
+def _object(path, opts, data):
+    """the decompiler's object. One that takes them is told where the strings and the floating constants are; one
+    that does not finds them itself"""
+    rows = lambda x: [[int(n) for n in l.split()] for l in open(f'{path[:-4]}.{x}')]; more = {}
+    if 'strings' in _tool['lists']: more['strings'] = [r[0] for r in rows('strings')]
+    if 'constants' in _tool['lists']: more['constants'] = [tuple(r) for r in rows('constants')]
+    return _tool['o'].Object(data, opts, **more)
 
 
 def _run(job):
@@ -59,15 +76,32 @@ def _run(job):
         k = (path, tuple(opts))
         if k not in _tool['objs']:
             _tool['objs'].clear(); _tool['objs'][k] = open(path, 'rb').read()
-        # a decompiler that takes them is told where the strings are; one that does not finds them itself
-        more = dict(strings=[int(x) for x in open(path[:-4] + '.strings')]) if _tool['strings'] else {}
-        ob = _tool['o'].Object(_tool['objs'][k], opts, **more)
+        ob = _object(path, opts, _tool['objs'][k])
         r = _tool['d'].decompile(ob, name, opts, budget)
         out = dict(verdict=r.verdict, text=r.text, score=r.score, why=list(r.why or []), gotos=r.gotos, compiles=r.compiles)
     except Exception as x:                       # the tool's own failure: said, and the function has no C
         out = dict(verdict='INCOMPLETE', text='', score=None, why=[f'the decompiler stopped: {type(x).__name__}: {x}'], gotos=0, compiles=0)
     out['seconds'] = time.time() - t0
     return key, out
+
+
+def _alone(job):
+    """(key, the decompiler's own result of one function, packed for the process that writes its file)"""
+    key, path, name, opts, budget = job
+    try: return key, pickle.dumps(_tool['d'].decompile(_object(path, opts, open(path, 'rb').read()), name, opts, budget))
+    except Exception as x: return key, None
+
+
+def _whole(job):
+    """(key, result) of one file: decompile.whole"""
+    key, path, opts, budget, fns = job; t0 = time.time()
+    try:
+        ob = _object(path, opts, open(path, 'rb').read())
+        import whole
+        w = whole.whole(ob, opts, budget, {n: pickle.loads(b) for n, b in fns.items()} if all(fns.get(n) for n in ob.funcs) else None)
+        out = dict(verdict=w.verdict, text=w.text, funcs={n: list(v) for n, v in w.funcs.items()}, data=[list(d) for d in w.data], why=list(w.why))
+    except Exception as x: out = dict(verdict='FAILED', text='', funcs={}, data=[], why=[f'the decompiler stopped: {type(x).__name__}: {x}'])
+    out['seconds'] = time.time() - t0; return key, out
 
 
 class Stage:
@@ -91,14 +125,14 @@ class Stage:
         r = subprocess.run(['git', '-C', s.decompiler, 'rev-parse', 'HEAD'], capture_output=True, text=True)
         return r.stdout.strip() or 'unknown'
 
-    def pool(s, jobs):
+    def pool(s, jobs, run=_run):
         """{key: result}, in parallel; big functions first so that no long one is left for the end"""
         if not jobs: return {}
         # no object is a mistake of the caller's, not something the decompiler says of the function
         gone = sorted({j[1] for j in jobs if not os.path.exists(j[1])})
         if gone: raise FileNotFoundError('not written: ' + ' '.join(gone))
         with cf.ProcessPoolExecutor(s.workers, mp_context=mp.get_context('spawn'), initializer=_start, initargs=(s.decompiler, s.lib, s.cfg.home)) as ex:
-            return dict(ex.map(_run, jobs))
+            return dict(ex.map(run, jobs))
 
     # ---------------------------------------------------------------- objects, switches
     def step_objects(s):
@@ -272,7 +306,7 @@ class Stage:
         # the floating constants, for verify.py (fconst.py): places that nothing in the program changes
         with open(os.path.join(s.out, 'constants.tsv'), 'w') as o:
             maybe = {d['val']: d['why'] for d in P.doubts if d['kind'] == 'constant or variable' and d['val'] in P.sizes}
-            o.write('# address\tbytes\tin doubt because\n# generated by tools/exe2c.py: the places tools/exeobj.py found to be constants\n' + ''.join(f'DS:{v:04X}\t{n}\n' for v, n in sorted(P.consts.items())) + ''.join(f'DS:{v:04X}\t{P.sizes[v]}\t{w}\n' for v, w in sorted(maybe.items())))
+            o.write('# address\tbytes\tin doubt because\n# generated by tools/exe2c.py: the places tools/exeobj.py found to be constants\n' + ''.join(f'DS:{v:04X}\t{n}\n' for v, n in sorted(P.consts.items()) if v not in P.held) + ''.join(f'DS:{v:04X}\t{P.sizes[v]}\t{w}\n' for v, w in sorted(maybe.items())))
 
     def save(s): json.dump(s.fns, open(os.path.join(s.out, 'exe2c.json'), 'w'), indent=1)
     def load(s):
@@ -368,6 +402,58 @@ class Stage:
         """the numbers a source makes a near or far pointer into DGROUP of"""
         v = {int(x, 0) for x in re.findall(r'\*\)\s*\(?(0x[0-9A-Fa-f]+|[0-9]+)\b', t)}
         return sorted(x for x in v if s.P.c0_data <= x < s.P.bss_end)
+
+    # ---------------------------------------------------------------- files
+    def step_files(s):
+        s.need(); P = s.P; fns = {f['start']: f for f in s.load()}; t0 = time.time(); d = os.path.join(s.out, 'files'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+        obj = lambda m: os.path.join(s.out, 'objects', m.name + '.OBJ'); size = lambda m: m.end - m.start
+        jobs = sorted([((m.name, f.name), obj(m), f.name, s.opts(m.sw), s.opt['budget']) for m in P.mods for f in m.fns], key=lambda j: -(P.at[P.fn_named[j[2]]].end - P.fn_named[j[2]]))
+        one = s.pool(jobs, _alone); s.files = []
+        W = s.pool([(m.name, obj(m), s.opts(m.sw), s.opt['budget'], {f.name: one[m.name, f.name] for f in m.fns}) for m in sorted(P.mods, key=size, reverse=True)], _whole)
+        import tcc101
+        C = tcc101.Compiler(s.lib); comp = lambda m, t: C.compile(['-c', '-w-', *s.opts(m.sw), m.name + '.C'], files={m.name + '.C': t.encode('latin1')}, root=s.cfg.home).outputs.get(m.name + '.OBJ')
+        for m in P.mods:
+            r = W[m.name]; e = dict(name=m.name, functions=len(m.fns), exact=sum(v[0] == 'EXACT' for v in r['funcs'].values()), bytes=size(m), data=m.data[1] - m.data[0], bss=m.bss[1] - m.bss[0], whole=r['verdict'], why=r['why'])
+            v = wholefile.Verdict('differs', {f.name: 'no C' for f in m.fns}, '', '', ['no file'])
+            if r['text']:
+                open(os.path.join(d, m.name + '.C'), 'w', encoding='latin1').write(r['text'])
+                a, b = comp(m, r['text']), comp(m, re.sub(r'(?m)^static ', '', r['text']))
+                if a and b: open(os.path.join(d, m.name + '.OBJ'), 'wb').write(a); v = wholefile.judge(P, m, a, b)
+                else: v = v._replace(why=['it does not compile'])
+            e.update(exe=v.file, right=sum(x is None for x in v.functions.values()), wrong={n: x for n, x in v.functions.items() if x}, exe_data=v.data, exe_bss=v.bss, exe_why=v.why); s.files.append(e)
+            # the same functions by both ways: the file cannot take a match away, but it can show one to be wrong
+            e['against'] = [n for n, x in v.functions.items() if x and fns[P.fn_named[n]].get('match') and r['funcs'].get(n, [''])[0] == 'EXACT']
+        json.dump(s.files, open(os.path.join(s.out, 'files.json'), 'w'), indent=1)
+        with open(os.path.join(s.out, 'files.tsv'), 'w') as o:
+            o.write('# file\tfunctions\tright in the EXE\tcode\t_DATA\t_BSS\tthe decompiler, against the object\tagainst the EXE\t_DATA against the EXE\t_BSS against the EXE\twhy\n')
+            for e in s.files: o.write('\t'.join(map(str, (e['name'], e['functions'], e['right'], e['bytes'], e['data'], e['bss'], e['whole'], e['exe'], e['exe_data'] or 'right', e['exe_bss'] or 'right', '; '.join([*e['exe_why'], *(f'{n}: {x}' for n, x in list(e['wrong'].items())[:3]), *e['why'][:3]])))) + '\n')
+        n = lambda k, v: sum(e[k] == v for e in s.files)
+        print(f'files: {len(s.files)} in {time.time() - t0:.0f} s; the decompiler, against the objects: ' + ', '.join(f"{n('whole', v)} {v}" for v in ('IDENTICAL', 'HOLES', 'FUNCTIONS', 'JOINED', 'PARTIAL', 'ASSEMBLER', 'FAILED') if n('whole', v)))
+        print(f"files: against the EXE: {n('exe', 'equal')} equal ({sum(e['bytes'] for e in s.files if e['exe'] == 'equal')} bytes of code), {n('exe', 'order')} but for the order of _BSS, {n('exe', 'differs')} differ; {sum(e['right'] for e in s.files)} of {len(fns)} functions right in their file")
+
+    # ---------------------------------------------------------------- link
+    def step_link(s):
+        s.need(); P = s.P; files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'link'); shutil.rmtree(d, ignore_errors=True)
+        c, rows, left, errs = relink.link(P, files, os.path.join(d, 'all')); n = {k: (sum(r[2] for r in rows if r[1] == k), sum(r[3] for r in rows if r[1] == k), sum(r[1] == k for r in rows)) for k in ('C', 'copied', 'between')}
+        own = sum(a + b for a, b, _ in n.values()); res = dict(compare=c, errors=errs, bytes=n, names=left, waiting=[e['name'] for e in files if e['exe'] == 'order'], controls=[])
+        print(f"link: {n['C'][2]} files from their C, {n['C'][0] + n['C'][1]} bytes ({n['C'][0]} of code); copied from the EXE: {n['copied'][2]} files and {n['between'][2]} pieces between, {own - n['C'][0] - n['C'][1]} bytes; {len(left)} names of the library given as numbers")
+        if c is None: print('link: FAILED: ' + ' / '.join(errs[:6]))
+        else:
+            res['library'] = c['image'] - own
+            print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE, with {own - n['C'][0] - n['C'][1]} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}")
+            import tcc101
+            C = tcc101.Compiler(s.lib); by = {m.name: m for m in P.mods}
+            what = dict(constant='a changed constant', variables='two exchanged variables', value='a changed initial value'); done = set()
+            for k, name, text in relink.faults(P, files):
+                if k in done: continue
+                b = C.compile(['-c', '-w-', *s.opts(by[name].sw), name + '.C'], files={name + '.C': text.encode('latin1')}, root=s.cfg.home).outputs.get(name + '.OBJ')
+                was, now = (relink.content(x) if x else None for x in (open(os.path.join(s.out, 'files', name + '.OBJ'), 'rb').read(), b))
+                if now is None or now == was or now[0] != was[0]: continue        # not C, the same program, or one of another length
+                done.add(k); x = relink.link(P, files, os.path.join(d, k), {name: b})[0]; seen = x and sum(x['differ'].values()) - sum(c['differ'].values()) or 0; res['controls'].append([k, name, seen])
+                print(f'link: control, {what[k]} in {name}: ' + (f'seen, {seen} bytes more differ' if seen else 'NOT SEEN'))
+            for k in what:
+                if k not in done: print(f'link: control, {what[k]}: no file that is right has one')
+        json.dump(res, open(os.path.join(s.out, 'link.json'), 'w'), indent=1)
 
     # ---------------------------------------------------------------- control
     def step_control(s):

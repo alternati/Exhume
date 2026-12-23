@@ -72,7 +72,7 @@ def recovered(d):
         o = fixups.fixups(open(os.path.join(d, 'objects', m[0] + '.OBJ'), 'rb').read()); base = {1: int(m[1], 16), 2: dg + int(m[3].split('-')[0], 16)}
         R['mods'].append((int(m[1], 16), int(m[2], 16) + 1, m))
         for f in o['fixups']:
-            sp = 'call' if not f['rel'] else 'data' if f['frame'][0] == 1 else 'code'
+            sp = 'call' if not f['rel'] else 'data' if f['frame'][0] == 1 or f['target'][0] == 2 and o['ext'][f['target'][1]] in DATA else 'code'
             R['fix'][base[f['seg']] + f['off']] = (f['loc'], sp)
     for l in open(os.path.join(d, 'names.tsv')):
         if l[0] == '#': continue
