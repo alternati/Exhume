@@ -116,7 +116,7 @@ class Constants(unittest.TestCase):
             P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec'), rules=rules).analyse(); at = {f.start: k for k, f in enumerate(P.fns)}
             return [(lo, hi) for lo, hi, w in P.limits() if w.startswith('a variable') and hi == at[T['_r2']]], at[T['_l2']], at[T['_r2']]
         got, l2, r2 = between(exeobj.RULES); self.assertEqual(got, [(l2 + 1, r2)])
-        got, l2, r2 = between(tuple(r for r in exeobj.RULES if r != 'reach')); self.assertEqual(got, [(l2, r2)])
+        got, l2, r2 = between(tuple(r for r in exeobj.RULES if r not in ('reach', 'cuts'))); self.assertEqual(got, [(l2, r2)])
 
     def test_without_a_list(self):
         """no constants.tsv: bases that disagree stay a problem, and one base is accepted as ever"""

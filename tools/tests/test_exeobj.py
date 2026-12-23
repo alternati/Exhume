@@ -302,7 +302,7 @@ int none(int unused) { return n * 3; } int plain(void) { return n + 1; } int mai
             for o in ('-O', '-O -k-'):
                 with self.subTest(model=model, opts=o), tempfile.TemporaryDirectory(prefix='bare') as d:
                     build(d, model, {'ONE': (o, src)}, (), ''); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); k = '-k-' in o
-                    self.assertEqual([f.sw.get('k') for f in P.fns], [None, k, None, k, k])
+                    self.assertEqual([f.sw.get('k') for f in P.fns], [None, k, None, k, k]); self.assertEqual(P.unused, {P.fns[2].start})
 
     def test_pointer_in_dx_bx(self):
         """a far pointer that an index is added to is loaded into DX:BX: one variable and not two"""
@@ -473,6 +473,14 @@ class Stage(unittest.TestCase):
             self.assertEqual(tuple(m.sw[x] for x in 'GOZ'), two); self.assertEqual(res[b]['verdict'], 'EXACT')
             m.sw = dict(was[0]); S.settled(); self.assertEqual(tuple(m.sw[x] for x in 'GOZ'), two)
         finally: m.sw, m.ties = was; os.remove(os.path.join(S.out, 'settled.json'))
+
+    def test_parameter_not_used(self):
+        """a function with a frame only for a parameter gets one in its C, where the file has -k-"""
+        from unittest import mock
+        S = self.S; m = next(m for m in S.P.mods if m.sw.get('k')); f = m.fns[0]; pub = f.name.lstrip('_'); body = '\n{\n    g();\n}\n'
+        with mock.patch.object(S.P, 'unused', {f.start}), mock.patch.object(S, 'pool', lambda jobs: {j[0]: dict(verdict='EXACT', text=f'extern int g(void);\nint {pub}(void){body}') for j in jobs if '-k-' not in j[3]}):
+            res = {x.start: dict(verdict='NEAR', text='') for q in S.P.mods for x in q.fns}; S.unused(res)
+        self.assertEqual(res[f.start]['text'], f'extern int g(void);\nint {pub}(int unused){body}'); self.assertEqual(sum(r['verdict'] == 'EXACT' for r in res.values()), 1)
 
     def test_strings_given(self):
         """a decompiler whose Object takes strings= gets the module's list; one that does not is called as ever"""

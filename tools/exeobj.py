@@ -61,7 +61,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -1075,7 +1075,7 @@ class Program(FarCode):
     def signs(s):
         """what each function's code shows of its file's switches: f.sw[x] True or False when one of
         the two settings cannot give this code, f.signs[x] how many times it is seen"""
-        given = s.given_to() if 'bare' in s.rules else set()
+        given = s.given_to() if 'bare' in s.rules else set(); s.unused = set()
         for f in s.fns:
             f.sw, f.signs = {}, {}
             def seen(x, v):
@@ -1085,7 +1085,9 @@ class Program(FarCode):
                 if f.framed: seen('N', f.fn.stkchk)
                 if not f.framed: seen('k', True)
                 # a frame that nothing uses: -k- leaves it out, but for a function with parameters it does not use
-                elif not f.fn.frame and ('bare' in s.rules or not f.fn.saved) and f.start not in given and not any(i.memory_base == R.BP for i in I): seen('k', False)
+                elif not f.fn.frame and ('bare' in s.rules or not f.fn.saved) and not any(i.memory_base == R.BP for i in I):
+                    if f.start in given: s.unused.add(f.start)
+                    else: seen('k', False)
             targets = {s.near(i) for i in I if i.flow_control in BRANCH} | {x for t in (f.fn.tables.values() if f.fn else ()) for x in t}
             for n, i in enumerate(I):
                 j = I[n + 1] if n + 1 < len(I) else None; k = I[n + 2] if n + 2 < len(I) else None
@@ -1215,7 +1217,7 @@ class Program(FarCode):
         F = s.fns
         if not a: return filecuts.Limit(0, 0, 'the first', True, None)
         got = [l for l in s.shown if l.lo <= a <= l.hi]
-        if got: l = min(got, key=lambda l: (l.hi - l.lo, not l.sure)); return l._replace(why=', '.join(sorted({g.why for g in got})), sure=any(g.sure for g in got if g[:2] == l[:2]))
+        if got: l = min(got, key=lambda l: (l.hi - l.lo, not l.sure)); return l._replace(why=', '.join(sorted({g.why for g in got if g[:2] == l[:2]})), sure=any(g.sure for g in got if g[:2] == l[:2]))
         c, old = (tuple(x.sw[q] for q in 'GOZ') for x in (m, before)); lo = hi = a
         while lo > s.fns.index(before.fns[0]) + 1 and s.miss(F[lo - 1], c) < 1: lo -= 1
         while hi + 1 < len(F) and F[hi] is not m.fns[-1] and s.miss(F[hi], old) < 1: hi += 1

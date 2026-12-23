@@ -151,6 +151,7 @@ class Stage:
             for f in m.fns: jobs.append((f.start, os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, o, s.opt['budget']))
         jobs.sort(key=lambda j: -(P.at[j[0]].end - j[0])); t0 = time.time(); res = s.pool(jobs); s.fns = []
         if 'settle' in P.rules: s.settle(res)
+        if 'unused' in P.rules: s.unused(res)
         # a number of the objects' doubts that the C makes a pointer of is an address: once more so
         flip = {k: s.numbers(r['text']) for k, r in res.items() if r['verdict'] == 'EXACT' and s.P.is_address(k, s.numbers(r['text']))}
         if flip:
@@ -183,6 +184,17 @@ class Stage:
             m.sw.update(zip('GOZ', c)); done[f'{m.start:04X}'] = ''.join('+' if x else '-' for x in c); res.update({f.start: got[f.start, c] for f in m.fns})
         json.dump(done, open(os.path.join(s.out, 'settled.json'), 'w')); s.P.write()
         print(f'settle: {len(got)} trials, {time.time() - t0:.0f} s; {len(done)} files with other switches' + ''.join(f' {k} {v}' for k, v in done.items()))
+
+    def unused(s, res):
+        """under -k- a function has a frame when it has a local or a parameter. One whose code uses neither, and
+        that callers give arguments to, has a parameter it does not use: the decompiler does not see it, finds
+        the function without -k-, and the C gets the parameter. The judge says whether that is it"""
+        L = [(m, f) for m in s.P.mods if m.sw.get('k') for f in m.fns if f.start in s.P.unused and res[f.start]['verdict'] != 'EXACT']
+        got = s.pool([(f.start, os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, s.opts({**m.sw, 'k': False}), s.opt['budget']) for m, f in L]); n = 0
+        for m, f in L:
+            r = got[f.start]; text, k = re.subn(rf'^([^\n;]*\b{f.name.lstrip("_")}\()void(\)\s*\{{)', r'\1int unused\2', r['text'], flags=re.M)
+            if r['verdict'] == 'EXACT' and k == 1: res[f.start] = {**r, 'text': text}; n += 1
+        if L: print(f'unused: {len(L)} functions with a frame for a parameter they do not use, {n} found so')
 
     def settled(s):
         """what settle() found in an earlier run"""
