@@ -278,6 +278,22 @@ int main(int argc, char **argv) { char **p; for (p = help; *p; p++) puts(*p); re
             Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')); Q.load(); Q.find(); Q.pending = []; Q.decided = []; Q.refs_of_code(); f = Q.fns[0]; Q.at[v] = f; Q.refs_of_data(); del Q.at[v]
             self.assertFalse([r for r in Q.dref if r.val == v and r.space == 'code'], f'{v:04X}')
 
+    def test_function_or_text(self):
+        """a pointer in an array of strings that is equal to a function's start points to the text, when the
+        text begins where the one before ends and ends where the next begins"""
+        import exeobj
+        F = {'TEXTS': ('-O', """extern int put(char *);
+static int gap[200] = { 1 }; static char *list[] = { "first of them", "second of them", "third of them", 0 };
+int main(int argc, char **argv) { char **p; for (p = list; *p; p++) argc += put(*p); return argc + gap[argc]; }
+int put(char *s) { return *s; }
+""")}
+        d = tempfile.mkdtemp(prefix='text'); self.addCleanup(shutil.rmtree, d, True); build(d, 's', F); r = {}
+        for out in ((), ('between',)):
+            Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec'), rules=tuple(x for x in exeobj.RULES if x not in out)); Q.load(); Q.find(); Q.pending = []; Q.decided = []
+            v = Q.ds.index(b'second of them'); self.assertGreaterEqual(v, 0x100); Q.at[v] = Q.fns[0]; Q.refs_of_code(); Q.refs_of_data(); del Q.at[v]
+            r[out] = {x.space for x in Q.dref if x.val == v}
+        self.assertEqual(r[()], {'data'}); self.assertNotEqual(r[('between',)], {'data'})
+
     def test_check_after_parameters(self):
         """-N's check comes after the parameters kept in registers are loaded, in CX, DX or BX as in SI and DI"""
         import exeobj

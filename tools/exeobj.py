@@ -62,7 +62,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv', 'relocs')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv', 'relocs', 'between')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -805,6 +805,13 @@ class Program(FarCode):
             v = w16(s.ds, o)
             if not s.far_code and v in s.at and v >= 0x100: cand[o] = 'code'
             elif not s.far_data and s.user_data(v) and v > o and s.text(v) > 1 and (s.ds[v - 1] == 0 or v in used): cand[o] = 'data'
+        # a function's start, but the text there begins where the one the word before points to ends, and ends
+        # where the one of the word after begins: one of an array of strings, laid end to end
+        if 'between' in s.rules and not s.far_data:
+            for o in [o for o, k in cand.items() if k == 'code']:
+                x, v, y = (w16(s.ds, q) for q in (o - 2, o, o + 2))
+                if all(s.user_data(q) and q > o and s.text(q) > 0 for q in (x, v, y)) and x + s.text(x) == v and v + s.text(v) == y and not {o, o + 1} & taken:
+                    s.dref.append(Ref(s.dg + o, v, 'data', 'pointer', True, 'strings end to end')); taken |= {o, o + 1}; del cand[o]
         # a word that is a function's start, alone in the data: a pointer in a structure, or chance.
         # A function that no code calls or points to has its address there, or it would not be in the
         # program's use. For the others: pointers are at the starts exactly, and what is there by
