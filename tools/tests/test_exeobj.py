@@ -133,6 +133,16 @@ class Recovered(unittest.TestCase):
         """the pool of each file, the strings only its data points to among them"""
         self.assertEqual((self.counts['strings: not seen'], self.counts['strings: taken for variables'], self.counts['variables: taken for strings']), (0, 0, 0))
 
+    def test_string_lists(self):
+        """the file next to each object: offsets in its _DATA, each the beginning of a true string, and
+        each string without a doubt in one"""
+        import fixups; got = set(); dg = self.T['dg']
+        for m in self.P.mods:
+            v = [int(x) for x in open(os.path.join(self.d, 'rec', 'objects', m.name + '.strings'))]; o = fixups.fixups(open(os.path.join(self.d, 'rec', 'objects', m.name + '.OBJ'), 'rb').read())
+            size = next(g[2] for g in o['segs'] if g and g[0] == '_DATA'); self.assertEqual(v, sorted(set(v))); self.assertTrue(all(0 <= x < size for x in v)); got |= {m.data[0] + x for x in v}
+        self.assertLessEqual(got, self.T['strings']); doubt = {d['val'] for d in self.P.doubts if d['kind'] == 'string or variable'}
+        self.assertEqual(got, self.R['strings'] - doubt); self.assertGreater(len(got), 4)
+
     def test_modules(self):
         self.assertEqual((self.counts['modules: limits missed'], self.counts['modules: limits invented']), (0, 0))
 
@@ -239,6 +249,17 @@ class Stage(unittest.TestCase):
         for n in ('_none', '_title'): self.assertEqual(self.by[self.fn(n)]['doubtful'], [])
 
     def test_no_answer(self): self.assertEqual(self.by[self.fn('_main')]['verdict'], 'INCOMPLETE')
+
+    def test_strings_given(self):
+        """a decompiler whose Object takes strings= gets the module's list; one that does not is called as ever"""
+        t = os.path.join(self.d, 'stub2', 'tools'); os.makedirs(t)
+        open(os.path.join(t, 'objview.py'), 'w').write('class Object:\n    def __init__(s, data, opts, strings=None): s.strings = strings\n')
+        open(os.path.join(t, 'decompile.py'), 'w').write(STUB.split('class Object')[0] + 'class Result' + STUB.split('class Result')[1].split('def decompile')[0] + 'def decompile(ob, name, opts, budget): return Result("EXACT", json.dumps(ob.strings))\n')
+        S = self.S; jobs = [(m.name, os.path.join(S.out, 'objects', m.name + '.OBJ'), m.fns[0].name, [], 1) for m in S.P.mods]; old = S.decompiler
+        try: S.decompiler = os.path.dirname(t); got = S.pool(jobs)
+        finally: S.decompiler = old
+        want = {m.name: S.P.sure_strings(m) for m in S.P.mods}; self.assertTrue(any(want.values())); self.assertEqual({k: json.loads(r['text']) for k, r in got.items()}, want)
+        self.assertEqual({r['verdict'] for r in S.pool(jobs).values()} - {'EXACT', 'INCOMPLETE'}, set())
 
     def test_name_without_address(self):
         """verify.py takes an unknown name as a new one; the judge does not"""

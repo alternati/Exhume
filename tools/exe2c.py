@@ -32,7 +32,7 @@ project's own (C sources, target tables, symbols.tsv). Everything goes to [exe2c
     budget = 400            compiles a function may take; switches_budget = 40 while trying switches
     faults = 60             matching functions the control plants faults in, evenly spread; 0: all
 The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.md has the rest."""
-import json, os, re, shutil, sys, time
+import inspect, json, os, re, shutil, sys, time
 import concurrent.futures as cf, multiprocessing as mp
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 import config, exeobj, fixups, typeflow
@@ -48,7 +48,7 @@ def _start(path, lib, root):
     os.environ['TCC101_LIB'] = lib; os.environ['TCC101_ROOT'] = root
     sys.path.insert(0, os.path.join(path, 'tools'))
     import decompile, objview
-    _tool.update(d=decompile, o=objview, objs={})
+    _tool.update(d=decompile, o=objview, objs={}, strings='strings' in inspect.signature(objview.Object).parameters)
 
 
 def _run(job):
@@ -58,7 +58,9 @@ def _run(job):
         k = (path, tuple(opts))
         if k not in _tool['objs']:
             _tool['objs'].clear(); _tool['objs'][k] = open(path, 'rb').read()
-        ob = _tool['o'].Object(_tool['objs'][k], opts)
+        # a decompiler that takes them is told where the strings are; one that does not finds them itself
+        more = dict(strings=[int(x) for x in open(path[:-4] + '.strings')]) if _tool['strings'] else {}
+        ob = _tool['o'].Object(_tool['objs'][k], opts, **more)
         r = _tool['d'].decompile(ob, name, opts, budget)
         out = dict(verdict=r.verdict, text=r.text, score=r.score, why=list(r.why or []), gotos=r.gotos, compiles=r.compiles)
     except Exception as x:                       # the tool's own failure: said, and the function has no C
@@ -97,7 +99,7 @@ class Stage:
     # ---------------------------------------------------------------- objects, switches
     def step_objects(s):
         s.P.analyse(); s.P.write(); s.ready = True
-        c = s.P.summary; print(f"objects: {c['functions']} functions ({c['bytes']} bytes) in {c['modules']} modules, {c['fixups']} fixups, {c['variables']} variables, {c['strings']} strings")
+        c = s.P.summary; print(f"objects: {c['functions']} functions ({c['bytes']} bytes) in {c['modules']} modules, {c['fixups']} fixups, {c['variables']} variables, {c['strings']} strings, {c['sure_strings']} of them sure")
 
     def need(s):
         """the analysis, for a step run by itself: with the switches an earlier run settled"""
@@ -301,7 +303,7 @@ class Stage:
             for k in P.FAULTS:
                 x = P.fault(F, k)
                 if not x: continue
-                p = os.path.join(d, f"{f['stem']}-{k}.OBJ"); open(p, 'wb').write(x[0]); what[f['stem'], k] = x[1]
+                p = os.path.join(d, f"{f['stem']}-{k}.OBJ"); open(p, 'wb').write(x[0]); P.write_strings(p[:-4], F.module); what[f['stem'], k] = x[1]
                 jobs.append(((f['stem'], k), p, F.name, o, s.opt['switches_budget']))
             for x, n in (('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z')):
                 jobs.append(((f['stem'], n), os.path.join(s.out, 'objects', F.module.name + '.OBJ'), F.name, s.opts(dict(F.module.sw, **{x: not F.module.sw.get(x)})), s.opt['switches_budget']))
@@ -333,7 +335,7 @@ class Stage:
         rows = [('match, clean', [f for f in A if not f.get('doubtful')]), ('match, doubtful: an address or a number', D), ('exact for the decompiler, refused by match.py or verify.py', R)] + [(v.lower(), [f for f in fns if f['verdict'] == v]) for v in ('NEAR', 'INCOMPLETE')]
         L = [f'# The C of {s.cfg.raw["project"]["name"]} from its EXE', '', f'Decompiler: {s.tool_commit()}. Listing: {"used" if sm["listing"] else "none"}.', '', '| result | functions | bytes | share |', '|---|---|---|---|']
         L += [f'| {n} | {len(x)} | {size(x)} | {100 * size(x) / tot:.1f}% |' for n, x in rows] + [f'| all | {len(fns)} | {size(fns)} | 100% |', '']
-        L += [f'{sum(bool(f["gotos"]) for f in A)} of the matching functions have a goto.', '', f"Objects: {sm['modules']} modules, {sm['fixups']} fixups, {sm['variables']} variables ({sm['one_witness']} held in one place only, code or data), {sm['strings']} strings."]
+        L += [f'{sum(bool(f["gotos"]) for f in A)} of the matching functions have a goto.', '', f"Objects: {sm['modules']} modules, {sm['fixups']} fixups, {sm['variables']} variables ({sm['one_witness']} held in one place only, code or data), {sm['strings']} strings, {sm['sure_strings']} of them without a doubt and in the objects' lists."]
         L += [f'- {k}: {n}' for k, n in sm['doubts'].items()] + ['', '| module | first | last | functions | switches | not settled by the code |', '|---|---|---|---|---|---|']
         for l in open(os.path.join(s.out, 'switches.tsv')):
             if l[0] != '#': m, a, b, n, o, u = l.rstrip('\n').split('\t'); L.append(f'| {m} | {a} | {b} | {n} | {" ".join(s.base_opts() + o.split())} | {u} |')

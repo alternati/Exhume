@@ -9,6 +9,7 @@ headers; [binary] listing (IDA's) and dgroup_para when the project gives them, a
 Written into DIR (default <build>/objects, deleted first):
 
     objects/M<start>.OBJ a module: _TEXT, _DATA, _BSS, their publics, externs and fixups
+    objects/M<start>.strings  the offsets in its _DATA where a string surely begins, one per line
     modules.tsv          module, first and last byte in _TEXT, _DATA and _BSS, the switches its code
                          shows, and between which functions each of its limits could also lie
     functions.tsv        module, start, end, name, switches, note
@@ -1098,8 +1099,18 @@ class Program:
         for r in s.refs: code[s.at[r.fn].module.name].append(r)
         for m in s.mods:
             b = s.module_object(m, code[m.name], [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]])
-            open(os.path.join(d, m.name + '.OBJ'), 'wb').write(b)
+            open(os.path.join(d, m.name + '.OBJ'), 'wb').write(b); s.write_strings(os.path.join(d, m.name), m)
         s.tables()
+
+    def sure_strings(s, m):
+        """the offsets in module m's _DATA where a string begins and no doubt is on record: a text
+        only pointed to, by one function and once, in the order of the functions, and with another
+        string between it and the variable before"""
+        doubt = {d['val'] for d in s.doubts if d['kind'] == 'string or variable'}
+        return [v - m.data[0] for v in sorted(s.strings) if m.data[0] <= v < m.data[1] and v not in doubt]
+
+    def write_strings(s, stem, m):
+        with open(stem + '.strings', 'w') as o: o.write(''.join(f'{v}\n' for v in s.sure_strings(m)))
 
     def is_address(s, a, values):
         """function a uses these numbers as pointers: the doubts about them settled; were there any?"""
@@ -1237,8 +1248,9 @@ class Program:
                 w = f'DS:{d["at"] - s.dg:04X}' if d['at'] >= s.dg else f'0000:{d["at"]:04X}'
                 o.write(f'{w}\t{s.at[d["fn"]].name if d["fn"] is not None else ""}\t{d["val"]:04X}\t{d["kind"]}\t{d["taken"]}\t{d["why"]}\n')
         c = Counter((d['kind'], d['taken']) for d in s.doubts)
+        sure = sum(len(s.sure_strings(m)) for m in s.mods)
         s.summary = dict(functions=len(s.fns), bytes=sum(f.end - f.start for f in s.fns), other_routines=len(s.others), modules=len(s.mods),
-                         fixups=s.nfix, variables=len(s.starts), strings=len(s.strings), one_witness=one, library=len(s.libmods), found_by=s.found_by,
+                         fixups=s.nfix, variables=len(s.starts), strings=len(s.strings), sure_strings=sure, one_witness=one, library=len(s.libmods), found_by=s.found_by,
                          doubts={f'{k}, taken for a {t}': n for (k, t), n in sorted(c.items())}, listing=s.use_listing)
         json.dump(s.summary, W('summary.json'), indent=1)
 
