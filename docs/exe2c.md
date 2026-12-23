@@ -16,7 +16,7 @@ No model is called, and the same inputs give the same files.
 
 - `[binary] exe`. `listing` and `dgroup_para` are used when they are there. DGROUP is otherwise read from the startup code. The listing only adds places where a function may begin.
 - `[toolchain]` with the `borland-tc101` profile, its `home` with the `LIB` and `INCLUDE` directories, and `c_opts` with the memory model (`-ms` or `-mc`). The other switches in `c_opts` are used only for a file whose code does not settle them.
-- `[exe2c] decompiler`, or the environment's `EXHUME_DECOMPILER`: a directory with `tools/decompile.py` and `tools/objview.py`. The stage calls `objview.Object(data, opts)` and `decompile.decompile(ob, name, opts, budget)`, and reads `verdict`, `text`, `score`, `why`, `gotos` and `compiles` of the result.
+- `[exe2c] decompiler`, or the environment's `EXHUME_DECOMPILER`: a directory with `tools/decompile.py` and `tools/objview.py`. The stage calls `objview.Object(data, opts)` and `decompile.decompile(ob, name, opts, budget)`, and reads `verdict`, `text`, `score`, `why`, `gotos` and `compiles` of the result. A decompiler whose `Object` has a parameter `strings` also gets the offsets in the object's `_DATA` where a string surely begins; the stage looks at the signature, and calls one without it as before.
 - The tc101 port's library (`TCC101_LIB`, docs/config.md, `native`) and a DOS.
 
 It does not read C sources, target tables or symbols.tsv.
@@ -28,19 +28,21 @@ In `[exe2c] out`, default `<build>/exe2c`:
 | file | what |
 |---|---|
 | `objects/M<start>.OBJ` | one object for each file found |
+| `objects/M<start>.strings` | the offsets in its `_DATA` where a string surely begins, in decimal, one per line; empty when there is none |
 | `modules.tsv`, `switches.tsv` | where each file begins and why, between which functions the limit could also lie, its switches, and the ones the code does not settle |
 | `functions.tsv`, `names.tsv` | every function and every name, with how many places hold each address |
 | `doubts.tsv` | each value that could be an address or a number, each text that could be a string or a variable, what it was taken for, and why |
 | `src/F<start>.C`, `exe2c.json` | the C and the verdict of each function |
-| `control.json`, `faults.tsv` | the controls |
+| `doubtful.tsv` | the constants of matching functions that nothing shows to be a number or an address |
+| `control.json`, `faults.tsv`, `control/` | the controls: their results, and the objects they build, which are never those of the results |
 | `report.md` | all of it in tables |
 
 ## How the objects are found
 
 The head of `exeobj.py` says what in the compiler, the linker or the EXE format each step rests on. In short:
 
-- **Addresses.** A direct memory operand is one. So is a constant written as a word though it fits in a byte. In far data the offset goes together with DS. In near data the use decides: loaded into something used as a pointer, or passed to a parameter that is one.
-- **Strings.** The compiler puts a file's strings after its variables, end to end and in the order of the source. A text in that place which code only points to is a string.
+- **Addresses.** A direct memory operand is one. So is a constant written as a word though it fits in a byte. In far data the offset goes together with DS. In near data the use decides: loaded into something used as a pointer, or passed to a parameter that is one. When what is next to a constant does not tell, `tools/typeflow.py` follows it through the program: a variable, a parameter, a member of a structure and a function's result have one type each, so a constant kept where another function reads a pointer is an address, and one kept where another multiplies is a number.
+- **Strings.** The compiler puts a file's strings after its variables, end to end and in the order of the source. A text in that place which code only points to is a string. One with a doubt (the first text after a variable, which an array of characters would look like) is in `doubts.tsv` and not in the `.strings` list.
 - **Files.** Two functions whose code shows different switches are of two files, and so are two strings with a variable between them. `-G`, `-O` and `-Z` are settled by decompiling each function under every setting its code allows. The files are then the way to cut the program that leaves the fewest functions against their file's setting.
 - **Library.** Its modules are recognised by their bytes, and their own fixups name the functions and variables they use.
 
@@ -49,7 +51,7 @@ The head of `exeobj.py` says what in the compiler, the linker or the EXE format 
 ## What to trust
 
 - A match means that the code and data agree with the EXE and that every name is at its address.
-- **A missing fixup does not show in the bytes.** Where the objects lack one, the C has the address as a number and still matches. The judge therefore lists every matching function that makes a pointer of a number inside DGROUP. `control` measures what that search and the other checks see: it plants missing, invented and misplaced fixups and changes switches.
+- **A missing fixup does not show in the bytes.** Where the objects lack one, the C has the address as a number and still matches. The judge therefore counts apart, as doubtful, every matching function that makes a pointer of a number inside DGROUP, or holds a constant that could be an address or a number and of which nothing in the program shows which (`doubtful.tsv`). Most of these are numbers: a value passed on to assembly code, or stored and never read. A clean match is one with none of them. `control` measures what that search and the other checks see: it plants missing, invented and misplaced fixups and changes switches.
 - An address held in only one place of the code or the data has one witness. `report.md` counts them.
 - Two adjoining files with the same switches and no strings or variables between them look like one. The C of their functions does not depend on it.
 - One function may compile the same with or without a switch. The switch is known for the file, through its other functions: one whose code excludes the other setting, or that comes back exact under one setting and not under the other. Where no function does, `switches.tsv` says the switch is not settled. That a file was compiled without `-Z` is never settled.

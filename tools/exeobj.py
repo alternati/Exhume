@@ -28,7 +28,8 @@ addresses   a relocation marks a segment, never an offset. The offset of a direc
             address. So is a constant the compiler wrote as a word though it fits in a byte: with
             no fixup it writes the byte. In far data an address goes with DS (`push ds; mov ax,X;
             push ax`). In near data it is seen by its use: what the constant is loaded into is
-            used as a pointer, or passed where the callee, or the toolchain's header, has one.
+            used as a pointer, or passed where the callee, or the toolchain's header, has one, and
+            when that does not tell, by where the value goes in the whole program (typeflow.py).
 strings     the compiler puts a file's strings after all its initialised variables, end to end, in
             the order the file has them. So strings come in the order of the functions using them,
             and a variable between two strings means two files.
