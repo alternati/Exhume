@@ -57,7 +57,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -1085,10 +1085,13 @@ class Program(FarCode):
                 if last is not None and last[1] != v: out.append((last[0] + 1, k, '-' + x + ('-' if x == 'k' else '')))
                 last = (k, v)
         V = sorted(v for v in s.vars - s.maybe if s.user_data(v)); S = sorted((v, o) for v, o in s.owner.items() if o is not None)
+        # one copy of a constant serves its whole file: the file holds the last function that reads it too
+        far = -1
         for (a, f), (b, g) in zip(S, S[1:]):
-            if g <= f: continue
-            q = bisect.bisect_right(V, a)
-            if q < len(V) and V[q] < b: out.append((f + 1, g, 'a variable between two strings'))
+            far = max(far, s.shared.get(a, -1), f); q = bisect.bisect_right(V, a)
+            if q < len(V) and V[q] < b:
+                if g > f: out.append(((far if far < g and 'reach' in s.rules else f) + 1, g, 'a variable between two strings'))
+                far = -1
         return out
 
     def settings(s, f):

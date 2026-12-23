@@ -251,6 +251,20 @@ int main(int argc, char **argv) { char **p; for (p = help; *p; p++) puts(*p); re
             Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')); Q.load(); Q.find(); Q.pending = []; Q.decided = []; Q.refs_of_code(); f = Q.fns[0]; Q.at[v] = f; Q.refs_of_data(); del Q.at[v]
             self.assertFalse([r for r in Q.dref if r.val == v and r.space == 'code'], f'{v:04X}')
 
+    def test_check_after_parameters(self):
+        """-N's check comes after the parameters kept in registers are loaded, in CX, DX or BX as in SI and DI"""
+        import exeobj
+        src = """int n1(int p, char *q) { while (p--) q[p] = p; return p; }
+int n2(register int a, register int b, register int c, int *d) { a += b; b += c; c += a; d[0] = a * b; d[1] = c + a; d[2] = b + c; return a + b + c; }
+int n3(register char a, register char b, register char c) { while (a < b) { a++; if (b > c) b--; c += a; } return a + b + c; }
+int main(void) { char t[9]; int d[3]; return n1(9, t) + n2(1, 2, 3, d) + n3('a', 'b', 'c'); }
+"""
+        for model in 'scl':
+            for o in ('', '-N', '-N -G -O'):
+                with self.subTest(model=model, opts=o), tempfile.TemporaryDirectory(prefix='check') as d:
+                    build(d, model, {'ONE': (o, src)}, (), ''); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse()
+                    self.assertEqual([f.sw.get('N') for f in P.fns], ['-N' in o] * 4)
+
     def test_unsettled(self):
         """constants of which nothing shows what they are: an address nobody uses, and a number equal to
         a variable's place, are both reported, and a number compared with sign is not"""
@@ -321,6 +335,10 @@ class Stage(unittest.TestCase):
         e = dict(self.by[self.fn('_none')]); t = open(os.path.join(self.S.out, 'src', e['stem'] + '.C'), encoding='latin1').read()
         p = self.S.source(e, re.sub(r'\bg_[0-9A-F]{4}\b', 'g_FFF0', t.split('*/\n', 3)[3]), 'other'); ok, why = self.S.judge([p])[p]
         self.assertFalse(ok); self.assertIn('without an address', why)
+
+    def test_object_not_written(self):
+        """an object that is not there is an error, never an answer about the function"""
+        with self.assertRaises(FileNotFoundError): self.S.pool([('x', os.path.join(self.S.out, 'objects', 'NONE.OBJ'), '_f', [], 1)])
 
     def test_nothing_built(self):
         """an object of an earlier build is not judged for a source that does not compile"""

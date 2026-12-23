@@ -102,6 +102,22 @@ class Constants(unittest.TestCase):
                 elif kind == 'wrong': self.assertFalse(ok, why)
                 else: self.assertTrue(not ok or 'DOUBTFUL' in why, why)
 
+    def test_reach(self):
+        """a function that reads a constant an earlier one had first is of that one's file: the next file
+        begins after it, though it has no string of its own"""
+        import exeobj, objtruth
+        d = tempfile.mkdtemp(prefix='reach'); self.addCleanup(shutil.rmtree, d, True)
+        left = 'extern int puts(char *); int seen;\ndouble l1(double x) { puts("one"); puts("two"); return x * 2.5; }\ndouble l2(double x) { return x / 2.5; }\n'
+        right = 'extern int puts(char *); static int told = 3;\nint r1(void) { return told++; }\nvoid r2(void) { puts("three"); puts("four"); }\n'
+        top = 'extern double l1(double), l2(double); extern int r1(void); extern void r2(void);\nint main(void) { r2(); return (int)(l1(2.0) + l2(1.0)) + r1(); }\n'
+        build(d, 'c', {'LEFT': ('', left), 'RIGHT': ('', right), 'TOP': ('', top)}, ('EMU.LIB', 'MATHC.LIB'), '')
+        T = objtruth.true_program(d)['publics']
+        def between(rules):
+            P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec'), rules=rules).analyse(); at = {f.start: k for k, f in enumerate(P.fns)}
+            return [(lo, hi) for lo, hi, w in P.limits() if w.startswith('a variable') and hi == at[T['_r2']]], at[T['_l2']], at[T['_r2']]
+        got, l2, r2 = between(exeobj.RULES); self.assertEqual(got, [(l2 + 1, r2)])
+        got, l2, r2 = between(tuple(r for r in exeobj.RULES if r != 'reach')); self.assertEqual(got, [(l2, r2)])
+
     def test_without_a_list(self):
         """no constants.tsv: bases that disagree stay a problem, and one base is accepted as ever"""
         self.one('c', '', 'EMU.LIB'); S = self.S; os.remove(os.path.join(S.out, 'constants.tsv'))

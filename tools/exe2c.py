@@ -94,6 +94,9 @@ class Stage:
     def pool(s, jobs):
         """{key: result}, in parallel; big functions first so that no long one is left for the end"""
         if not jobs: return {}
+        # no object is a mistake of the caller's, not something the decompiler says of the function
+        gone = sorted({j[1] for j in jobs if not os.path.exists(j[1])})
+        if gone: raise FileNotFoundError('not written: ' + ' '.join(gone))
         with cf.ProcessPoolExecutor(s.workers, mp_context=mp.get_context('spawn'), initializer=_start, initargs=(s.decompiler, s.lib, s.cfg.home)) as ex:
             return dict(ex.map(_run, jobs))
 
@@ -132,7 +135,7 @@ class Stage:
         n += tried([(f, c + (False,)) for f in P.fns for c in P.settings(f)])
         # a function exact under none of them may need -Z, and then nothing yet says which -G and -O it has
         if 'zeta' in P.rules: n += tried([(f, c + (True,)) for f in P.fns if 0 not in P.trial.get(f.start, {}).values() for c in P.settings(f)])
-        P.modules(s.cfg.c_opts)
+        P.modules(s.cfg.c_opts); P.write()                      # the files just cut have objects of their own
         n += tried([(f, c) for f in P.fns for c in [(f.module.sw['G'], f.module.sw['O'], True)] if c not in P.trial.get(f.start, {})])
         json.dump({f'{a:04X}': {''.join('+' if x else '-' for x in c): v for c, v in t.items()} for a, t in sorted(P.trial.items())}, open(os.path.join(s.out, 'trial.json'), 'w'), indent=0)
         P.modules(s.cfg.c_opts); P.write()

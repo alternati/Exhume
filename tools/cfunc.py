@@ -102,6 +102,12 @@ class Fn:
         # parameters kept in SI or DI are loaded here, before the stack check
         while at(k) and at(k).mnemonic == M.MOV and at(k).op0_register in (R.SI, R.DI) and at(k).memory_base == R.BP:
             s.body0.append(at(k)); k += 1
+        # so are those kept in CX, DX or BX. They look like the body's first instructions, so they count
+        # as the frame's only when the check does follow
+        n = k
+        while at(n) and at(n).mnemonic == M.MOV and at(n).op0_kind == OpKind.REGISTER and at(n).op1_kind == OpKind.MEMORY and at(n).memory_base == R.BP: n += 1
+        if n > k and at(n) and at(n).mnemonic == M.CMP and at(n).op1_kind == OpKind.REGISTER and at(n).op1_register == R.SP:
+            s.body0 += [at(x) for x in range(k, n)]; k = n
         j = at(k)
         if j is not None and j.mnemonic == M.CMP and j.op1_kind == OpKind.REGISTER and j.op1_register == R.SP:
             s.stkchk = True

@@ -354,7 +354,8 @@ class Flow:
     def function(s, f):
         F = f.fn; P = s.P; frame = s.frame(f.start); entry = {}; con = {i.ip: c for i, c in f.code}
         blk = F.blk; live = s.reads[f.start]; seen = set(); todo = [(F.entry, {}, [])]
-        for i in F.body0: entry[i.op0_register] = s.cell(frame, i.memory_displacement if i.memory_displacement < TOP else i.memory_displacement - 0x10000)
+        for i in F.body0:
+            if i.op0_register in WORDS: entry[i.op0_register] = s.cell(frame, i.memory_displacement if i.memory_displacement < TOP else i.memory_displacement - 0x10000)
         todo = [(F.entry, entry, [])]; into = {}
         while todo:
             b, regs, stack = todo.pop()
