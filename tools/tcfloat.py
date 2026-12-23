@@ -13,6 +13,7 @@ name (tools/fpu.py). Linked with the emulator the two bytes at the fixup become 
 
 With FP87.LIB the fixups add 0 and the bytes are the compiler's; the fixups are at the same places.
 Only the start of an instruction is looked at: the same bytes inside another mean nothing."""
+from cfunc import switch_table
 from iced_x86 import Decoder, FlowControl as FC, OpKind, Code, Mnemonic as M, Register as R, MemorySize as MS
 
 OVER = {0xD8: (0x26, 'FIERQQ', None), 0x58: (0x36, 'FISRQQ', 'FJSRQQ'), 0x98: (0x2E, 'FICRQQ', 'FJCRQQ'), 0x18: (0x3E, 'FIARQQ', 'FJARQQ')}
@@ -36,10 +37,12 @@ def at(b, p):
     return None
 
 
-def restore(image, seeds, end, target=None):
+def restore(image, seeds, end, target=None, origin=None):
     """image with the compiler's instructions, and {place: name} of their fixups, along the code reached
-    from seeds below end. target(instruction): where a branch or call goes, for images past 64K"""
-    b = bytearray(image); fix = {}; seen = set(); todo = [p for p in seeds if 0 <= p < end]
+    from seeds below end. target(instruction): where a branch or call goes, for images past 64K.
+    origin(place): where its code segment begins; with it the cases of a `switch` are followed too,
+    which only its table names"""
+    b = bytearray(image); fix = {}; seen = set(); ins = {}; todo = [p for p in seeds if 0 <= p < end]
     target = target or (lambda i: i.near_branch_target)
     while todo:
         p = todo.pop()
@@ -52,9 +55,12 @@ def restore(image, seeds, end, target=None):
                 seen.add(p + 1); p += 1                     # the wait; then the instruction
             i = Decoder(16, bytes(b[p:p + 16]), ip=p).decode(); fc = i.flow_control
             if i.code == Code.INVALID: break
+            ins[p] = i
             if fc in (FC.CONDITIONAL_BRANCH, FC.CALL) and i.op0_kind == OpKind.NEAR_BRANCH16: todo.append(target(i))
             elif fc == FC.CALL and i.op0_kind == OpKind.FAR_BRANCH16: todo.append(i.far_branch_selector * 16 + i.far_branch16)
             elif fc == FC.UNCONDITIONAL_BRANCH: p = target(i); continue
+            elif fc == FC.INDIRECT_BRANCH and origin:
+                got = switch_table(image, ins, i, origin(p)); todo += [t for t in got[1] if 0 <= t < end] if got else []; break
             elif fc in (FC.RETURN, FC.INDIRECT_BRANCH): break
             p = i.next_ip
     return bytes(b), fix

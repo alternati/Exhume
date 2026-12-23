@@ -17,6 +17,29 @@ WORD = {R.AX: 'ax', R.BX: 'bx', R.CX: 'cx', R.DX: 'dx', R.SI: 'si', R.DI: 'di', 
 JCC = {M.JE, M.JNE, M.JL, M.JLE, M.JG, M.JGE, M.JB, M.JBE, M.JA, M.JAE, M.JS, M.JNS}
 
 
+def switch_table(img, ins, i, org=0):
+    """(where the targets are, the targets, the search or None) of a `switch`'s `jmp cs:[bx+T]`, from the
+    instructions {place: instruction} before it; None when it is no such jump. Turbo C puts the table
+    after the function's code; its length is the bound of the compare before it. Addresses are offsets
+    in the code segment, which begins at org"""
+    if i.segment_prefix != R.CS or i.op0_kind != OpKind.MEMORY or i.memory_base != R.BX: return None
+    prev = sorted(k for k in ins if i.ip - 120 < k < i.ip)[-14:]; T = i.memory_displacement + org
+    w = lambda a: struct.unpack_from('<H', img, a)[0] if a + 2 <= len(img) else 0
+    # a search: `mov cx,n; mov bx,T; ...loop...; jmp cs:[bx+d]`: n values at T (each word of a
+    # long's in a table of its own), then n targets at T+d
+    near = [ins[k] for k in prev]
+    if any(j.mnemonic == M.LOOP for j in near):
+        bx = next((j for j in reversed(near) if j.mnemonic == M.MOV and j.op0_register == R.BX and j.op1_kind == OpKind.IMMEDIATE16), None)
+        cx = next((j for j in reversed(near) if j.mnemonic == M.MOV and j.op0_register == R.CX and j.op1_kind == OpKind.IMMEDIATE16), None)
+        if bx is None or cx is None: return None
+        n, T0 = cx.immediate(1), bx.immediate(1)
+        return T0 + T, [org + w(T0 + T + 2 * q) for q in range(n)], (bx.ip, T0 + org)
+    for j in reversed(near):
+        if j.mnemonic == M.CMP and j.op1_kind in (OpKind.IMMEDIATE16, OpKind.IMMEDIATE8TO16, OpKind.IMMEDIATE8):
+            return T, [org + w(T + 2 * q) for q in range(j.immediate(1) + 1)], None
+    return None
+
+
 class Fn:
     def __init__(s, ctx, start, end):
         s.ctx, s.start, s.end = ctx, start, end
@@ -57,30 +80,12 @@ class Fn:
         s.order = sorted(s.ins)
 
     def jump_table(s, i):
-        """targets of `jmp cs:[bx+T]`: Turbo C puts the table after the function's code; its
-        length is the bound of the compare before it. Addresses are offsets in the code segment"""
-        if i.segment_prefix != R.CS or i.op0_kind != OpKind.MEMORY or i.memory_base != R.BX: raise NotRead('indirect jump')
-        prev = sorted(k for k in s.ins if k < i.ip)[-14:]
-        w = lambda a: struct.unpack_from('<H', s.ctx.image, a)[0]
-        org = s.ctx.origin(s.start); T = i.memory_displacement + org
-        # a search: `mov cx,n; mov bx,T; ...loop...; jmp cs:[bx+d]`: n values at T (each word of a
-        # long's in a table of its own), then n targets at T+d
-        near = [s.ins[k] for k in prev]
-        if any(j.mnemonic == M.LOOP for j in near):
-            bx = next((j for j in reversed(near) if j.mnemonic == M.MOV and j.op0_register == R.BX and j.op1_kind == OpKind.IMMEDIATE16), None)
-            cx = next((j for j in reversed(near) if j.mnemonic == M.MOV and j.op0_register == R.CX and j.op1_kind == OpKind.IMMEDIATE16), None)
-            if bx is None or cx is None: raise NotRead('jump table')
-            n, T0 = cx.immediate(1), bx.immediate(1)
-            s.search[i.ip] = (bx.ip, T0 + org); s.tabat[i.ip] = T0 + T
-            s.tables[i.ip] = [org + w(T0 + T + 2 * q) for q in range(n)]
-            return s.tables[i.ip]
-        for k in reversed(prev):
-            j = s.ins[k]
-            if j.mnemonic == M.CMP and j.op1_kind in (OpKind.IMMEDIATE16, OpKind.IMMEDIATE8TO16, OpKind.IMMEDIATE8):
-                n = j.immediate(1) + 1
-                s.tables[i.ip] = [org + w(T + 2 * q) for q in range(n)]; s.tabat[i.ip] = T
-                return s.tables[i.ip]
-        raise NotRead('jump table')
+        """targets of `jmp cs:[bx+T]`, kept in s.tables with where they are"""
+        got = switch_table(s.ctx.image, s.ins, i, s.ctx.origin(s.start))
+        if not got: raise NotRead('jump table' if i.segment_prefix == R.CS and i.memory_base == R.BX else 'indirect jump')
+        s.tabat[i.ip], s.tables[i.ip], find = got
+        if find: s.search[i.ip] = find
+        return s.tables[i.ip]
 
     def last(s):
         """where the function ends: past its code and its switch tables"""

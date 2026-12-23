@@ -39,6 +39,11 @@ UNSIGNED = (M.JB, M.JBE, M.JA, M.JAE)
 TOP = 0x8000                                  # an offset in an object is within +-TOP
 ROUNDS = 40
 DEEP = 7                                      # how far a member's members are followed through calls
+MANY = 100000                                 # members made: past it the members are followed less far
+
+
+class Grown(Exception):
+    pass
 
 
 class Kind:
@@ -73,11 +78,21 @@ def top(x):
 def signed(v): return v - 0x10000 if v >= 0x8000 else v
 
 
+def flow(P, without=()):
+    """the flow of values of a program. Each use of a type has its own copy of what it points to, so that
+    one odd use does not spoil the others; of types that contain themselves the copies grow with
+    each step that is followed, so where they are too many fewer steps are"""
+    for P.deep in range(getattr(P, 'deep', DEEP), 0, -1):
+        try: return Flow(P, without, P.deep)
+        except Grown: pass
+    P.deep = 0; return Flow(P, without, 0)
+
+
 class Flow:
-    def __init__(s, P, without=()):
+    def __init__(s, P, without=(), deep=DEEP):
         """P: exeobj.Program with its functions found and its addresses decided once; without: places
         of constants taken for addresses that this is to be asked of"""
-        s.P = P; s.dgroup = Obj('DGROUP'); s.frames = {}; s.rets = {}; s.sums = []; s.pairs = []; s.consts = {}; s.calls = []; s.links = []; s.known = set(); s.bases = {}; s.scale = {}; s._scales = {}
+        s.P = P; s.dgroup = Obj('DGROUP'); s.frames = {}; s.rets = {}; s.sums = []; s.pairs = []; s.consts = {}; s.calls = []; s.links = []; s.known = set(); s.bases = {}; s.scale = {}; s._scales = {}; s.deep = deep; s.made = 0
         s.data = {r.at: r for r in P.refs if r.space == 'data' and r.at not in without}; s.changed = True
         s.reads = {f.start: s.live(f) for f in P.fns if f.fn}
         s.wanted = s.results()
@@ -90,7 +105,9 @@ class Flow:
     # ---------------------------------------------------------------- nodes and objects
     def cell(s, o, off):
         o = top(o)
-        if off not in o.at: o.at[off] = Node(); s.changed = True
+        if off not in o.at:
+            o.at[off] = Node(); s.changed = True; s.made += 1
+            if s.made > MANY and s.deep: raise Grown
         return top(o.at[off])
 
     def join(s, a, b):
@@ -196,12 +213,12 @@ class Flow:
             if off in q.at and -TOP < off + d < 2 * TOP:
                 b = top(q.at[off])
                 if off + d not in o.at:
-                    if b.far >= DEEP: continue
+                    if b.far >= s.deep: continue
                     s.cell(o, off + d).far = b.far + 1
                 a = s.cell(o, off + d)
                 if a is b: continue
                 s.alike(a, b)
-                if b.into is not None and top(b.into).at and (a.into is not None or o.depth < DEEP) and (a, b) not in s.known:
+                if b.into is not None and top(b.into).at and (a.into is not None or o.depth < s.deep) and (a, b) not in s.known:
                     if a.into is None: a.into = Obj(depth=o.depth + 1); s.changed = True
                     s.known.add((a, b)); s.links.append((a, b))
 
@@ -653,19 +670,19 @@ def settle(P):
     it left as numbers; an address found shows more"""
     asked = {r.at: r for r in P.refs if r.space == 'data' and r.form == 'imm' and r.why == 'used as a pointer'}
     if asked:
-        F = Flow(P, asked)
+        F = flow(P, asked)
         for at, r in asked.items():
             k, ip = F.what(at)
             if k is None and P.user_data(r.val) and P.inside_text(r.val): k, ip = 'num', at
             if k is None: r.sure = False; r.why = MIXED
             if k == 'num': P.refs.remove(r); P.doubts.append(dict(at=at, fn=r.fn, val=r.val, kind='address or number', taken='number', why=f'the same value is used as a number at {ip:04X}', num=True))
     # an index into an array that is a pointer elsewhere: the number is a member's offset
-    F = Flow(P)
+    F = flow(P)
     for at in sorted(F.bases):
         r = F.data[at]
         if F.is_(F.bases[at], 'ptr'): P.refs.remove(r); P.doubts.append(dict(at=at, fn=r.fn, val=r.val, kind='address or number', taken='number', why='a member of what a pointer points to'))
     for _ in range(6):
-        F = P.flow = Flow(P); more = 0
+        F = P.flow = flow(P); more = 0
         for d in P.doubts:
             if d['kind'] != 'address or number' or d['fn'] is None or d['taken'] != 'number': continue
             k, ip = F.what(d['at'])

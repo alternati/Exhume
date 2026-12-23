@@ -201,6 +201,32 @@ class Flow(unittest.TestCase):
     def test_compact(self): self.try_model('c')
     def test_large(self): self.try_model('l', 0)
 
+    def test_own_stack(self):
+        """a program that says its stack's size itself: the variable of the stack check has the name the check wants;
+        and floating point in the cases of a `switch`, which only the table leads to"""
+        import exeobj, objtruth
+        F = {'MAIN': ('-N', """extern unsigned _stklen = 8192; extern double conv(int k, double x); extern float some(int k); int count; static double last = 2.5;
+int main(int argc, char **argv) { last = conv(argc, last); count += some(argc) > 1.0; return count; }
+"""), 'CONV': ('-G -O -N', """static double rates[4] = { 0.11, 0.22, 0.33, 0.44 }; static double total;
+double conv(int k, double x) { double r = x; switch (k) { case 0: r = x * 1.8 + 32.0; break; case 1: r = x / 1.5; break; case 2: r += rates[k]; break; case 3: total -= x; break; case 4: r = x * x; } return r; }
+float some(int k) { switch (k) { case 'a': return 1.5; case 'k': total *= 2.0; return 7.25; case 900: return total; case 1200: return rates[1]; case 5000: return total / 3.0; } return 0.0; }
+""")}
+        for m in 'scl':
+            d = tempfile.mkdtemp(prefix='own'); self.addCleanup(shutil.rmtree, d, True); build(d, m, F, ('EMU.LIB', f'MATH{m.upper()}.LIB')); r = {}
+            for k, out in (('with', ()), ('cases', ('cases',)), ('stack', ('stack',))):
+                P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, k), rules=tuple(x for x in exeobj.RULES if x not in out)).analyse(); P.write()
+                r[k] = objtruth.compare(os.path.join(d, k), d)[0]; r[k + ' names'] = {l.split('\t')[1] for l in open(os.path.join(d, k, 'names.tsv'))}
+            self.assertEqual((r['with']['fixups: missed'], r['with']['fixups: invented']), (0, 0), m); self.assertGreater(r['cases']['fixups: missed'], 4, m)
+            if m != 's': self.assertIn('__stklen', r['with names']); self.assertNotIn('__stklen', r['stack names'])
+
+    def test_growth(self):
+        """types that would be copied without end are followed less far; what is found is still right"""
+        import exeobj, objtruth, typeflow
+        from unittest import mock
+        d = tempfile.mkdtemp(prefix='flow'); self.addCleanup(shutil.rmtree, d, True); build(d, 's', FLOW)
+        with mock.patch.object(typeflow, 'MANY', 20): P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'few')).analyse(); P.write()
+        self.assertLess(P.deep, typeflow.DEEP); self.assertEqual(objtruth.compare(os.path.join(d, 'few'), d)[0]['fixups: invented'], 0)
+
     def test_arrays(self):
         """an array reached by an index has pointers in every element; a counter beside it stays a number"""
         import exeobj, objtruth, typeflow

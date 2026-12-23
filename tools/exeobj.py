@@ -57,7 +57,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -120,7 +120,7 @@ class Program(FarCode):
         s.fp = {}; end = s.text_end
         if 'float' not in s.rules: return
         seeds = [0] + [m.start() for m in re.finditer(b'\x55\x8b\xec', s.image[:end])]
-        old = s.image; s.image, s.fp = tcfloat.restore(s.image, seeds, end, s.near)
+        old = s.image; s.image, s.fp = tcfloat.restore(s.image, seeds, end, s.near, s.origin if 'cases' in s.rules else None)
         # linked with FP87.LIB the bytes are the compiler's own; verify.py has to know which it was
         own = sum(s.image[a:a + 2] == old[a:a + 2] for a in s.fp)
         if own * 2 > len(s.fp) and 'fpu' not in s.cfg.raw.get('toolchain', {}): s.cfg.raw['toolchain']['fpu'] = '8087'; s.r.write_config()
@@ -349,7 +349,7 @@ class Program(FarCode):
 
     # ================================================================ addresses and numbers
     def refs_of_code(s):
-        s.refs = []; s.cls = {}; s.values = {}; s.far_segments()
+        s.refs = []; s.cls = {}; s.values = {}; s.stack = None; s.far_segments()
         for f in s.fns:
             if f.fn: s.classes(f)
         if 'use' in s.rules: s.params()
@@ -359,7 +359,9 @@ class Program(FarCode):
         for f in s.fns:
             for i, c in f.code[:12]:
                 if i.mnemonic == M.CMP and i.op0_kind == OpKind.MEMORY and i.op1_kind == OpKind.REGISTER and i.op1_register == R.SP and i.memory_base == R.NONE:
-                    s.libdata[i.memory_displacement] = {'s': '___brklvl', 'c': '__stklen', 'l': '__stklen'}[s.model]; break
+                    s.libdata[i.memory_displacement] = {'s': '___brklvl', 'c': '__stklen', 'l': '__stklen'}[s.model]
+                    if 'stack' in s.rules: s.stack = i.memory_displacement
+                    break
         s.sure = {r.val for r in s.refs if r.space == 'data' and r.sure}
         for f, i, at, v, form in s.pending:
             if form == 'indexed': s.decide(f, i, at, v, form)
@@ -1190,7 +1192,8 @@ class Program(FarCode):
     def names(s):
         """the starts that have a name, and the name and offset of any address"""
         s.starts = sorted(s.vars | s.odd); s.count = Counter(); s.name_of = {}
-        for v in s.starts: s.name_of[v] = f'_g_{v:04X}'; s.given[f'_g_{v:04X}'] = f'DS:{v:04X}'
+        # _stklen can be the program's own variable: it takes the place of the library's
+        for v in s.starts: s.name_of[v] = n = s.libdata[v] if v == s.stack else f'_g_{v:04X}'; s.given[n] = f'DS:{v:04X}'
         for f in s.fns: s.func(f.start)
         for r in s.refs + s.dref:
             if r.space == 'data': s.count[r.val] += 1
