@@ -215,8 +215,9 @@ float some(int k) { switch (k) { case 'a': return 1.5; case 'k': total *= 2.0; r
             d = tempfile.mkdtemp(prefix='own'); self.addCleanup(shutil.rmtree, d, True); build(d, m, F, ('EMU.LIB', f'MATH{m.upper()}.LIB')); r = {}
             for k, out in (('with', ()), ('cases', ('cases',)), ('stack', ('stack',))):
                 P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, k), rules=tuple(x for x in exeobj.RULES if x not in out)).analyse(); P.write()
-                r[k] = objtruth.compare(os.path.join(d, k), d)[0]; r[k + ' names'] = {l.split('\t')[1] for l in open(os.path.join(d, k, 'names.tsv'))}
+                r[k] = objtruth.compare(os.path.join(d, k), d)[0]; r[k + ' P'] = P; r[k + ' names'] = {l.split('\t')[1] for l in open(os.path.join(d, k, 'names.tsv'))}
             self.assertEqual((r['with']['fixups: missed'], r['with']['fixups: invented']), (0, 0), m); self.assertGreater(r['cases']['fixups: missed'], 4, m)
+            given = list(r['with P'].given.values()); self.assertEqual(len(given), len(set(given)), 'two names for one place')
             if m != 's': self.assertIn('__stklen', r['with names']); self.assertNotIn('__stklen', r['stack names'])
 
     def test_growth(self):

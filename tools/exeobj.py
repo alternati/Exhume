@@ -61,7 +61,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -829,6 +829,11 @@ class Program(FarCode):
             if 'empty' in s.rules and q is None and s.text(e) == 1:
                 x = next((x for x in range(o + 2, o + 66, 2) if w16(s.ds, x) == e and w16(s.ds, 2 * x - o) == e + 1 and s.text(e + 1)), None)
                 if x is not None: chained |= {o, x, 2 * x - o}
+        # an empty string at the end of one: behind the last string, which its pointer is that long after
+        if 'tail' in s.rules:
+            for o in sorted(chained):
+                e = w16(s.ds, o) + s.text(w16(s.ds, o))
+                if o + 2 not in chained and o + 2 not in taken and w16(s.ds, o + 2) == e and s.text(e) == 1: chained.add(o + 2)
         for o in sorted(chained): s.dref.append(Ref(s.dg + o, w16(s.ds, o), 'data', 'pointer', True, 'strings end to end')); taken |= {o, o + 1}
         runs = []
         for o in sorted(set(cand) - taken):
@@ -1234,7 +1239,7 @@ class Program(FarCode):
             s.given[f'_g_{v:04X}'] = f'DS:{v:04X}'; return f'_g_{v:04X}', 0
         k = bisect.bisect_right(s.starts, v) - 1
         a = s.starts[k] if k >= 0 else v
-        s.given.setdefault(f'_g_{v if v not in s.halves else a:04X}', f'DS:{v if v not in s.halves else a:04X}')
+        w = a if v in s.halves else v; s.given.setdefault(s.name_of.get(w, f'_g_{w:04X}'), f'DS:{w:04X}')
         if k < 0 or s.user_bss(v) != s.user_bss(a): return f'_g_{v:04X}', 0
         if v in s.halves or v == a: return s.name_of[a], v - a
         return f'_g_{v:04X}', 0
