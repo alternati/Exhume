@@ -61,7 +61,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -886,7 +886,7 @@ class Program(FarCode):
             else: best[lo] = (f, k)
         k = best[-1][1] if best else None; ok = set()
         while k is not None: ok.add(seq[k][0]); k = prev[k]
-        s.numbers(num, ok, users, {v: t for v, t, fs, n in cand if v in ok and len(set(fs)) == 1})
+        s.numbers(num, ok, users, {v: t for v, t, fs, n in cand if v in ok and len(set(fs)) == 1 or not fs and 'listed' in s.rules})
         for v, t, fs, n in cand:
             doubt = lambda what, why: s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken=what, why=why))
             if fs and v not in ok: s.vars.add(v); doubt('variable', 'a text, but not in the order of the functions'); continue

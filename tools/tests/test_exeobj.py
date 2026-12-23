@@ -318,6 +318,23 @@ void take(int *p, int *q) { *p = *q; }
             r['at'] = T['publics']['_base'] - T['dg'] + 2
         self.assertEqual((r[()], r[('dxbx',)]), ({r['at']}, set()))
 
+    def test_strings_of_a_list(self):
+        """an empty string at the end of an array of strings has its pointer; and a floating constant behind strings
+        that only data points to is one of the same pool"""
+        import exeobj, objtruth
+        F = {'LIST': ('-O', """extern double d; extern int put(char *); static char *list[] = { "one", "three", "seven", "" };
+int main(void) { char **p; for (p = list; **p; p++) put(*p); d = d * 2.7 + 0.3; return 0; }
+double d; int put(char *s) { d += *s; return *s; }
+""")}
+        for m in 'sc':
+            r = {}
+            for out in ((), ('tail',), ('listed',)):
+                d = tempfile.mkdtemp(prefix='list'); self.addCleanup(shutil.rmtree, d, True); build(d, m, F, ('EMU.LIB', f'MATH{m.upper()}.LIB'))
+                P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec'), rules=tuple(x for x in exeobj.RULES if x not in out)).analyse(); P.write(); r[out] = objtruth.compare(os.path.join(d, 'rec'), d)[0]
+            self.assertEqual((r[()]['fixups: missed'], r[()]['constants: found'], r[()]['constants: taken for variables']), (0, 2, 0), m)
+            self.assertEqual(r[('listed',)]['constants: found'], 0, m)
+            if m == 's': self.assertEqual(r[('tail',)]['fixups: missed'], 1)
+
     def test_unsettled(self):
         """constants of which nothing shows what they are: an address nobody uses, and a number equal to
         a variable's place, are both reported, and a number compared with sign is not"""
