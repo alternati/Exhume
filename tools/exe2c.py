@@ -11,7 +11,10 @@ Steps, in order (all when none is named):
                 most of its functions come back exact, and a file ends where the setting changes
     decompile   every function of every object, under its module's switches
     judge       each C the decompiler calls exact, compiled by the project's toolchain (build.py), then
-                match.py and verify.py: a match is both. The decompiler's EXACT is only a candidate
+                match.py and verify.py: a match is both. The decompiler's EXACT is only a candidate.
+                A match with a constant that could be an address or a number, and nothing says which
+                (typeflow.unsettled), or with a number made a pointer, is a doubtful one: it is counted
+                apart, and doubtful.tsv says why
     control     what sees a mistake: in each matching source two globals of one type change places; and
                 each matching function is done again from an object with a planted fault (a fixup
                 missing, invented, pointing to the next variable) or under one switch changed. All of it
@@ -32,7 +35,7 @@ The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.m
 import json, os, re, shutil, sys, time
 import concurrent.futures as cf, multiprocessing as mp
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, exeobj, fixups
+import config, exeobj, fixups, typeflow
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'control', 'report')
 
@@ -253,10 +256,17 @@ class Stage:
         # no check of the bytes sees an address the objects lack a fixup for: the C has it as a number,
         # and the bytes are the same. A number made a pointer, where the program has data, gives it away
         for f in fns: f['numbers'] = s.numbers(open(src[f['stem']], encoding='latin1').read()) if f['match'] else []
-        s.save(); ok = [f for f in fns if f['match']]; size = lambda L: sum(f['end'] - f['start'] for f in L)
+        U = typeflow.unsettled(s.P)
+        for f in fns: f['doubtful'] = [[a, v, t, w] for a, v, t, w in U.get(f['start'], ())] + [[None, v, 'number', 'the C makes a pointer of it'] for v in f['numbers']] if f['match'] else []
+        with open(os.path.join(s.out, 'doubtful.tsv'), 'w') as o:
+            o.write('# matching function\twhere\tvalue\ttaken for\twhy it is in doubt\n')
+            for f in fns:
+                for a, v, t, w in f['doubtful']: o.write(f"{f['name']}\t{'' if a is None else f'0000:{a:04X}'}\t{v:04X}\t{t}\t{w}\n")
+        s.save(); ok = [f for f in fns if f['match']]; size = lambda L: sum(f['end'] - f['start'] for f in L); bad = [f for f in ok if f['doubtful']]
         print(f'judge: {len(ok)} of {len(fns)} functions match ({size(ok)} of {size(fns)} bytes, {100 * size(ok) / max(1, size(fns)):.1f}%); {sum(bool(f["gotos"]) for f in ok)} with goto')
+        print(f'judge: {len(ok) - len(bad)} of them clean ({size(ok) - size(bad)} bytes), {len(bad)} doubtful ({size(bad)} bytes)')
         for f in ok:
-            if f['numbers']: print(f"  matches with an address written as a number: {f['name']}: {' '.join(f'{x:04X}' for x in f['numbers'])}")
+            if f['doubtful']: print(f"  matches, but an address or a number: {f['name']}: {' '.join(sorted({f'{x[1]:04X}' for x in f['doubtful']}))}")
         for f in fns:
             if f['verdict'] == 'EXACT' and not f['match']: print(f"  exact for the decompiler, refused: {f['name']}: {f['judge']}")
 
@@ -319,7 +329,8 @@ class Stage:
     def step_report(s):
         fns = s.load(); size = lambda L: sum(f['end'] - f['start'] for f in L); tot = max(1, size(fns)); sm = json.load(open(os.path.join(s.out, 'summary.json')))
         A = [f for f in fns if f.get('match')]; R = [f for f in fns if f['verdict'] == 'EXACT' and not f.get('match')]
-        rows = [('match', A), ('exact for the decompiler, refused by match.py or verify.py', R)] + [(v.lower(), [f for f in fns if f['verdict'] == v]) for v in ('NEAR', 'INCOMPLETE')]
+        D = [f for f in A if f.get('doubtful')]
+        rows = [('match, clean', [f for f in A if not f.get('doubtful')]), ('match, doubtful: an address or a number', D), ('exact for the decompiler, refused by match.py or verify.py', R)] + [(v.lower(), [f for f in fns if f['verdict'] == v]) for v in ('NEAR', 'INCOMPLETE')]
         L = [f'# The C of {s.cfg.raw["project"]["name"]} from its EXE', '', f'Decompiler: {s.tool_commit()}. Listing: {"used" if sm["listing"] else "none"}.', '', '| result | functions | bytes | share |', '|---|---|---|---|']
         L += [f'| {n} | {len(x)} | {size(x)} | {100 * size(x) / tot:.1f}% |' for n, x in rows] + [f'| all | {len(fns)} | {size(fns)} | 100% |', '']
         L += [f'{sum(bool(f["gotos"]) for f in A)} of the matching functions have a goto.', '', f"Objects: {sm['modules']} modules, {sm['fixups']} fixups, {sm['variables']} variables ({sm['one_witness']} held in one place only, code or data), {sm['strings']} strings."]
@@ -328,14 +339,14 @@ class Stage:
             if l[0] != '#': m, a, b, n, o, u = l.rstrip('\n').split('\t'); L.append(f'| {m} | {a} | {b} | {n} | {" ".join(s.base_opts() + o.split())} | {u} |')
         c = os.path.join(s.out, 'control.json')
         if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."]
-        L[len(L):] = ['', 'Matching functions with an address written as a number: ' + (', '.join(f['name'] for f in A if f.get('numbers')) or 'none') + '.']
+        if D: L += ['', 'Matching functions with a constant that could be an address or a number. The bytes are the same either way:', '', '| function | where | value | taken for | why it is in doubt |', '|---|---|---|---|---|'] + [f"| {f['name']} | {'' if a is None else f'{a:04X}'} | {v:04X} | {t} | {w} |" for f in D for a, v, t, w in f['doubtful']]
         c = os.path.join(s.out, 'faults.json')
         if os.path.exists(c):
             c = json.load(open(c)); cols = ('the decompiler', 'match.py', 'verify.py', 'the search for numbers', 'none'); L += ['', 'Faults planted in the matching functions, and what sees them:', '', '| fault | functions | the decompiler | match.py | verify.py | the search for numbers | nothing |', '|---|---|---|---|---|---|---|']
             L += [f"| {'fixup ' + k if k[0] != '-' else k + ' changed'} | {sum(map(len, v.values()))} | " + ' | '.join(str(len(v.get(x, []))) for x in cols) + ' |' for k, v in c.items()]
         L += ['', '| function | module | bytes | result | bytes that differ | why |', '|---|---|---|---|---|---|']
         for f in fns:
-            what = 'match' if f.get('match') else 'refused' if f['verdict'] == 'EXACT' else f['verdict'].lower()
+            what = ('match, doubtful' if f.get('doubtful') else 'match') if f.get('match') else 'refused' if f['verdict'] == 'EXACT' else f['verdict'].lower()
             L.append(f"| {f['name']} | {f['module']} | {f['end'] - f['start']} | {what} | {f['score'] or ''} | {'; '.join(f['why']) if f['verdict'] == 'INCOMPLETE' else f['judge'] if what == 'refused' else ''}{' ' + f['note'] if f['note'] else ''} |")
         open(os.path.join(s.out, 'report.md'), 'w').write('\n'.join(L) + '\n'); print('report: ' + os.path.relpath(os.path.join(s.out, 'report.md'), s.r.root))
 

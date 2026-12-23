@@ -186,6 +186,20 @@ class Flow(unittest.TestCase):
     def test_small(self): self.try_model('s')
     def test_compact(self): self.try_model('c')
 
+    def test_unsettled(self):
+        """constants of which nothing shows what they are: an address nobody uses, and a number equal to
+        a variable's place, are both reported, and a number compared with sign is not"""
+        import exeobj, objtruth, typeflow
+        F = {'OPEN': ('-G -O', """static int gap[200]; static int seen[40]; int *spare; int flag;
+int *nobody(int n) { return n ? seen : gap; }
+void number(void) { flag = 300; }
+int signed_(int n) { return n > 260 ? 4 : n; }
+int main(void) { nobody(1); number(); return signed_(3) + gap[3]; }
+""")}
+        d = tempfile.mkdtemp(prefix='flow'); self.addCleanup(shutil.rmtree, d, True); build(d, 's', F)
+        P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); T = objtruth.true_program(d)['publics']; U = typeflow.unsettled(P)
+        self.assertIn(T['_nobody'], U); self.assertIn(T['_number'], U); self.assertNotIn(T['_signed_'], U); self.assertNotIn(T['_main'], U)
+
 
 @unittest.skipIf(missing(), missing())
 class Stage(unittest.TestCase):
@@ -220,7 +234,9 @@ class Stage(unittest.TestCase):
         self.assertFalse(self.by[self.fn('_last')]['match']); self.assertRegex(self.by[self.fn('_last')]['judge'], '^verify')
 
     def test_number_reported(self):
-        f = self.by[self.fn('_pick')]; self.assertTrue(f['match'], f['judge']); self.assertEqual(len(f['numbers']), 1)
+        f = self.by[self.fn('_pick')]; self.assertTrue(f['match'], f['judge']); self.assertEqual(len(f['numbers']), 1); self.assertTrue(f['doubtful'])
+        self.assertIn(f['name'], open(os.path.join(self.S.out, 'doubtful.tsv')).read())
+        for n in ('_none', '_title'): self.assertEqual(self.by[self.fn(n)]['doubtful'], [])
 
     def test_no_answer(self): self.assertEqual(self.by[self.fn('_main')]['verdict'], 'INCOMPLETE')
 

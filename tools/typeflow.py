@@ -186,14 +186,14 @@ class Flow:
         number is a pointer, less a pointer a number"""
         for a, b, r, sub, ip in s.pairs:
             if sub:
-                if 'ptr' in s.why(r): s.mark(b, 'num', ip); s.join(a, r)
+                if s.is_(r, 'ptr'): s.mark(b, 'num', ip); s.join(a, r)
                 if s.is_(r, 'num') and s.is_(b, 'num'): s.mark(a, 'num', ip)
             else:
                 if s.is_(r, 'num'): s.mark(a, 'num', ip); s.mark(b, 'num', ip)
-                if 'num' in s.why(a): s.join(b, r)
-                elif 'num' in s.why(b): s.join(a, r)
-                if 'ptr' in s.why(a): s.mark(b, 'num', ip)
-                elif 'ptr' in s.why(b): s.mark(a, 'num', ip)
+                if s.is_(a, 'num'): s.join(b, r)
+                elif s.is_(b, 'num'): s.join(a, r)
+                if s.is_(a, 'ptr'): s.mark(b, 'num', ip)
+                elif s.is_(b, 'ptr'): s.mark(a, 'num', ip)
 
     def summed(s):
         """the same of the sums with a constant, once all is settled: {where the constant is: (kind, ip)}"""
@@ -562,6 +562,35 @@ class Flow:
         return out
 
 
+def unsettled(P):
+    """{function: [(where, value, taken for, why)]}: the constants of the code that could be an address
+    or a number and of which nothing shows which. A number is certain, though nothing shows its use, when
+
+    - the same value is seen used as a number elsewhere: one constant of the program, written twice;
+    - it falls inside a text, where nothing begins;
+    - a string begins there, and what points to it is known: the compiler writes a string for each
+      time it is in the source, so one place points to it;
+    - data is far, nothing in the program has a near pointer, and it is no operand of a comparison or
+      a subtraction (they take the offsets alone): elsewhere an offset goes with DS"""
+    out = defaultdict(list); known = {d['val'] for d in P.doubts if d.get('num')}
+    near = not P.far_data or not hasattr(P, 'flow') or any('near' in P.flow.why(n) for n in P.flow.nodes())
+    points = defaultdict(int)
+    for r in P.refs + P.dref:
+        if r.space == 'data': points[r.val] += 1
+    for d in P.doubts:
+        v, f = d['val'], d['fn']
+        if d['kind'] != 'address or number' or f is None or d['taken'] != 'number' or d.get('num') or not d['why'].startswith(('nothing', 'used as', 'the sum')): continue
+        if v not in P.at:
+            i = next(i for i, c in P.at[f].code if i.ip <= d['at'] < i.ip + i.len)
+            if v in known or P.user_data(v) and P.inside_text(v): continue
+            if v in P.strings and points[v] == 1 and '-d' not in P.cfg.c_opts.split(): continue
+            if not near and i.mnemonic not in (M.CMP, M.SUB): continue
+        out[f].append((d['at'], v, 'number', d['why']))
+    for r in P.refs:
+        if r.space == 'data' and r.why == 'used as a pointer, and also as a number' and not P.text(r.val) > 2 and points[r.val] == 1: out[r.fn].append((r.at, r.val, 'address', r.why))
+    return {f: sorted(L) for f, L in out.items()}
+
+
 def settle(P):
     """asks the flow of the constants exeobj.py took for addresses by what follows them, and of those
     it left as numbers; an address found shows more"""
@@ -570,6 +599,8 @@ def settle(P):
         F = Flow(P, asked)
         for at, r in asked.items():
             k, ip = F.what(at)
+            if k is None and P.user_data(r.val) and P.inside_text(r.val): k, ip = 'num', at
+            if k is None: r.sure = False; r.why = 'used as a pointer, and also as a number'
             if k == 'num': P.refs.remove(r); P.doubts.append(dict(at=at, fn=r.fn, val=r.val, kind='address or number', taken='number', why=f'the same value is used as a number at {ip:04X}', num=True))
     # an index into an array that is a pointer elsewhere: the number is a member's offset
     F = Flow(P)

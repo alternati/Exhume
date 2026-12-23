@@ -530,6 +530,12 @@ class Program:
         ok = sum(32 <= c < 127 or c in (7, 8, 9, 10, 11, 12, 13, 27) for c in t)
         return len(t) + 1 if ok == len(t) or len(t) >= 4 and ok * 4 >= len(t) * 3 and not any(c < 7 for c in t) else 0
 
+    def inside_text(s, v):
+        """is DS:v past the first character of a text of at least four?"""
+        a = v
+        while a > s.c0_data and s.printable(s.ds[a - 1]): a -= 1
+        return a < v and s.ds[v] != 0 and s.text(a) > 4
+
     @staticmethod
     def printable(c): return 32 <= c < 127 or c in (9, 10, 13)
 
