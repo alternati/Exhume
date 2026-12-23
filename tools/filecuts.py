@@ -9,7 +9,7 @@ each measured with the compiler and TLINK:
   the strings and the floating constants, in the order of the source, end to end. So a variable
   after a string begins another file, and so does what a function's array begins with
 - _DATA is word-aligned: a file's part begins at an even address, with one zero byte before it where the
-  last ended at an odd one. So a zero byte that is no string, between two strings, is a limit;
+  last ended at an odd one. So a zero byte between two strings that nothing can point to is a limit;
   and where a string ends and the next begins at an odd address there is none. (Under -a a
   floating constant can have such a byte before it: that one shows nothing)
 - a pool is in the order of the functions, so the limit lies after the last function that uses the
@@ -41,13 +41,19 @@ def items(P):
     return sorted(out, key=lambda x: x.at)
 
 
+def pointed(P, v):
+    """can something in the program hold the address v? An empty string is a zero byte too"""
+    w = v.to_bytes(2, 'little')
+    return w in P.ds[P.c0_data:P.lib_data] or any(d['val'] == v for d in P.doubts) or any(r.val == v for r in P.refs if r.space == 'data')
+
+
 def read(P):
     """([Limit], [(first, last)]: functions that are of one file with all between them)"""
-    L, same, waiting = [], [], []; far = -1; pool = None; sound = False; n = len(P.fns)
+    L, same, waiting = [], [], []; P.begun = {}; far = -1; pool = None; sound = False; n = len(P.fns)
     def begin(at, why, sure):
         """a new file begins here in the data"""
         nonlocal pool, sound
-        waiting.append((at, why, sure)); pool = None; sound = False
+        waiting.append((at, why, sure)); P.begun[at] = sure; pool = None; sound = False
     def seen(first, last):
         """data that functions use: the files begun since the last such lie not after the first of them.
         Where several did, each has a function of its own, or is one of data alone"""
@@ -66,7 +72,7 @@ def read(P):
                 begin(x.at, VARIABLE, sound and not x.doubt)
         else:
             if pool is not None:
-                if x.kind == 'string' and pool.end & 1 and x.at == pool.end + 1 and P.ds[pool.end] == 0 and 'pads' in P.rules: begin(x.at, PAD, True)
+                if x.kind == 'string' and pool.end & 1 and x.at == pool.end + 1 and P.ds[pool.end] == 0 and 'pads' in P.rules and not pointed(P, pool.end): begin(x.at, PAD, True)
                 elif x.at == pool.end and x.at & 1 and None not in (pool.last, x.first) and x.first > pool.last: same.append((pool.last, x.first))
             if x.kind == 'number' and x.first is not None and x.last > x.first: same.append((x.first, x.last))
             sound |= pool is not None or not x.doubt; pool = x
@@ -78,6 +84,11 @@ def read(P):
         k = [q for q in range(l.lo, l.hi + 1) if not any(a < q <= b for a, b in same)]
         out.append(l._replace(lo=k[0], hi=k[-1]) if k and 'joined' in P.rules else l)
     return out, [x for x in same if not any(x[0] < l.lo and l.hi <= x[1] for l in out)] if 'joined' in P.rules else []
+
+
+def begins(P):
+    """{place of the data where a file begins: is that sure}"""
+    read(P); return P.begun
 
 
 def sides(P, limits):

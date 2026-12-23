@@ -37,7 +37,7 @@ def true_program(d):
     M = rebuild.read_map(os.path.join(d, 'P.MAP')); place = {}
     for para, off, n, cls, seg, mod in M: place.setdefault((os.path.splitext(mod)[0].upper(), seg), (para * 16 + off, n))
     dg = next(p for p, o, n, c, g, m in M if g == '_DATA') * 16
-    T = dict(fix={}, numbers=set(), strings=set(), vars={}, spans=[], dg=dg, publics={})
+    T = dict(fix={}, numbers=set(), strings=set(), vars={}, spans=[], dg=dg, publics={}, parts={})
     for p in sorted(glob.glob(os.path.join(d, '*.OBJ'))):
         st = os.path.splitext(os.path.basename(p))[0]; b = open(p, 'rb').read(); o = fixups.fixups(b)
         at = {i: place[(st, g[0])][0] for i, g in enumerate(o['segs']) if g and (st, g[0]) in place}
@@ -49,6 +49,8 @@ def true_program(d):
             else: sp = 'data' if f['frame'][0] == 1 or m == 2 and o['ext'][t] in DATA else 'code'
             T['fix'][a] = (f['loc'], sp)
         di = next((i for i, g in enumerate(o['segs']) if g and g[0] == '_DATA'), None)
+        # the file's parts of _DATA and _BSS, by the function it begins with
+        T['parts'][at[code]] = {k: next(((at[i] - dg, at[i] - dg + g[2]) for i, g in enumerate(o['segs']) if g and g[0] == k and g[2] and i in at), None) for k in ('_DATA', '_BSS')}
         for n, (g, a) in o['pubs'].items():
             T['publics'][n] = at[g] + a
             if g != code: T['vars'][at[g] + a - dg] = n
@@ -125,6 +127,17 @@ def compare(rd, td, listing=False):
         else: lost.append((int(r[0], 16), 'limits: ' + r[3] + ', none there'))
     c['limits: true ones that nothing shows'] = len(free)
     c['limits: true ones where the stage says that none can be'] = sum(not any(int(r[1], 16) <= x <= int(r[2], 16) for r in rows) for x in free)
+    # what data.tsv says of each file's data: where its parts begin, and which names another file uses
+    p = os.path.join(rd, 'data.tsv'); at = {m[0]: a for a, b, m in R['mods']}; ends = {a: b for a, b, _ in R['mods']}
+    for r in [l.rstrip('\n').split('\t') for l in open(p) if l[0] != '#'] if os.path.exists(p) else []:
+        a = at[r[0]]
+        if r[4] == 'part':
+            part = T['parts'].get(a, {}).get(r[1]) if any(x == a for x, y, _ in spans) else None
+            if not part: continue
+            how, *run = r[6].split(';')[0].split()[1:]; x, y = (int(v, 16) for v in run[0].split('-')) if run else (int(r[2], 16),) * 2
+            c[f'data: a part begins there: {how}, ' + ('right' if int(r[2], 16) == part[0] else 'not there, but in the range' if x <= part[0] <= y else 'wrong')] += 1
+            if not x <= part[0] <= y: lost.append((T['dg'] + part[0], f'data: {r[0]} {r[1]} begins there, not {r[2]} ({how})'))
+        elif r[6].startswith('public'): c['data: public, ' + ('right' if int(r[2], 16) in T['vars'] else 'inside another variable, or static')] += 1
     T['found'], R['lost'] = R, lost
     if listing:
         for a, k in lost: print(f'  {a:05X} {"DS:%04X" % (a - T["dg"]) if a >= T["dg"] else mod(a)} {k}  value {struct.unpack_from("<H", img, a)[0]:04X}' if a + 2 <= len(img) else '')

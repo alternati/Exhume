@@ -345,6 +345,19 @@ class Limits(unittest.TestCase):
             P, c, at, rows = self.tried('s', {n: ('-O ' + a, s) for n, (_, s) in F.items()})
             self.assertEqual((c['limits: shown, its range holds none'], c['limits: likely, its range holds none'], c['limits: true ones where the stage says that none can be'], len(P.mods)), (0, 0, 0, 1), a)
 
+    def test_file_data(self):
+        """each file's part of _DATA begins behind the strings of the one before, whatever nothing refers to in
+        between; what is said to be sure of a part's place is so, and a range has the true one"""
+        F = {'ONE': ('-O', 'extern int put(char *), two(int), both; static int mine = 3; int main(void) { put("first one"); put("more"); mine++; return two(mine) + both; }\n'),
+             'TWO': ('-O', 'extern int put(char *); static char mark[] = "nobody reads this"; int both = 7; static int own = 2; static int room[9]; int two(int n) { own += both; room[n] = own; put("second one"); return put("the last"); }\n'),
+             'THREE': ('-O', '#include <string.h>\nextern int both; static int first = 1; int count; int put(char *s) { both += first; count++; return strlen(s); }\n')}
+        for m in 'scl':
+            P, c, at, _ = self.tried(m, F); rows = [l.rstrip('\n').split('\t') for l in open(os.path.join(P.out, 'data.tsv')) if l[0] != '#']
+            self.assertFalse([k for k, n in c.items() if k.startswith('data: ') and ('wrong' in k or 'static' in k) and n], m)
+            self.assertEqual(c['data: a part begins there: shown, right'], 3, (m, c))
+            both = next(r for r in rows if r[5] == f"_g_{at['_both'] - P.dg:04X}"); self.assertEqual((both[0], both[1], both[6][:6]), (P.mods[1].name, '_DATA', 'public'))
+            gap = next(r for r in rows if r[4] == 'nothing refers to it' and r[1] == '_DATA'); self.assertEqual((gap[0], gap[3]), (P.mods[1].name, '18'), m)
+
     def test_library_routine(self):
         """a function of the library that mapsmall.py leaves unnamed, between two that it finds, is no file"""
         import exeobj

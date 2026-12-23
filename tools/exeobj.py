@@ -12,6 +12,8 @@ Written into DIR (default <build>/objects, deleted first):
     objects/M<start>.strings  the offsets in its _DATA where a string surely begins, one per line
     limits.tsv           where each file begins: the functions it could begin with, whether that is shown or
                          likely and by what; and where another could begin that nothing shows
+    data.tsv             what each file has in _DATA and _BSS, in its order: where its parts begin and end and how
+                         sure that is, sizes, names, and which of them another file uses
     modules.tsv          module, first and last byte in _TEXT, _DATA and _BSS, the switches its code
                          shows, and between which functions each of its limits could also lie
     functions.tsv        module, start, end, name, switches, note
@@ -49,7 +51,7 @@ strings and no variable between them are taken for one: limits.tsv says where th
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, omf, fixups as omffix, rebuild, tcfloat, filecuts
+import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata
 from farcode import FarCode
 from cfunc import Fn, NotRead, WORD
 import objwrite
@@ -59,7 +61,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -1185,7 +1187,7 @@ class Program(FarCode):
             m.why = ', '.join(sorted({w for _, _, w in got})) or ('the switches that decompile it' if a else 'the first')
             m.range = s.span(a, m, s.mods[k - 1] if k else None); m.early = (F[m.range.lo].start, F[m.range.hi].start)
             for f in m.fns: f.module = m
-        s.share_data(users)
+        s.users = users; filedata.share(s, users)
 
     def span(s, a, m, before):
         """the filecuts.Limit of the file m that begins with function a: of what shows it, the narrowest
@@ -1199,31 +1201,6 @@ class Program(FarCode):
         while lo > s.fns.index(before.fns[0]) + 1 and s.miss(F[lo - 1], c) < 1: lo -= 1
         while hi + 1 < len(F) and F[hi] is not m.fns[-1] and s.miss(F[hi], old) < 1: hi += 1
         return filecuts.Limit(lo, hi, m.why, False, None)
-
-    def share_data(s, users):
-        """each file's part of _DATA and of _BSS: in the files' order; a variable goes to a file that
-        uses it where that is possible"""
-        import math
-        mod = {k: n for n, m in enumerate(s.mods) for k in range(s.fns.index(m.fns[0]), s.fns.index(m.fns[0]) + len(m.fns))}
-        for space, lo, hi in (('data', s.c0_data, s.lib_data), ('bss', s.bss_start, s.lib_bss)):
-            items = [(v, {mod[u] for u in users.get(v, ())}, 1) for v in s.vars if lo <= v < hi]
-            if space == 'data': items += [(v, {mod[o]} if o is not None else set(), 50) for v, o in s.owner.items()] + [(v, {mod[k] for k in users.get(v, ())}, 50) for v in s.values]
-            items.sort(key=lambda x: x[0]); n = len(s.mods)
-            cost = [0] * n; back = []
-            for v, u, w in items:
-                b = [0] * n; best = math.inf; arg = 0; new = [0] * n
-                for k in range(n):
-                    if cost[k] < best: best, arg = cost[k], k
-                    new[k] = best + (0 if k in u or not u else w); b[k] = arg
-                cost = new; back.append(b)
-            own = []; k = min(range(n), key=lambda k: cost[k]) if items else 0
-            for (v, u, w), b in zip(reversed(items), reversed(back)): own.append(k); k = b[k]
-            own.reverse(); p = lo
-            for k, m in enumerate(s.mods):
-                nxt = next((items[q][0] for q in range(len(items)) if own[q] > k), hi) if k + 1 < n else hi
-                nxt = max(p, nxt & ~1)
-                if any(s.strings.get(v, 0) > nxt - v for v in range(max(0, nxt - 300), nxt)): nxt += 2       # not through a string: its file ends in it
-                setattr(m, space, (p, nxt)); p = nxt
 
     # ================================================================ names and objects
     def names(s):
@@ -1378,6 +1355,7 @@ class Program(FarCode):
                 l = m.range; a = F.index(m.fns[0])
                 if a: o.write(f'{m.start:04X}\t{F[l.lo].start:04X}\t{F[l.hi].start:04X}\t{"shown" if l.sure else "likely"}\t{l.why}\n')
                 for lo, hi in [] if s.far_code else filecuts.unknown(a, a + len(m.fns) - 1, s.joined): o.write(f'\t{F[lo].start:04X}\t{F[hi].start:04X}\tunknown\t\n')
+        with W('data.tsv') as o: filedata.table(s, s.users, o)
         with W('switches.tsv') as o:
             o.write('# module\tfirst\tlast\tfunctions\tswitches\tnot settled by the code\n')
             for m in s.mods: o.write(f"{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{len(m.fns)}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in 'GONkZ' if m.sw.get(x))}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in m.open)}\n")

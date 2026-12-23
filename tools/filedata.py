@@ -1,0 +1,100 @@
+"""Each C file's part of _DATA and of _BSS, for tools/exeobj.py: where it begins, how sure that is, and
+what is in it. The linker lays the parts in the files' order, each at an even address.
+
+- what shows its file: a string and a floating constant (the functions that use it are of the file), the
+  values a function's array begins with
+- where a pool of strings ends and variables follow, or a byte aligns the next pool, a file begins
+  (filecuts.py): right behind the pool, whatever nothing refers to in between
+- a variable is taken to be of a file that uses it. One that only one file uses is likely that file's; of
+  one that several use, any of them can have it, and then a limit has a range and no place
+
+`Part`: lo, the place taken; first and last, the places where it could be; how: 'shown' (a pool ends there),
+'likely' (the one place between what the files before and after use) or 'range'."""
+import math
+from collections import namedtuple
+import filecuts
+
+Part = namedtuple('Part', 'lo first last how')
+even = lambda v: v + (v & 1)
+
+
+def share(P, users):
+    """sets data and bss of each of P.mods, and P.parts {'data': [Part of each file], 'bss': ...}"""
+    n = len(P.mods); mod = {}; k = 0
+    for q, m in enumerate(P.mods):
+        for f in m.fns: mod[k] = q; k += 1
+    P.parts = {}; begins = filecuts.begins(P) if 'parts' in P.rules else {}
+    for space, lo, hi in (('data', P.c0_data, P.lib_data), ('bss', P.bss_start, P.lib_bss)):
+        if 'parts' in P.rules: lo = min(even(lo), hi)
+        # (address, end, the files that can have it, how much it says, a pool's)
+        I = [(v, v + 1, {mod[u] for u in users.get(v, ())}, 1, False) for v in P.vars if lo <= v < hi]
+        if space == 'data':
+            I += [(v, v + (P.strings.get(v) or P.consts.get(v)), {mod[o]} if o is not None else set(), 50, True) for v, o in P.owner.items()]
+            I += [(v, v + n_, {mod[k] for k in users.get(v, ())}, 50, False) for v, n_ in P.values.items()]
+        I.sort(); cost = [0] * n; back = []
+        for v, end, u, w, pool in I:
+            b, new, best, arg = [0] * n, [0] * n, math.inf, 0
+            for k in range(n):
+                # a file begins here: what is before is of an earlier one
+                if v in begins:
+                    if k and cost[k - 1] < best: best, arg = cost[k - 1], k - 1
+                    new[k], b[k] = (best + (0 if k in u or not u else w), arg) if best + 100 < cost[k] + 200 else (cost[k] + 200 + (0 if k in u or not u else w), k)
+                else:
+                    if cost[k] < best: best, arg = cost[k], k
+                    new[k], b[k] = best + (0 if k in u or not u else w), arg
+            cost = new; back.append(b)
+        own = []; k = min(range(n), key=lambda k: cost[k]) if I else 0
+        for b in reversed(back): own.append(k); k = b[k]
+        own.reverse(); p = lo; parts = [Part(lo, lo, lo, 'shown')]
+        for k in range(n):
+            # where file k's part ends and the next begins; the last one's: what follows is the library's
+            last = k == n - 1; q = next((q for q in range(len(I)) if own[q] > k), len(I)); nxt = I[q][0] if q < len(I) else hi; how = 'range'
+            pool = max((e for v, e, u, w, z in I if z and u and max(u) <= k), default=None)
+            if 'parts' in P.rules and q and I[q - 1][4]:                          # a pool ends before it
+                nxt = min(even(I[q - 1][1]), hi)
+                if q == len(I) or begins.get(I[q][0]): how = 'shown'
+            nxt = max(p, nxt & ~1)
+            if any(P.strings.get(v, 0) > nxt - v for v in range(max(0, nxt - 300), nxt)): nxt += 2       # not through a string: its file ends in it
+            # what only the files up to k use is before the limit, what only later ones use behind it. But a
+            # variable behind file k's strings is not file k's, whoever uses it
+            a = max([even(e) for v, e, u, w, z in I if u and max(u) <= k and (z or pool is None or v < pool)], default=lo)
+            b = min([v & ~1 for v, e, u, w, z in I if u and min(u) > k], default=hi)
+            a, b = min(a, nxt, b), max(a, b, nxt)
+            if how == 'shown': a = b = nxt
+            elif a == b: how = 'likely'
+            parts.append(Part(nxt, a, b, how)); p = nxt
+        P.parts[space] = parts
+        for k, m in enumerate(P.mods): setattr(m, space, (parts[k].lo, parts[k + 1].lo))
+
+
+def table(P, users, o):
+    """data.tsv: the parts, and what is in each in its order"""
+    order = {f.start: k for k, f in enumerate(P.fns)}; mod = {k: f.module for k, f in enumerate(P.fns)}; held = {}
+    for r in P.dref:
+        if r.space == 'data':
+            m = next((m for m in P.mods if m.data[0] <= r.at - P.dg < m.data[1]), None)
+            if m: held.setdefault(r.val, set()).add(m.name)
+    o.write('# file\tsegment\tplace\tbytes\twhat\tname\twho sees it, or how sure the limit is\n')
+    for k, m in enumerate(P.mods):
+        over = P.mods[k + 1].range.hi if k + 1 < len(P.mods) else len(P.fns)
+        for seg, space in (('_DATA', 'data'), ('_BSS', 'bss')):
+            a, b = getattr(m, space); p = P.parts[space][k]
+            z = P.parts[space][k + 1]
+            sure = lambda p: p.how if p.first == p.last else f'{p.how} {p.first:04X}-{p.last:04X}'
+            o.write(f'{m.name}\t{seg}\t{a:04X}\t{b - a}\tpart\t\tbegins: {sure(p)}; ends: {sure(z)}\n')
+            things = [(v, None, 'variable') for v in P.starts if a <= v < b]
+            if space == 'data': things += [(v, n, w) for d, w in ((P.values, 'values of a local'), (P.consts, 'constant'), (P.strings, 'string')) for v, n in d.items() if a <= v < b and v not in P.odd]
+            things.sort(key=lambda t: t[0]); at = a
+            for q, (v, n, what) in enumerate(things):
+                if v > at and not (v == at + 1 and P.ds[at] == 0): o.write(f'{m.name}\t{seg}\t{at:04X}\t{v - at}\tnothing refers to it\t\t\n')
+                end = v + n if n else things[q + 1][0] if q + 1 < len(things) else b
+                if what == 'variable':
+                    fs = users.get(v, set()) | (users.get(v + 2, set()) if v + 2 in P.halves else set()); other = held.get(v, set()) - {m.name}
+                    # a function in the run where the limit lies can be of this file or of the next
+                    if any(f < m.range.lo or f >= over for f in fs): who = 'public, it or the array it is in: another file uses it'
+                    elif other or any(mod[f] is not m for f in fs): who = 'likely public: a function or data near the limit uses it'
+                    else: who = 'only this file uses it: static or public' if fs or v in held else 'nothing uses it by name'
+                    o.write(f'{m.name}\t{seg}\t{v:04X}\t<={end - v}\t{what}\t{P.name_of[v]}\t{who}\n')
+                else: o.write(f'{m.name}\t{seg}\t{v:04X}\t{n}\t{what}\t\t\n')
+                at = max(at, end)
+            if at < b and not (b == at + 1 and space == 'data' and P.ds[at] == 0): o.write(f'{m.name}\t{seg}\t{at:04X}\t{b - at}\tnothing refers to it\t\t\n')
