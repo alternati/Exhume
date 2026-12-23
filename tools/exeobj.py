@@ -10,6 +10,8 @@ Written into DIR (default <build>/objects, deleted first):
 
     objects/M<start>.OBJ a module: _TEXT, _DATA, _BSS, their publics, externs and fixups
     objects/M<start>.strings  the offsets in its _DATA where a string surely begins, one per line
+    limits.tsv           where each file begins: the functions it could begin with, whether that is shown or
+                         likely and by what; and where another could begin that nothing shows
     modules.tsv          module, first and last byte in _TEXT, _DATA and _BSS, the switches its code
                          shows, and between which functions each of its limits could also lie
     functions.tsv        module, start, end, name, switches, note
@@ -35,7 +37,7 @@ strings     the compiler puts a file's strings after all its initialised variabl
             the order the file has them. So strings come in the order of the functions using them,
             and a variable between two strings means two files.
 modules     besides that: a switch is a file's, so two functions that show different ones are of two
-            files.
+            files. What the data shows is filecuts.py's.
 
 Names: _sub_1XXXX and _g_XXXX (capitals and no underscore for a pascal function), the library's own
 where it is the library's. A string has no name, nor have the values a local array begins with.
@@ -43,11 +45,11 @@ where it is the library's. A string has no name, nor have the values a local arr
 In the large model each file has a code segment, and what follows from that is in farcode.py.
 
 Limits: no medium or huge model. In small and compact two files side by side with the same switches, no
-strings and no variable between them are taken for one."""
+strings and no variable between them are taken for one: limits.tsv says where that can be."""
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, omf, fixups as omffix, rebuild, tcfloat
+import config, omf, fixups as omffix, rebuild, tcfloat, filecuts
 from farcode import FarCode
 from cfunc import Fn, NotRead, WORD
 import objwrite
@@ -57,7 +59,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -82,11 +84,11 @@ class Function:
 
 
 class Module:
-    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why')
+    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range')
 
     def __init__(s, fns):
         s.fns = fns; s.start, s.end = fns[0].start, fns[-1].end; s.name = f'M{s.start:04X}'
-        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''
+        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None
 
 
 class Program(FarCode):
@@ -327,11 +329,21 @@ class Program(FarCode):
             ok = f.framed or (p and n and side(p, f) and side(f, n) and i >= 0 and order[i].framed and j < len(order) and order[j].framed) \
                 or (f.fn and p and side(p, f) and order[i].framed and i >= 0)
             (keep if ok else s.others).append(f)
+        if 'after' in s.rules and not s.far_code:
+            # the linker lays the program's files first and what they need of the libraries behind them: a
+            # function among the library's modules is a library's, though no module was found there
+            b = s.library_start(keep); s.others += [f for f in keep if f.start >= b]; keep = [f for f in keep if f.start < b]
         s.fns = keep; s.at = {f.start: f for f in keep}
         if s.far_code: s.first_bytes()
         for f in keep: s.sweep(f)
         for f in keep:
             f.name = f'SUB_{s.base + f.start:X}' if f.pascal else f'_sub_{s.base + f.start:X}'
+
+    def library_start(s, fns):
+        """where the program's own code ends: the library module with the fewest bytes of the other kind on
+        either side (a function of the program can be equal to one of the library's)"""
+        L = s.libspans[1:]; off = lambda k: sum(b - a for a, b in L[:k]) + sum(f.end - f.start for f in fns if f.start >= L[k][0])
+        return L[min(range(len(L)), key=off)][0] if L else s.text_end
 
     def sweep(s, f):
         """every instruction of the function in order, the ones nothing reaches too (without -O the
@@ -1073,11 +1085,13 @@ class Program(FarCode):
     # ================================================================ modules
     def limits(s, allowed=None):
         """[(first function, last function + 1)]: each of these runs of function numbers holds the
-        first function of a new file; with the reason"""
-        F = s.fns; out = []
+        first function of a new file; with the reason. s.shown: the same as filecuts.Limit; s.joined: runs
+        of functions that are of one file"""
+        F = s.fns; out = []; s.shown, s.joined = [], []
         for k in range(1, len(F)):
             if s.far_code and s.para(F[k].start) != s.para(F[k - 1].start): out.append((k, k, 'a segment of its own'))
             elif not s.far_code and F[k].start - F[k - 1].end > 1: out.append((k, k, 'other code between'))
+        s.shown = [filecuts.Limit(*x, True, None) for x in out]
         if s.far_code: return out                                # exact: nothing to guess
         for x in ('N', 'k', 'G'):
             last = None
@@ -1086,6 +1100,10 @@ class Program(FarCode):
                 if v is None: continue
                 if last is not None and last[1] != v: out.append((last[0] + 1, k, '-' + x + ('-' if x == 'k' else '')))
                 last = (k, v)
+        s.shown = [filecuts.Limit(*x, True, None) for x in out]
+        if 'cuts' in s.rules:
+            more, s.joined = filecuts.read(s); s.shown += more
+            return [tuple(l[:3]) for l in s.shown]
         V = sorted(v for v in s.vars - s.maybe if s.user_data(v)); S = sorted((v, o) for v, o in s.owner.items() if o is not None)
         # one copy of a constant serves its whole file: the file holds the last function that reads it too
         far = -1
@@ -1125,7 +1143,6 @@ class Program(FarCode):
         cross = [0] * (n + 1)
         for u in users.values():
             for c in range(min(u) + 1, max(u) + 1): cross[c] += 1
-        top = max(cross) or 1
         want = tuple(('-' + x) in default.split() for x in 'GOZ'); C = [(g, o, z) for g in (True, False) for o in (True, False) for z in (True, False)]
         C.sort(key=lambda c: sum(a != b for a, b in zip(c, want)))
         pre = [[0.0] for _ in C]
@@ -1134,11 +1151,19 @@ class Program(FarCode):
         lim = s.limits(); reach = [n] * (n + 1)                  # a file from a ends at reach[a] or before
         for lo, hi, why in lim:
             for a in range(lo): reach[a] = min(reach[a], hi)
+        # a function between two files' leans to the one whose variables it uses: lean[b] is of each limit
+        # that a file ending before function b can be the first to meet
+        lean = [[] for _ in range(n + 1)]
+        if 'sides' in s.rules:
+            for l, d in zip(s.shown, filecuts.sides(s, s.shown)):
+                for c in range(l.lo, l.hi + 1): lean[c].append((l.lo, sum(max(0, v) if q >= c else max(0, -v) for q, v in d.items())))
+        top = max(x + sum(v for _, v in y) for x, y in zip(cross, lean)) or 1
+        no = {q for a, b in s.joined for q in range(a + 1, b + 1)}
         best = [0.0] + [float('inf')] * n; frm = [0] * (n + 1)
         for b in range(1, n + 1):
             for a in range(b):
-                if reach[a] < b or s.far_code and a and s.para(F[a].start) == s.para(F[a - 1].start): continue
-                v = best[a] + min(p[b] - p[a] for p in pre) + (1 + 0.01 * cross[a] / top if a else 0)
+                if a in no or reach[a] < b or s.far_code and a and s.para(F[a].start) == s.para(F[a - 1].start): continue
+                v = best[a] + min(p[b] - p[a] for p in pre) + (1 + 0.01 * cross[a] / top if a else 0) + 0.01 * sum(w for lo, w in lean[b] if a < lo) / top
                 if v < best[b] - 1e-9: best[b], frm[b] = v, a
         cuts = []; b = n
         while b: cuts.append(frm[b]); b = frm[b]
@@ -1158,10 +1183,22 @@ class Program(FarCode):
             m.against = [f for f in m.fns if s.miss(f, c) >= 1]
             got = [(lo, hi, why) for lo, hi, why in lim if lo <= a <= hi] if a else []
             m.why = ', '.join(sorted({w for _, _, w in got})) or ('the switches that decompile it' if a else 'the first')
-            lo, hi = max([g[0] for g in got], default=a), min([g[1] for g in got], default=a)
-            m.early = (F[min(lo, a)].start, F[max(hi, a)].start)
+            m.range = s.span(a, m, s.mods[k - 1] if k else None); m.early = (F[m.range.lo].start, F[m.range.hi].start)
             for f in m.fns: f.module = m
         s.share_data(users)
+
+    def span(s, a, m, before):
+        """the filecuts.Limit of the file m that begins with function a: of what shows it, the narrowest
+        run of functions. Shown by nothing but the setting under which the functions decompile, it is
+        likely, and lies between the last that is against the one file and the first that is against the other"""
+        F = s.fns
+        if not a: return filecuts.Limit(0, 0, 'the first', True, None)
+        got = [l for l in s.shown if l.lo <= a <= l.hi]
+        if got: l = min(got, key=lambda l: (l.hi - l.lo, not l.sure)); return l._replace(why=', '.join(sorted({g.why for g in got})), sure=any(g.sure for g in got if g[:2] == l[:2]))
+        c, old = (tuple(x.sw[q] for q in 'GOZ') for x in (m, before)); lo = hi = a
+        while lo > s.fns.index(before.fns[0]) + 1 and s.miss(F[lo - 1], c) < 1: lo -= 1
+        while hi + 1 < len(F) and F[hi] is not m.fns[-1] and s.miss(F[hi], old) < 1: hi += 1
+        return filecuts.Limit(lo, hi, m.why, False, None)
 
     def share_data(s, users):
         """each file's part of _DATA and of _BSS: in the files' order; a variable goes to a file that
@@ -1334,6 +1371,13 @@ class Program(FarCode):
         with W('modules.tsv') as o:
             o.write('# module\tfirst\tlast\t_DATA\t_BSS\tswitches seen (+ given, - not, ? the code does not say)\tcould begin between\twhy it begins\n')
             for m in s.mods: o.write(f'{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{m.data[0]:04X}-{m.data[1]:04X}\t{m.bss[0]:04X}-{m.bss[1]:04X}\t{sw(m.sw)}\t{m.early[0]:04X}-{m.early[1]:04X}\t{m.why}\n')
+        F = s.fns
+        with W('limits.tsv') as o:
+            o.write('# taken\tfrom\tto\thow\twhat shows it: a file begins with one of the functions from..to (shown, likely), or another could and nothing says so (unknown)\n')
+            for m in s.mods:
+                l = m.range; a = F.index(m.fns[0])
+                if a: o.write(f'{m.start:04X}\t{F[l.lo].start:04X}\t{F[l.hi].start:04X}\t{"shown" if l.sure else "likely"}\t{l.why}\n')
+                for lo, hi in [] if s.far_code else filecuts.unknown(a, a + len(m.fns) - 1, s.joined): o.write(f'\t{F[lo].start:04X}\t{F[hi].start:04X}\tunknown\t\n')
         with W('switches.tsv') as o:
             o.write('# module\tfirst\tlast\tfunctions\tswitches\tnot settled by the code\n')
             for m in s.mods: o.write(f"{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{len(m.fns)}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in 'GONkZ' if m.sw.get(x))}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in m.open)}\n")

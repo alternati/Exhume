@@ -307,6 +307,54 @@ int main(void) { nobody(1); number(); return signed_(3) + gap[3]; }
 
 
 @unittest.skipIf(missing(), missing())
+class Limits(unittest.TestCase):
+    """filecuts.py: files with the same switches, told apart by their data alone; what is said of each
+    limit holds, and what nothing shows is said to be unknown"""
+    FILES = {
+        'ONE': ('-O', 'extern int put(char *), two(int), three(int), four(int); int main(void) { put("first"); put("of one"); return two(1) + three(2) + four(3); }\n'),
+        'TWO': ('-O', 'extern int put(char *); int two(int n) { return n + put("second"); }\nint too(int n) { return n - put("again"); }\n'),
+        'THREE': ('-O', 'extern int put(char *); static int kept = 4; int three(int n) { kept += n; return put("third"); }\nint mild(int n) { return kept * n; }\n'),
+        'FOUR': ('-O', 'extern int four(int); int none(int n) { return n * 5; }\nint four(int n) { return none(n) + 2; }\n'),
+        'FIVE': ('-O', '#include <string.h>\n#include <io.h>\nstatic long at; int put(char *s) { at = tell(1); return strlen(s); }\n')}
+
+    def tried(self, model, files, *without):
+        import exeobj, objtruth
+        d = tempfile.mkdtemp(prefix='limits'); self.addCleanup(shutil.rmtree, d, True); build(d, model, files)
+        P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec'), rules=tuple(x for x in exeobj.RULES if x not in without)).analyse(); P.write()
+        c, T, R = objtruth.compare(os.path.join(d, 'rec'), d); rows = [l.rstrip('\n').split('\t') for l in open(os.path.join(d, 'rec', 'limits.tsv')) if l[0] != '#']
+        return P, c, T['publics'], rows
+
+    def test_data(self):
+        for m in 'sc':
+            P, c, at, rows = self.tried(m, self.FILES); told = [r for r in rows if r[3] != 'unknown']
+            self.assertEqual([(int(r[1], 16), int(r[2], 16), r[3]) for r in told], [(at['_two'], at['_two'], 'shown'), (at['_three'], at['_three'], 'shown')], m)
+            self.assertEqual((c['limits: shown, its range holds none'], c['limits: true ones that nothing shows'], c['limits: true ones where the stage says that none can be']), (0, 2, 0))
+            # `second` ends at an odd place, where no file begins: two and too are of one. FOUR and FIVE have no string and no value: another file can begin with any function after three
+            self.assertEqual([(int(r[1], 16), int(r[2], 16)) for r in rows if r[3] == 'unknown'], [(at['_mild'], at['_put'])], m)
+            P, c, at, rows = self.tried(m, self.FILES, 'pads'); self.assertEqual(c['limits: true ones that nothing shows'], 3, m)
+
+    def test_large(self):
+        P, c, at, rows = self.tried('l', self.FILES); self.assertEqual((c['modules: limits missed'], c['modules: limits invented'], {r[3] for r in rows}), (0, 0, {'shown'}))
+
+    def test_joined(self):
+        """strings that meet at an odd address are of one file, whatever the switches seem to say; and -a, which puts
+        a byte before a number at an odd place, shows no limit"""
+        F = {'ONE': ('-O -a', 'extern int put(char *), more(int); extern double d; int main(void) { put("ab"); put("cd"); d = d * 2.7; put("ef"); return more(1); }\nint more(int n) { d = d + 3.3; return put("gh") + n; }\n'),
+             'TWO': ('-O -a', '#include <string.h>\ndouble d; int put(char *s) { return strlen(s); }\n')}
+        for a in ('', '-a'):
+            P, c, at, rows = self.tried('s', {n: ('-O ' + a, s) for n, (_, s) in F.items()})
+            self.assertEqual((c['limits: shown, its range holds none'], c['limits: likely, its range holds none'], c['limits: true ones where the stage says that none can be'], len(P.mods)), (0, 0, 0, 1), a)
+
+    def test_library_routine(self):
+        """a function of the library that mapsmall.py leaves unnamed, between two that it finds, is no file"""
+        import exeobj
+        P, c, at, rows = self.tried('s', self.FILES); tell = next(a for a, n in P.lib.items() if n == '_tell')
+        for rules, more in ((exeobj.RULES, []), (tuple(r for r in exeobj.RULES if r != 'after'), [tell])):
+            Q = exeobj.Program(os.path.join(os.path.dirname(P.out), 'exhume.toml'), os.path.join(P.out, 'again'), rules=rules); Q.load(); Q.libspans = [x for x in Q.libspans if x[0] != tell]; Q.find()
+            self.assertEqual([f.start for f in Q.fns], [f.start for f in P.fns] + more)
+
+
+@unittest.skipIf(missing(), missing())
 class Stage(unittest.TestCase):
     """exe2c.py with the stand-in: two right answers, one that names the wrong variable, one that has
     an address as a number"""

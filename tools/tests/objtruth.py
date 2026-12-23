@@ -116,6 +116,15 @@ def compare(rd, td, listing=False):
     c['modules: missed, though said to be possible there'] = 0
     for a in starts - mine:
         if any(int(m[6].split('-')[0], 16) <= a <= int(m[6].split('-')[1], 16) for _, _, m in R['mods']): c['modules: missed, though said to be possible there'] += 1
+    # each limit with the run of functions it is said to lie in, against the true ones, one for one
+    free = sorted(starts - {min(starts)}); p = os.path.join(rd, 'limits.tsv'); rows = [l.rstrip('\n').split('\t') for l in open(p) if l[0] != '#'] if os.path.exists(p) else []
+    for r in sorted((r for r in rows if r[3] != 'unknown'), key=lambda r: int(r[2], 16)):
+        a, b = int(r[1], 16), int(r[2], 16); h = [x for x in free if a <= x <= b]
+        c[f'limits: {r[3]}, ' + ('its range holds a true one' if h else 'its range holds none')] += 1
+        if h: free.remove(int(r[0], 16) if int(r[0], 16) in h else h[0])
+        else: lost.append((int(r[0], 16), 'limits: ' + r[3] + ', none there'))
+    c['limits: true ones that nothing shows'] = len(free)
+    c['limits: true ones where the stage says that none can be'] = sum(not any(int(r[1], 16) <= x <= int(r[2], 16) for r in rows) for x in free)
     T['found'], R['lost'] = R, lost
     if listing:
         for a, k in lost: print(f'  {a:05X} {"DS:%04X" % (a - T["dg"]) if a >= T["dg"] else mod(a)} {k}  value {struct.unpack_from("<H", img, a)[0]:04X}' if a + 2 <= len(img) else '')
