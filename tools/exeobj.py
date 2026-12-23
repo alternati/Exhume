@@ -57,7 +57,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -653,6 +653,7 @@ class Program(FarCode):
             add('data', sure, 'an index into an array' if sure else 'an index, taken for one into an array'); return
         word = i.op_count > 1 and i.mnemonic in (M.CMP, M.ADD, M.SUB) and not (i.op0_kind == OpKind.REGISTER and i.op0_register == R.AX) and (v < 0x80 or v >= 0xFF80)
         if word: add('data', True, 'a word though it fits in a byte'); return
+        if s.far_data and not data and 'before' in s.rules and s.c0_data <= v < s.bss_end and s.with_ds(f, n, i): add('data', True, 'the offset of a far pointer into DS, before what it is an index into'); return
         if not data and not code: return
         logic = i.mnemonic in (M.AND, M.OR, M.XOR, M.TEST, M.IMUL, M.ADC, M.SBB)
         if logic: doubt('number', i.mnemonic and 'an operand of logic or of a long') if data and not s.far_data else None; return
@@ -786,13 +787,17 @@ class Program(FarCode):
         if 'lonely' in s.rules and not s.far_code:
             known = {r.val for r in s.refs + s.dref if r.space == 'code' and r.form != 'table'}; many = Counter(); near = {}
             intext = {o for a, n in texts.items() for o in range(a, a + n)}
+            if 'letters' in s.rules:                      # nor are two letters of a text that only data points to
+                for m in re.finditer(rb'[\t\n\r -~]{3,}\0', s.ds[s.c0_data:s.lib_data]): intext |= {s.c0_data + o for o in range(m.start() - 1, m.end())}
+                two = {s.c0_data + m.start() + 1 for m in re.finditer(rb'(?=\0[!-~][!-~]\0)', s.ds[s.c0_data:s.lib_data])}      # two alone could be a pointer
+            else: two = set()
             for o in range(s.c0_data, s.lib_data - 1):
                 if o not in taken and o not in intext: many[w16(s.ds, o)] += 1; near.setdefault(w16(s.ds, o), []).append(o)
             for v in sorted(s.at):
-                n = many[v]
+                n = many[v] - (sum(o in two for o in near.get(v, ())) if v in known else 0)
                 if v < 0x100 or not n or v in known and (n < 2 or n <= sum(many[x] for x in range(v - 8, v + 9) if x not in s.at)): continue
                 for o in near[v]:
-                    if o in taken or o + 1 in taken: continue
+                    if o in taken or o + 1 in taken or v in known and o in two: continue
                     why = 'a function begins there, and the values around it are rarer' if v in known else 'a function nothing calls begins there'
                     s.dref.append(Ref(s.dg + o, v, 'code', 'pointer', False, why)); taken |= {o, o + 1}
                     s.doubts.append(dict(at=s.dg + o, fn=None, val=v, kind='address or number', taken='address', why='in data: ' + why))
@@ -803,6 +808,11 @@ class Program(FarCode):
         for k, o in enumerate(D):
             v = w16(s.ds, o); q = next((x for x in D[k + 1:k + 33] if x - o <= 64 and w16(s.ds, x) == v + s.text(v)), None)
             if q is not None: chained |= {o, q}
+            # an empty string between two of an array: its pointer is as far from theirs, and it is one byte long
+            e = v + s.text(v)
+            if 'empty' in s.rules and q is None and s.text(e) == 1:
+                x = next((x for x in range(o + 2, o + 66, 2) if w16(s.ds, x) == e and w16(s.ds, 2 * x - o) == e + 1 and s.text(e + 1)), None)
+                if x is not None: chained |= {o, x, 2 * x - o}
         for o in sorted(chained): s.dref.append(Ref(s.dg + o, w16(s.ds, o), 'data', 'pointer', True, 'strings end to end')); taken |= {o, o + 1}
         runs = []
         for o in sorted(set(cand) - taken):
@@ -918,6 +928,8 @@ class Program(FarCode):
         for v in sorted(good):
             k = bisect.bisect_left(starts, v); p = starts[k - 1] if k else None; q = starts[k - 2] if k > 1 else None
             n = next((x for x in starts[k:] if x not in good), None)
+            # right after a string or a constant, at an odd place: no file's data begins there, so it is of the same pool
+            if v & 1 and 'odd' in s.rules and (p in texts and p + texts[p] == v and (q in texts or q in sure) or p in sure and p + good[p] == v): sure.add(v); continue
             if n in s.vars and n in walked: continue
             if p in texts and p + texts[p] == v and (q in texts or q in sure) or p in sure or p in s.vars and p not in walked and p not in num: sure.add(v)
         for v in num:
@@ -1062,9 +1074,9 @@ class Program(FarCode):
         first function of a new file; with the reason"""
         F = s.fns; out = []
         for k in range(1, len(F)):
-            if s.far_code:
-                if s.para(F[k].start) != s.para(F[k - 1].start): out.append((k, k, 'a segment of its own'))
-            elif F[k].start - F[k - 1].end > 1: out.append((k, k, 'other code between'))
+            if s.far_code and s.para(F[k].start) != s.para(F[k - 1].start): out.append((k, k, 'a segment of its own'))
+            elif not s.far_code and F[k].start - F[k - 1].end > 1: out.append((k, k, 'other code between'))
+        if s.far_code: return out                                # exact: nothing to guess
         for x in ('N', 'k', 'G'):
             last = None
             for k, f in enumerate(F):

@@ -128,8 +128,11 @@ class Stage:
             for (a, c), r in s.pool(jobs).items(): P.trial.setdefault(a, {})[c] = 0 if r['verdict'] == 'EXACT' else r['score']
             return len(jobs)
         # -G and -O first; then -Z, under what each file turned out to have
-        n += tried([(f, c + (False,)) for f in P.fns for c in P.settings(f)]); P.modules(s.cfg.c_opts)
-        n += tried([(f, (f.module.sw['G'], f.module.sw['O'], True)) for f in P.fns])
+        n += tried([(f, c + (False,)) for f in P.fns for c in P.settings(f)])
+        # a function exact under none of them may need -Z, and then nothing yet says which -G and -O it has
+        if 'zeta' in P.rules: n += tried([(f, c + (True,)) for f in P.fns if 0 not in P.trial.get(f.start, {}).values() for c in P.settings(f)])
+        P.modules(s.cfg.c_opts)
+        n += tried([(f, c) for f in P.fns for c in [(f.module.sw['G'], f.module.sw['O'], True)] if c not in P.trial.get(f.start, {})])
         json.dump({f'{a:04X}': {''.join('+' if x else '-' for x in c): v for c, v in t.items()} for a, t in sorted(P.trial.items())}, open(os.path.join(s.out, 'trial.json'), 'w'), indent=0)
         P.modules(s.cfg.c_opts); P.write()
         print(f'switches: {n} trials, {time.time() - t0:.0f} s; {len(P.mods)} modules')

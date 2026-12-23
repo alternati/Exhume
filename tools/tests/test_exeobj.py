@@ -234,6 +234,23 @@ void second(char *b) { s = here ? b : "none"; here += 2; }
             self.assertEqual((n['strings: taken for variables'], n['variables: taken for strings'], n['fixups: missed'], n['fixups: invented']), (0, 0, 0, 0))
             for M in P.mods: self.assertFalse(any(v < M.data[1] < v + k for v, k in P.strings.items()), M.name)
 
+    def test_pointers_in_data(self):
+        """an empty string in an array of strings has its pointer; two letters of a text that are equal to
+        a function's address are none"""
+        import exeobj, objtruth
+        F = {'TEXTS': ('-O', """#include <stdio.h>
+static char gap[6] = { 9, 8, 7, 6, 5, 4 }; static char *help[] = { "usage: it [names]", "", "  -a  all of them", "", "  -b  both", "done", 0 };
+static int hits; int many(int n) { hits += n; return hits; } int rare(int n) { return n - hits; }
+int main(int argc, char **argv) { char **p; for (p = help; *p; p++) puts(*p); return many(argc) + gap[argc]; }
+""")}
+        d = tempfile.mkdtemp(prefix='ptr'); self.addCleanup(shutil.rmtree, d, True); build(d, 's', F)
+        P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write(); n, T, R = objtruth.compare(os.path.join(d, 'rec'), d)
+        self.assertEqual((n['fixups: missed'], n['fixups: invented'], n['strings: not seen']), (0, 0, 0), R['lost'])
+        # the same program, its functions said to begin where the letters `it` and `al` would point
+        for v in (0x7469, 0x6C61):
+            Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')); Q.load(); Q.find(); Q.pending = []; Q.decided = []; Q.refs_of_code(); f = Q.fns[0]; Q.at[v] = f; Q.refs_of_data(); del Q.at[v]
+            self.assertFalse([r for r in Q.dref if r.val == v and r.space == 'code'], f'{v:04X}')
+
     def test_unsettled(self):
         """constants of which nothing shows what they are: an address nobody uses, and a number equal to
         a variable's place, are both reported, and a number compared with sign is not"""
