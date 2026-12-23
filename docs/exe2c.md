@@ -32,7 +32,7 @@ In `[exe2c] out`, default `<build>/exe2c`:
 | `objects/M<start>.OBJ` | one object for each file found |
 | `objects/M<start>.strings` | the offsets in its `_DATA` where a string surely begins, in decimal, one per line; empty when there is none |
 | `modules.tsv`, `switches.tsv` | where each file begins and why, between which functions the limit could also lie, its switches, and the ones the code does not settle |
-| `limits.tsv` | for each file, the run of functions its first is among, `shown` or `likely`, and by what; and `unknown`: the runs with any of which one more file could begin, and nothing in the EXE says so |
+| `limits.tsv` | for each file, the run of functions its first is among, `shown` or `likely`, and by what, or `tried`: the decompiler finds these functions only under other switches, which is no proof of a file; and `unknown`: the runs with any of which one more file could begin, and nothing in the EXE says so |
 | `data.tsv` | what each file has in `_DATA` and `_BSS`, in order: where its parts begin and end (`shown`, `likely`, or a `range` that holds the place), each variable with its size at most, its name, and whether another file uses it, the strings, constants and arrays' values, and the bytes nothing refers to |
 | `functions.tsv`, `names.tsv` | every function and every name, with how many places hold each address |
 | `doubts.tsv` | each value that could be an address or a number, each text that could be a string or a variable, what it was taken for, and why |

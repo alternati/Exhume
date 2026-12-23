@@ -10,8 +10,8 @@ Written into DIR (default <build>/objects, deleted first):
 
     objects/M<start>.OBJ a module: _TEXT, _DATA, _BSS, their publics, externs and fixups
     objects/M<start>.strings  the offsets in its _DATA where a string surely begins, one per line
-    limits.tsv           where each file begins: the functions it could begin with, whether that is shown or
-                         likely and by what; and where another could begin that nothing shows
+    limits.tsv           where each file begins: the functions it could begin with, whether that is shown, likely
+                         or only tried, and by what; and where another could begin that nothing shows
     data.tsv             what each file has in _DATA and _BSS, in its order: where its parts begin and end and how
                          sure that is, sizes, names, and which of them another file uses
     modules.tsv          module, first and last byte in _TEXT, _DATA and _BSS, the switches its code
@@ -61,7 +61,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -86,11 +86,11 @@ class Function:
 
 
 class Module:
-    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range')
+    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range', 'ties')
 
     def __init__(s, fns):
         s.fns = fns; s.start, s.end = fns[0].start, fns[-1].end; s.name = f'M{s.start:04X}'
-        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None
+        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []
 
 
 class Program(FarCode):
@@ -1045,7 +1045,8 @@ class Program(FarCode):
                     or m == {M.MOV} and (reg(p, 0), reg(q, 0)) in ((R.DX, R.AX), (R.BX, R.CX)) \
                     or m == {M.MOV} and q.op0_kind == OpKind.MEMORY and q.op1_kind == OpKind.REGISTER and q.op1_register == R.DS \
                     or m == {M.PUSH} and (lo.ip > hi.ip) and s.far_data and lo.val in four \
-                    or m == {M.MOV, M.OR}
+                    or m == {M.MOV, M.OR} \
+                    or 'dxbx' in s.rules and s.far_data and m == {M.MOV} and pos[y.ip] - pos[x.ip] == 1 and (x is hi and (reg(p, 0), reg(q, 0)) == (R.BX, R.DX) or x is lo and (reg(p, 1), reg(q, 1)) == (R.BX, R.DX))
                 if long: s.halves.add(hi.val)
         s.halves |= {v + 2 for v in four}
         s.halves -= four
@@ -1056,9 +1057,20 @@ class Program(FarCode):
         s.vars -= s.halves
 
     # ================================================================ switches seen in the code
+    def given_to(s):
+        """the functions that some caller gives arguments to: it drops them after the call, or they do"""
+        out = {f.start for f in s.fns if f.pascal}; calls = defaultdict(dict)
+        for r in s.refs:
+            if r.space == 'code' and r.form == 'call' and r.fn is not None: calls[r.fn][r.ip] = r.val
+        for g in s.fns:
+            for (i, _), (j, _) in zip(g.code, g.code[1:]):
+                if i.ip in calls[g.start] and (j.mnemonic == M.POP and j.op0_register == R.CX or j.mnemonic in (M.INC, M.ADD) and j.op0_register == R.SP): out.add(calls[g.start][i.ip])
+        return out
+
     def signs(s):
         """what each function's code shows of its file's switches: f.sw[x] True or False when one of
         the two settings cannot give this code, f.signs[x] how many times it is seen"""
+        given = s.given_to() if 'bare' in s.rules else set()
         for f in s.fns:
             f.sw, f.signs = {}, {}
             def seen(x, v):
@@ -1067,7 +1079,8 @@ class Program(FarCode):
             if f.fn:
                 if f.framed: seen('N', f.fn.stkchk)
                 if not f.framed: seen('k', True)
-                elif not f.fn.frame and not f.fn.saved and not any(i.memory_base == R.BP for i in I): seen('k', False)
+                # a frame that nothing uses: -k- leaves it out, but for a function with parameters it does not use
+                elif not f.fn.frame and ('bare' in s.rules or not f.fn.saved) and f.start not in given and not any(i.memory_base == R.BP for i in I): seen('k', False)
             targets = {s.near(i) for i in I if i.flow_control in BRANCH} | {x for t in (f.fn.tables.values() if f.fn else ()) for x in t}
             for n, i in enumerate(I):
                 j = I[n + 1] if n + 1 < len(I) else None; k = I[n + 2] if n + 2 < len(I) else None
@@ -1173,7 +1186,7 @@ class Program(FarCode):
         for k, a in enumerate(cuts):
             b = cuts[k + 1] if k + 1 < len(cuts) else n; m = Module(F[a:b]); s.mods.append(m)
             vs = [p[b] - p[a] for p in pre]; low = min(vs); ties = [c for c, v in zip(C, vs) if v == low]; c = ties[0]
-            m.sw = dict(zip('GOZ', c))
+            m.sw = dict(zip('GOZ', c)); m.ties = ties[1:]
             for x in 'Nk':
                 v = {f.sw[x] for f in m.fns if x in f.sw}; m.sw[x] = next(iter(v)) if len(v) == 1 else None
             # settled only by a function whose code excludes the other setting, or that comes back exact
@@ -1191,8 +1204,9 @@ class Program(FarCode):
 
     def span(s, a, m, before):
         """the filecuts.Limit of the file m that begins with function a: of what shows it, the narrowest
-        run of functions. Shown by nothing but the setting under which the functions decompile, it is
-        likely, and lies between the last that is against the one file and the first that is against the other"""
+        run of functions. sure None: nothing shows it but the setting under which the functions decompile,
+        and a function can also be one the decompiler does not find under the right setting; it would lie
+        between the last that is against the one file and the first that is against the other"""
         F = s.fns
         if not a: return filecuts.Limit(0, 0, 'the first', True, None)
         got = [l for l in s.shown if l.lo <= a <= l.hi]
@@ -1200,7 +1214,7 @@ class Program(FarCode):
         c, old = (tuple(x.sw[q] for q in 'GOZ') for x in (m, before)); lo = hi = a
         while lo > s.fns.index(before.fns[0]) + 1 and s.miss(F[lo - 1], c) < 1: lo -= 1
         while hi + 1 < len(F) and F[hi] is not m.fns[-1] and s.miss(F[hi], old) < 1: hi += 1
-        return filecuts.Limit(lo, hi, m.why, False, None)
+        return filecuts.Limit(lo, hi, m.why, None, None)
 
     # ================================================================ names and objects
     def names(s):
@@ -1350,10 +1364,10 @@ class Program(FarCode):
             for m in s.mods: o.write(f'{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{m.data[0]:04X}-{m.data[1]:04X}\t{m.bss[0]:04X}-{m.bss[1]:04X}\t{sw(m.sw)}\t{m.early[0]:04X}-{m.early[1]:04X}\t{m.why}\n')
         F = s.fns
         with W('limits.tsv') as o:
-            o.write('# taken\tfrom\tto\thow\twhat shows it: a file begins with one of the functions from..to (shown, likely), or another could and nothing says so (unknown)\n')
+            o.write('# taken\tfrom\tto\thow\twhat shows it: a file begins with one of the functions from..to (shown, likely); the decompiler finds them only under other switches, which is no proof (tried); or a file could begin with any of them and nothing says so (unknown)\n')
             for m in s.mods:
                 l = m.range; a = F.index(m.fns[0])
-                if a: o.write(f'{m.start:04X}\t{F[l.lo].start:04X}\t{F[l.hi].start:04X}\t{"shown" if l.sure else "likely"}\t{l.why}\n')
+                if a: o.write(f'{m.start:04X}\t{F[l.lo].start:04X}\t{F[l.hi].start:04X}\t{"tried" if l.sure is None else "shown" if l.sure else "likely"}\t{l.why}\n')
                 for lo, hi in [] if s.far_code else filecuts.unknown(a, a + len(m.fns) - 1, s.joined): o.write(f'\t{F[lo].start:04X}\t{F[hi].start:04X}\tunknown\t\n')
         with W('data.tsv') as o: filedata.table(s, s.users, o)
         with W('switches.tsv') as o:

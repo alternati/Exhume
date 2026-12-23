@@ -112,6 +112,7 @@ class Stage:
         if os.path.exists(t):
             s.P.trial = {int(a, 16): {tuple(x == '+' for x in c): v for c, v in d.items()} for a, d in json.load(open(t)).items()}
             s.P.modules(s.cfg.c_opts)
+        s.settled()
         t = os.path.join(s.out, 'addresses.json')      # what the decompile step settled
         if os.path.exists(t):
             for a, v in json.load(open(t)).items(): s.P.is_address(int(a, 16), v)
@@ -149,6 +150,7 @@ class Stage:
             o = s.opts(m.sw)
             for f in m.fns: jobs.append((f.start, os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, o, s.opt['budget']))
         jobs.sort(key=lambda j: -(P.at[j[0]].end - j[0])); t0 = time.time(); res = s.pool(jobs); s.fns = []
+        if 'settle' in P.rules: s.settle(res)
         # a number of the objects' doubts that the C makes a pointer of is an address: once more so
         flip = {k: s.numbers(r['text']) for k, r in res.items() if r['verdict'] == 'EXACT' and s.P.is_address(k, s.numbers(r['text']))}
         if flip:
@@ -166,6 +168,28 @@ class Stage:
         s.symbols(); s.save(); n = {v: [f for f in s.fns if f['verdict'] == v] for v in ('EXACT', 'NEAR', 'INCOMPLETE')}
         print(f'decompile: {len(s.fns)} functions in {time.time() - t0:.0f} s: ' + ', '.join(f'{len(x)} {v} ({sum(f["end"] - f["start"] for f in x)} bytes)' for v, x in n.items()))
 
+    def settle(s, res):
+        """a file's switches that its code leaves open: the functions not found are tried under the others that
+        fit as well, and the file has those if so more of its functions come back exact, all counted"""
+        job = lambda m, f, c: ((f.start, c), os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, s.opts({**m.sw, **dict(zip('GOZ', c))}), s.opt['budget'])
+        exact = lambda r: r['verdict'] == 'EXACT'; t0 = time.time(); M = [m for m in s.P.mods if m.ties]
+        got = s.pool([job(m, f, c) for m in M for f in m.fns if not exact(res[f.start]) for c in m.ties]); want = []
+        for m in M:
+            n, c = max(((sum(exact(got[f.start, c]) for f in m.fns if (f.start, c) in got), c) for c in m.ties), key=lambda x: (x[0], -m.ties.index(x[1])))
+            if n: want.append((m, c))
+        got.update(s.pool([job(m, f, c) for m, c in want for f in m.fns if exact(res[f.start])])); done = {}
+        for m, c in want:
+            if sum(exact(got[f.start, c]) for f in m.fns) <= sum(exact(res[f.start]) for f in m.fns): continue
+            m.sw.update(zip('GOZ', c)); done[f'{m.start:04X}'] = ''.join('+' if x else '-' for x in c); res.update({f.start: got[f.start, c] for f in m.fns})
+        json.dump(done, open(os.path.join(s.out, 'settled.json'), 'w')); s.P.write()
+        print(f'settle: {len(got)} trials, {time.time() - t0:.0f} s; {len(done)} files with other switches' + ''.join(f' {k} {v}' for k, v in done.items()))
+
+    def settled(s):
+        """what settle() found in an earlier run"""
+        t = os.path.join(s.out, 'settled.json'); d = json.load(open(t)) if os.path.exists(t) and 'settle' in s.P.rules else {}
+        for m in s.P.mods:
+            if f'{m.start:04X}' in d: m.sw.update(zip('GOZ', (x == '+' for x in d[f'{m.start:04X}'])))
+
     def source(s, e, text, src='src'):
         """one function as a source of its own. The bodies the decompiler stands in for functions of the
         same file become declarations: in near code a call to either is the same bytes, and the
@@ -174,7 +198,7 @@ class Stage:
         def decl(m): return m.group(0) if m.group(2).lower() == mine else m.group(1).rstrip() + ';'
         # where each file has a code segment, the two calls differ: judged() takes the function out
         if not s.P.far_code: text = re.sub(r'^([^\n{};/#]*?\b(\w+)\s*\([^{};]*\))\s*\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}[^\n]*$', decl, text, flags=re.M)
-        text = s.numerals(e, s.literals(text))
+        text = s.numerals(e, s.literals(text, e))
         # an offset pushed without a segment is a function's or, where data is far, a near variable's:
         # the decompiler takes a name of the objects' data for a function
         if s.P.far_data:
@@ -186,7 +210,7 @@ class Stage:
         s.r.write_table(e['stem'], s.r.hdr + e['start'], e['end'] - e['start'], e['start'] - s.P.origin(e['start']), [(0, pub)], 'one function, found by tools/exeobj.py')
         return p
 
-    def literals(s, text):
+    def literals(s, text, e=None):
         """a string the decompiler wrote as a piece of the variable before it (`&g_1234[56]`), or as a
         variable because it does not read as text or is read a letter at a time (exeobj.py's odd), as the
         string it is for exeobj.py: the bytes of the code are the same, those of the data are not"""
@@ -197,11 +221,15 @@ class Stage:
             if m.group(1) not in chars or v not in S: return m.group(0)
             return quoted(v)
         text = re.sub(r'&g_([0-9A-F]{4})\[(\d+|0x[0-9A-Fa-f]+)\]', one, text)
-        for x in re.finditer(r'^extern ((?:unsigned |signed )?char) g_([0-9A-F]{4})(\[\])?;\n', text, re.M):
-            if int(x.group(2), 16) not in s.P.odd: continue
-            q = quoted(int(x.group(2), 16)); q = q if x.group(1) == 'char' else f'(({x.group(1)} *){q})'
-            text = re.sub(rf'&?\bg_{x.group(2)}\b(?!\[)' if x.group(3) else rf'(?<!&)\bg_{x.group(2)}\b', lambda m: q + ('' if x.group(3) else '[0]'), text.replace(x.group(0), ''))
-            if not x.group(3): text = re.sub(rf'&g_{x.group(2)}\b', lambda m: q, text)
+        # a name of the text's place: odd's own, or where the text stands in the data of the file (`data_1`), or of another
+        lo = s.P.at[e['start']].module.data[0] if e else 0
+        for x in re.finditer(r'^extern ((?:unsigned |signed )?char) (g_([0-9A-F]{4})|data_([0-9a-f]+))(\[\])?;\n', text, re.M):
+            n = x.group(2); v = int(x.group(3), 16) if x.group(3) else lo + int(x.group(4), 16)
+            if v not in s.P.odd and not ('places' in s.P.rules and v in S and v not in s.P.vars): continue
+            q = quoted(v); q = q if x.group(1) == 'char' else f'(({x.group(1)} *){q})'
+            text = re.sub(rf'&?\b{n}\b(?!\[)' if x.group(5) else rf'(?<!&)\b{n}\b', lambda m: q + ('' if x.group(5) else '[0]'), text.replace(x.group(0), ''))
+            if x.group(5): text = re.sub(rf'\b{n}\b(?=\[)', lambda m: q, text)
+            else: text = re.sub(rf'&{n}\b', lambda m: q, text)
         return text
 
     def numeral(s, v, n):

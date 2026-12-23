@@ -291,6 +291,32 @@ int main(void) { char t[9]; int d[3]; return n1(9, t) + n2(1, 2, 3, d) + n3('a',
                     build(d, model, {'ONE': (o, src)}, (), ''); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse()
                     self.assertEqual([f.sw.get('N') for f in P.fns], ['-N' in o] * 4)
 
+    def test_bare_frame(self):
+        """a frame that nothing uses means no -k-, with registers saved or not, but not where a caller gives arguments"""
+        import exeobj
+        src = """extern int g(int); int n; int first(int q) { return q + n; } int save(void) { register int i; for (i = 0; i < 3; i++) n += i; return n; }
+int none(int unused) { return n * 3; } int plain(void) { return n + 1; } int main(void) { return save() + none(2) + plain() + first(4); }
+"""
+        for model in 'scl':
+            for o in ('-O', '-O -k-'):
+                with self.subTest(model=model, opts=o), tempfile.TemporaryDirectory(prefix='bare') as d:
+                    build(d, model, {'ONE': (o, src)}, (), ''); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); k = '-k-' in o
+                    self.assertEqual([f.sw.get('k') for f in P.fns], [None, k, None, k, k])
+
+    def test_pointer_in_dx_bx(self):
+        """a far pointer that an index is added to is loaded into DX:BX: one variable and not two"""
+        import exeobj, objtruth
+        F = {'ONE': ('-O', """int *base; int wide, n; extern void take(int *, int *);
+int main(void) { int *p, *q; p = base + n * wide; q = p + wide; take(p, q); return n; }
+void take(int *p, int *q) { *p = *q; }
+""")}
+        r = {}
+        for out in ((), ('dxbx',)):
+            d = tempfile.mkdtemp(prefix='dxbx'); self.addCleanup(shutil.rmtree, d, True); build(d, 'c', F)
+            P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec'), rules=tuple(x for x in exeobj.RULES if x not in out)).analyse(); r[out] = P.halves; T = objtruth.true_program(d)
+            r['at'] = T['publics']['_base'] - T['dg'] + 2
+        self.assertEqual((r[()], r[('dxbx',)]), ({r['at']}, set()))
+
     def test_unsettled(self):
         """constants of which nothing shows what they are: an address nobody uses, and a number equal to
         a variable's place, are both reported, and a number compared with sign is not"""
@@ -405,6 +431,30 @@ class Stage(unittest.TestCase):
         for n in ('_none', '_title'): self.assertEqual(self.by[self.fn(n)]['doubtful'], [])
 
     def test_no_answer(self): self.assertEqual(self.by[self.fn('_main')]['verdict'], 'INCOMPLETE')
+
+    def test_string_by_its_place(self):
+        """a name of the place where a string stands becomes the string; one of a variable does not"""
+        P = self.S.P; v, n = next((v, n) for v, n in sorted(P.strings.items()) if n > 4); m = next(m for m in P.mods if m.data[0] <= v < m.data[1]); e = dict(start=m.fns[0].start)
+        want = P.ds[v:v + n - 1].decode(); var = min(P.vars)
+        for name in (f'data_{v - m.data[0]:x}', f'g_{v:04X}'):
+            self.assertEqual(self.S.literals(f'extern char {name}[];\nvoid f(void) {{ show({name}); }}\n', e), f'void f(void) {{ show("{want}"); }}\n')
+        keep = f'extern char g_{var:04X}[];\nvoid f(void) {{ show(g_{var:04X}); }}\n'; self.assertEqual(self.S.literals(keep, e), keep)
+
+    def test_settle(self):
+        """a file takes other switches that fit as well only when more of its functions are exact under them"""
+        from unittest import mock
+        S = self.S; m = max(S.P.mods, key=lambda m: len(m.fns)); a, b, *rest = [f.start for f in m.fns]; was = dict(m.sw), m.ties
+        one, two = (True, True, True), (False, False, True); R = lambda x: dict(verdict='EXACT' if x else 'NEAR')
+        def pool(good): return lambda jobs: {j[0]: R(j[0] in good) for j in jobs}
+        try:
+            for ties in S.P.mods: ties.ties = []
+            m.ties = [one, two]; res = {f.start: R(False) for f in m.fns}; res[a] = R(True)
+            with mock.patch.object(S, 'pool', pool({(b, one)})), mock.patch.object(S.P, 'write'): S.settle(res)
+            self.assertEqual(m.sw, was[0])                      # one gained and one lost
+            with mock.patch.object(S, 'pool', pool({(b, two), (a, two)})), mock.patch.object(S.P, 'write'): S.settle(res)
+            self.assertEqual(tuple(m.sw[x] for x in 'GOZ'), two); self.assertEqual(res[b]['verdict'], 'EXACT')
+            m.sw = dict(was[0]); S.settled(); self.assertEqual(tuple(m.sw[x] for x in 'GOZ'), two)
+        finally: m.sw, m.ties = was; os.remove(os.path.join(S.out, 'settled.json'))
 
     def test_strings_given(self):
         """a decompiler whose Object takes strings= gets the module's list; one that does not is called as ever"""
