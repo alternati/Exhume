@@ -29,7 +29,7 @@ PROGRAMS = {
     'few_bytes': ('sl', two('extern int _fmode, _wscroll; extern int more(int); int main(void) { _fmode = 3; _wscroll = 0; return more(2); }\n', 'static int k = 3; int more(int n) { return k += n; }\n')),
     # modules too short to look for, and one with the code of another
     'short': ('scl', two('#include <conio.h>\n#include <dir.h>\n#include <alloc.h>\nextern int more(int); int main(void) { while (!kbhit()) more(1); return coreleft() > 9; }\n', '#include <dos.h>\nstatic int k; int more(int n) { getdta(); return k += n + getpsp(); }\n')),
-    'twins': ('s', dict(files={'MAIN': ('-P', 'class box { public: int n; box(int k) { n = k; } int get() { return n; } };\nint main() { box *p = new box(3); int k = p->get(); delete p; return k; }\n')})),
+    'twins': ('sl', dict(files={'MAIN': ('-P', 'class box { public: int n; box(int k) { n = k; } int get() { return n; } };\nint main() { box *p = new box(3); int k = p->get(); delete p; return k; }\n')})),
     'same_code': ('cl', two('extern void _graphexit(int); extern int more(int); int main(void) { _graphexit(1); return more(3); }\n', 'extern void far *_graphgetmem(unsigned); int more(int n) { return n + (_graphgetmem(n) != 0); }\n')),
     'one_of_two': ('cl', two('extern void far *_graphgetmem(unsigned); extern int more(int); int main(void) { return more(3) + (_graphgetmem(5) != 0); }\n', 'int more(int n) { return n + 1; }\n')),
     # other languages' code in _TEXT: in large, where no C file is, calling one; and without a frame before the C files and behind them

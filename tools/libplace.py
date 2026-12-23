@@ -136,12 +136,12 @@ def gaps(P):
     (`kbhit` has six bytes), or with the code of another but for their fixups (`delete`'s). The linker lays the library's
     modules one behind the other, so what is between two of them is modules too: a gap is filled when exactly one
     row of them has its bytes (or more, the same but for the names), each fixup to a place that has that name"""
-    mods = []; spans = sorted((a, a + v[0]) for a, v in P.libmods.items()); placed = {v[1] for v in P.libmods.values()}; libs = [f'C{P.model.upper()}.LIB', f'MATH{P.model.upper()}.LIB']
+    mods = []; rank = {}; spans = sorted((a, a + v[0]) for a, v in P.libmods.items()); placed = {v[1] for v in P.libmods.values()}; libs = [f'C{P.model.upper()}.LIB', f'MATH{P.model.upper()}.LIB']
     end = min([P.segments[1][0] if P.far_code and len(P.segments) > 1 else P.text_end])
     for lib in libs:
         d = open(P.r.lib_file(lib), 'rb').read(); page = struct.unpack_from('<H', d, 1)[0] + 3; p = page
         while p < len(d) and d[p] == 0x80:
-            name, segs, code, mask, e = omf.module_masked(d, p); k = next((k for k, g in enumerate(segs, 1) if P.cfg.is_code_class(g[1]) and g[2]), None)
+            name, segs, code, mask, e = omf.module_masked(d, p); k = next((k for k, g in enumerate(segs, 1) if P.cfg.is_code_class(g[1]) and g[2]), None); rank[f'{lib}:{name}'] = len(rank)
             if k in code and f'{lib}:{name}' not in placed and len(code[k]) == segs[k - 1][2]: mods.append((f'{lib}:{name}', bytes(code[k]), mask[k], d[p:e], k))
             p = ((e + page - 1) // page) * page
     known = {}
@@ -178,6 +178,11 @@ def gaps(P):
         # but for one that another module of the library calls by its name
         named = lambda r: sum(bool(set(omffix.fixups(x[3])['pubs']) & P.libcode.get(x[0], set())) for x in r)
         L = [r for r in L if named(r) == max(map(named, L))]
+        # and the linker takes the modules in the library's order, from its beginning again for what those it took ask for
+        p, n = rank.get(P.libmods[max(x for x, y in spans if y == a)][1]), rank.get(P.libmods[b][1]) if b in P.libmods else None
+        def sits(r):
+            q = [x for x in (p, *(rank[x[2]] for x in r), n) if x is not None]; return sum(x > y for x, y in zip(q, q[1:]))
+        L = [r for r in L if sits(r) == min(map(sits, L))]
         what = lambda o: ([bytes(x) for x in o['data'].values()], [(f, o['ext'][f['target'][1]] if f['target'][0] == 2 else '') for f in o['fixups']])
         if L and all([(x[0], what(omffix.fixups(x[3]))) for x in r] == [(x[0], what(omffix.fixups(x[3]))) for x in L[0]] for r in L): out += L[0]
     return out
