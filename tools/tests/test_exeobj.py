@@ -196,6 +196,22 @@ class Flow(unittest.TestCase):
     def test_small(self): self.try_model('s')
     def test_compact(self): self.try_model('c')
 
+    def test_arrays(self):
+        """an array reached by an index has pointers in every element; a counter beside it stays a number"""
+        import exeobj, objtruth, typeflow
+        from unittest import mock
+        F = {'ARR': ('-G -O', """static int gap[200]; static char one[300], two[300], three[300]; static char *tab[3]; static int count;
+void fill(void) { tab[0] = one; tab[1] = two; tab[2] = three; count = 600; }
+int look(int n) { return tab[n][3] + (count > 3 ? count * 2 : 0); }
+int main(void) { fill(); return look(1) + gap[3]; }
+""")}
+        d = tempfile.mkdtemp(prefix='flow'); self.addCleanup(shutil.rmtree, d, True); build(d, 's', F); r = {}
+        for k in ('with', 'without'):
+            with mock.patch.object(typeflow.Flow, 'arrays', typeflow.Flow.arrays if k == 'with' else lambda s: None):
+                exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, k)).analyse().write()
+            r[k] = objtruth.compare(os.path.join(d, k), d)[0]
+        self.assertEqual((r['with']['fixups: missed'], r['with']['fixups: invented']), (0, 0)); self.assertGreater(r['without']['fixups: missed'], 0)
+
     def test_unsettled(self):
         """constants of which nothing shows what they are: an address nobody uses, and a number equal to
         a variable's place, are both reported, and a number compared with sign is not"""

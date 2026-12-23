@@ -155,6 +155,28 @@ class Flow:
 
     def solve(s):
         """each member an object has, in the objects it lies in; until nothing changes"""
+        for _ in range(2):
+            s.settled(); s.arrays()
+        s.settled()
+
+    def arrays(s):
+        """the elements of an array have one type: where a place reached by an index holds a pointer,
+        the words after it that code names are of the array too, up to one that is seen to be a number"""
+        found = [(top(s.dgroup), a, S) for a, S in s.scale.items() if S == 2]
+        for a, b, r, sub, ip in s.pairs:
+            for n, k in ((a, b), (b, a)):
+                if not sub and s.is_(k, 'num'): found += [(top(o), d, 2) for o, d in top(n).spots if top(o) in s.stacks()]
+        for o, d, S in sorted(set(found), key=lambda x: (x[0].what, x[1])):
+            c = o.at.get(d)
+            if c is None or not s.is_(c, 'ptr'): continue
+            x = d + S
+            while x in o.at and x != 0 and (d < 0) == (x < 0) and 'num' not in s.why(o.at[x]):
+                if (id(top(c)), id(top(o.at[x]))) not in s.known: s.known.add((id(top(c)), id(top(o.at[x])))); s.link(o.at[x], c)
+                x += S
+
+    def stacks(s): return {top(o) for o in s.frames.values()}
+
+    def settled(s):
         for _ in range(ROUNDS):
             s.changed = False; s.arithmetic(); s.indirect()
             for n in s.nodes():
