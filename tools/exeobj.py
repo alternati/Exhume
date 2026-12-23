@@ -727,6 +727,9 @@ class Program:
         if 'data' not in s.rules: return
         used = {r.val for r in s.refs if r.space == 'data'}; taken = {r.at - s.dg + k for r in s.dref for k in range(4)}
         flow = s.flow.words() if 'words' in s.rules and 'flow' in s.rules else {}      # words that code follows or calls
+        def seen(o, k, ip): s.dref.append(Ref(s.dg + o, w16(s.ds, o), 'code' if k == 'fn' else 'data', 'pointer', True, f'{"called" if k == "fn" else "used as a pointer"} at {ip:04X}')); taken.update((o, o + 1))
+        for o, (k, ip) in sorted(flow.items()):
+            if k == 'fn' and not {o, o + 1} & taken: seen(o, k, ip)
         texts = {r.val: s.text(r.val) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val)}
         cand = {}
         for o in range(s.c0_data + (s.c0_data & 1), s.lib_data - 1, 2):
@@ -740,7 +743,7 @@ class Program:
         # chance (pictures, sound) is as often a few bytes away; so twice at least, and more often
         # than the sixteen values around it together
         if 'lonely' in s.rules:
-            known = {r.val for r in s.refs if r.space == 'code' and r.form != 'table'}; many = Counter(); near = {}
+            known = {r.val for r in s.refs + s.dref if r.space == 'code' and r.form != 'table'}; many = Counter(); near = {}
             intext = {o for a, n in texts.items() for o in range(a, a + n)}
             for o in range(s.c0_data, s.lib_data - 1):
                 if o not in taken and o not in intext: many[w16(s.ds, o)] += 1; near.setdefault(w16(s.ds, o), []).append(o)
@@ -774,7 +777,7 @@ class Program:
                 if not (use or up): s.doubts.append(dict(at=s.dg + o, fn=None, val=v, kind='address or number', taken='address' if yes else 'number', why='in data: ' + why))
 
         for o, (k, ip) in sorted(flow.items()):
-            if not {o, o + 1} & taken: s.dref.append(Ref(s.dg + o, w16(s.ds, o), 'code' if k == 'fn' else 'data', 'pointer', True, f'{"called" if k == "fn" else "used as a pointer"} at {ip:04X}')); taken |= {o, o + 1}
+            if not {o, o + 1} & taken: seen(o, k, ip)
 
     # ================================================================ strings and variables
     def split_data(s):
