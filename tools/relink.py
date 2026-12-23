@@ -90,7 +90,7 @@ def plan(P, files, out, replace={}, unnamed=0):
     # the linker puts the files' code behind the start-up's and before the library's: in large, that is only what is in
     # _TEXT, no C file's
     first, prev = linkparts.before_library(P)
-    ahead = linkparts.files_before(P, prev, first) if P.far_code else 0
+    ahead = linkparts.files_before(P, prev, first) if P.far_code and 'filesbefore' in P.rules else 0
     for k, m in enumerate(P.mods):
         if not P.far_code: gap(prev, m.start)
         elif k == ahead: gap(prev, first)
@@ -166,7 +166,7 @@ def link(P, files, where, replace={}, unnamed=0):
     if more: return link(P, files, where, replace, more)
     c = compare(P, open(exe, 'rb').read(), rows)
     # an EXE that was packed and unpacked has its relocations sorted and a header that no linker wrote
-    if not c['equal'] and not c['differ'] and c['image'] == c['linked'] and 'missing' not in c['relocations']:
+    if not c['equal'] and not c['differ'] and c['image'] == c['linked'] and 'missing' not in c['relocations'] and 'restyle' in P.rules:
         try: c['restyled'] = rebuild.restyle_header(open(exe, 'rb').read(), P.cfg.exe, exe); c['equal'] = open(exe, 'rb').read() == P.cfg.exe
         except SystemExit: pass
     return c, rows, left, []

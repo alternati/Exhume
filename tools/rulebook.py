@@ -1,0 +1,90 @@
+"""Names for what the stage exe2c infers or limits without a name of its own, so that each can be measured
+(tools/sieve.py). With all of them on, and the numbers as they are here, the stage gives what it gave before.
+
+MORE: rules, which `--without` turns off like those of exeobj.RULES. None of them was named by the stage's author.
+N: numbers of the code: how many compiles a trial may take, how far a search goes, how many witnesses are enough.
+`sieve.py --set NAME=VALUE` changes them. A number that only guards against no end (ROUNDS) is here too."""
+
+MORE = {
+    # libplace.py: the library's parts
+    'short': 'a module too short or too alike to search for is the one row of modules that fills the gap between two known ones',
+    'sits': 'of two rows that fill a gap, the one whose modules are in the library\'s order',
+    'dataonly': 'a module that has only data is where its bytes are, once, or where it alone fills a gap',
+    'looseobj': 'WILDARGS.OBJ was linked, by its row in the start-up\'s table',
+    'otherlibs': 'modules of GRAPHICS.LIB and the old streams are looked for',
+    # exeobj.py: the library's data
+    'gload': 'a module with only data that ends where the library\'s data begin is the first of them',
+    'ownfpu': 'most 8087 instructions with no emulator interrupt: linked with FP87.LIB',
+    # the functions
+    'labels': 'a start with no frame that the function before it runs or jumps into is a label of that one',
+    'flanked': 'a function with no frame is the compiler\'s only beside, or between, functions that have one',
+    # addresses
+    'checked': 'the word compared with SP in a function\'s first instructions is __brklvl or __stklen',
+    'wide': 'a constant or displacement written as a word though it fits in a byte is an address',
+    'fardx': 'where data is far, a word displacement of a DS operand is an array\'s address',
+    'withds': 'a constant that goes with DS is an address',
+    'copies': 'what SCOPY@ copies from is the values of a local array or structure',
+    'logic': 'an operand of AND, OR, XOR, TEST, IMUL, ADC or SBB is a number',
+    'indexed': 'the displacement of an index whose base nothing shows is taken for an address',
+    'scaled': 'a constant added to a scaled index is an address',
+    'begins': 'a constant loaded or pushed that equals the start of a text or of a variable is its address',
+    'twice': 'an argument nothing tells about, equal to an address seen twice, is that address',
+    'nextstring': 'a constant nothing tells about, equal to the end of a string where a text begins, is the next string',
+    'made': 'a number of which the decompiler makes a pointer is an address',
+    # typeflow.py
+    'elements': 'the words after a place an index reaches are of its type',
+    'signedcmp': 'the operands of a signed comparison are numbers',
+    'formats': 'the arguments of printf and scanf are what the format says',
+    'compared': 'two values compared are of one type',
+    'sums': 'of a sum that is a pointer one part is a pointer and the other a number',
+    'calltable': 'a call through an array of the data calls the functions the array has',
+    'certain': 'a number seen as a number elsewhere, or inside a text, is no doubt',
+    # strings, constants, data
+    'ordered': 'strings come in the order of the functions that use them; a text out of it is a variable',
+    'oneuser': 'a text that several functions use is a variable',
+    'alltext': 'a text followed by what is no text, up to the next thing, is a variable',
+    'smallest': 'a floating constant is never 0 or 1, nor eight bytes that four could hold',
+    'threes': 'three words side by side that equal starts of texts, or of functions, are pointers',
+    # switches
+    'signN': '-N, by the stack check at a function\'s start',
+    'signk': '-k-, by a function with no frame',
+    'signG': '-G, by how the arguments of a call are dropped',
+    'signO': 'no -O, by a jump to the next instruction or code nothing reaches',
+    'trials': '-G and -O, by the setting under which the decompiler finds a function',
+    # file limits
+    'othercode': 'code of another kind between two functions is between two files',
+    'switchcut': 'two functions that show different -N, -k- or -G are of two files',
+    'crossing': 'between equal ways to cut, the one that parts the fewest variables\' users',
+    # the C (exe2c.py)
+    'nearname': 'where data is far, a data name the decompiler declares as a function is a near variable',
+    'fill': 'between a function\'s initial values and its strings lies data of the rest of the file',
+    'pieces': 'a place inside a char array that is where a string begins is the string',
+    'numerals': 'a place the decompiler names data_N that holds a floating constant is written as the number',
+    # the link (relink.py, linkparts.py)
+    'restyle': 'an EXE equal but for its header was packed: its header is laid out as the original\'s',
+    'slashi': 'an image as long as its uninitialised data was linked with /i',
+    'filesbefore': 'large: where the assembler\'s code of _TEXT was linked among the files, by the order of the relocations',
+}
+
+N = {
+    # exe2c.py: compiles
+    'trial': 40,                 # that a trial of switches may take ([exe2c] switches_budget wins)
+    'budget': 400,               # that a function may take ([exe2c] budget wins)
+    # exeobj.miss, modules: the price of a function against its file, in cuts
+    'w_seen': 1.0, 'w_proof': 1.5, 'w_firm': 2.5, 'w_near': 0.5, 'w_cut': 1.0, 'w_cross': 0.01, 'w_lean': 0.01,
+    # exeobj.py: how far it looks, in instructions
+    'track': 24, 'argument': 59, 'made': 15, 'copied': 3, 'ds_after': 5, 'stack_check': 12,
+    # texts
+    'text_long': 4, 'text_share': 0.75, 'text_begins': 2, 'short_text': 2,
+    # witnesses
+    'again': 2, 'low': 0x100, 'lonely_times': 2, 'lonely_near': 8, 'side_by_side': 3, 'chain_words': 32, 'chain_bytes': 64, 'early_steps': 8,
+    'fpu_share': 2,
+    # typeflow.py; the first three are its own DEEP, ROUNDS and MANY, which sieve.py sets
+    'deep': 7, 'rounds': 40, 'many': 100000, 'settles': 6,
+    # libplace.py, farcode.py
+    'search_bytes': 10, 'data_bytes': 8, 'gap_bytes': 256, 'gap_rows': 8, 'emulator_bytes': 200,
+    # filedata.py: the price of a thing in a file that does not use it, and of a limit not where one is seen
+    'd_var': 1, 'd_pool': 50, 'd_reloc': 400, 'd_begins': 200,
+}
+# numbers and rules that typeflow.py reads: with the same input and the same of these it gives the same
+FLOW = ('elements', 'signedcmp', 'formats', 'compared', 'sums', 'calltable', 'deep', 'rounds', 'many', 'settles')

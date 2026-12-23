@@ -45,6 +45,7 @@ import inspect, json, os, pickle, re, shutil, struct, sys, time
 import concurrent.futures as cf, multiprocessing as mp
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 import config, exeobj, fixups, fpu, includes, objwrite, typeflow, relink, wholefile
+from rulebook import N
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'link', 'control', 'report')
 
@@ -114,7 +115,7 @@ def _whole(job):
 class Stage:
     def __init__(s, path, listing=True, rules=exeobj.RULES):
         import tcc101
-        s.path = path; s.cfg = config.load(path); o = s.cfg.raw.get('exe2c', {}); s.opt = dict(budget=400, switches_budget=40, faults=60); s.opt.update(o)
+        s.path = path; s.cfg = config.load(path); o = s.cfg.raw.get('exe2c', {}); s.opt = dict(budget=N['budget'], switches_budget=N['trial'], faults=60); s.opt.update(o)
         root = s.cfg.root
         d = os.environ.get('EXHUME_DECOMPILER') or o.get('decompiler')
         if not d: sys.exit('exe2c: no decompiler: [exe2c] decompiler, or EXHUME_DECOMPILER')
@@ -195,7 +196,7 @@ class Stage:
             for (a, c), r in s.pool(jobs).items(): P.trial.setdefault(a, {})[c] = 0 if r['verdict'] == 'EXACT' else r['score']
             return len(jobs)
         # -G and -O first; then -Z, under what each file turned out to have
-        n += tried([(f, c + (False,)) for f in P.fns for c in P.settings(f)])
+        if 'trials' in P.rules: n += tried([(f, c + (False,)) for f in P.fns for c in P.settings(f)])
         # a function exact under none of them may need -Z, and then nothing yet says which -G and -O it has
         if 'zeta' in P.rules: n += tried([(f, c + (True,)) for f in P.fns if 0 not in P.trial.get(f.start, {}).values() for c in P.settings(f)])
         P.modules(s.cfg.c_opts); P.write()                      # the files just cut have objects of their own
@@ -216,7 +217,7 @@ class Stage:
         if 'settle' in P.rules: s.settle(res)
         if 'unused' in P.rules: s.unused(res)
         # a number of the objects' doubts that the C makes a pointer of is an address: once more so
-        flip = {k: s.numbers(r['text']) for k, r in res.items() if r['verdict'] == 'EXACT' and s.P.is_address(k, s.numbers(r['text']))}
+        flip = {k: s.numbers(r['text']) for k, r in res.items() if 'made' in P.rules and r['verdict'] == 'EXACT' and s.P.is_address(k, s.numbers(r['text']))}
         if flip:
             t = os.path.join(s.out, 'addresses.json'); old = json.load(open(t)) if os.path.exists(t) else {}
             json.dump({**old, **{f'{k:04X}': v for k, v in sorted(flip.items())}}, open(t, 'w'))
@@ -276,7 +277,7 @@ class Stage:
         text = s.numerals(e, s.literals(text, e))
         # an offset pushed without a segment is a function's or, where data is far, a near variable's:
         # the decompiler takes a name of the objects' data for a function
-        if s.P.far_data:
+        if s.P.far_data and 'nearname' in s.P.rules:
             was = text; text = re.sub(r'^extern [\w ]+?\b(g_[0-9A-F]{4})\(\);', r'extern char near \1[];', text, flags=re.M); e['tables'] = text != was
         head = f"/* target: {e['stem']} */\n/* opts: {e['opts']} */\n/* {e['name']}: recovered by tools/exe2c.py */\n"
         p = os.path.join(s.out, src, e['stem'] + '.C'); os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -293,7 +294,7 @@ class Stage:
         chars = set(re.findall(r'^extern (?:unsigned |signed )?char g_([0-9A-F]{4})\[', text, re.M))
         def one(m):
             v = int(m.group(1), 16) + int(m.group(2), 0)
-            if m.group(1) not in chars or v not in S: return m.group(0)
+            if m.group(1) not in chars or v not in S or 'pieces' not in s.P.rules: return m.group(0)
             return quoted(v)
         text = re.sub(r'&g_([0-9A-F]{4})\[(\d+|0x[0-9A-Fa-f]+)\]', one, text)
         # a name of the text's place: odd's own, or where the text stands in the data of the file (`data_1`), or of another
@@ -319,7 +320,7 @@ class Stage:
         lo = s.P.at[e['start']].module.data[0]
         for x in re.finditer(r'^extern (?:float|double) data_([0-9a-f]+);\n', text, re.M):
             v = lo + int(x.group(1), 16); n = s.P.consts.get(v)
-            if n not in (4, 8): continue
+            if n not in (4, 8) or 'numerals' not in s.P.rules: continue
             q = s.numeral(v, n)
             text = re.sub(rf'\bdata_{x.group(1)}\b', lambda m: q if q[0] != '-' else f'({q})', text.replace(x.group(0), ''))
         return text
@@ -385,7 +386,7 @@ class Stage:
     def between(s, a):
         """(address, bytes) of the data between the initial values function a copies and its strings"""
         s.need(); P = s.P; v = {r.val for r in P.refs if r.fn == a and r.space == 'data' and r.val in P.values}
-        if not v: return None
+        if not v or 'fill' not in P.rules: return None
         end = max(x + P.values[x] for x in v); inside = {r.val for r in P.dref if any(x <= r.at - P.dg < x + P.values[x] for x in v)}
         S = [r.val for r in P.refs if r.fn == a and r.val in P.strings and r.space == 'data'] + [x for x in inside if x in P.strings]
         return (end, P.ds[end:min(S)]) if S and min(S) > end else None

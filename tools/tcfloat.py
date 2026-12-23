@@ -100,6 +100,6 @@ def constants(P):
     for k, v in enumerate(places):
         if len(inside[v]) != 1 or 0 in inside[v]: continue
         n = next(iter(inside[v]))
-        if k + 1 < len(places) and places[k + 1] < v + n or not small(P.ds[v:v + n]): continue
+        if k + 1 < len(places) and places[k + 1] < v + n or 'smallest' in P.rules and not small(P.ds[v:v + n]): continue
         out[v] = n
     return out

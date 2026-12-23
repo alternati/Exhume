@@ -30,6 +30,7 @@ when it is called; a number when it is multiplied, divided, shifted, negated, ma
 of a long, read by halves, or in a signed comparison (pointers are compared without sign)."""
 import re
 from collections import defaultdict
+from rulebook import N
 from iced_x86 import FlowControl as FC, Mnemonic as M, OpKind, Register as R
 
 WORDS = (R.AX, R.BX, R.CX, R.DX, R.SI, R.DI)
@@ -173,7 +174,7 @@ class Flow:
     def solve(s):
         """each member an object has, in the objects it lies in; until nothing changes"""
         for _ in range(2):
-            s.settled(); s.arrays()
+            s.settled(); s.arrays() if 'elements' in s.P.rules else None
         s.settled()
 
     def arrays(s):
@@ -195,7 +196,7 @@ class Flow:
 
     def settled(s):
         for _ in range(ROUNDS):
-            s.changed = False; s.arithmetic(); s.indirect()
+            s.changed = False; s.arithmetic() if 'sums' in s.P.rules else None; s.indirect()
             for n in s.nodes():
                 for o, d in list(top(n).spots): s.members(n, lambda o=o: o, d)
             for n, p in list(s.links):
@@ -430,7 +431,7 @@ class Flow:
         else: cell = None
         # ---- calls
         if fc in (FC.CALL, FC.INDIRECT_CALL):
-            if fc == FC.INDIRECT_CALL and cell is not None and i.memory_index == R.NONE and i.memory_base in (R.NONE, R.BX) and i.memory_segment == R.DS and P.user_data(i.memory_displacement): s.table(f, i, cell)
+            if fc == FC.INDIRECT_CALL and cell is not None and i.memory_index == R.NONE and i.memory_base in (R.NONE, R.BX) and i.memory_segment == R.DS and P.user_data(i.memory_displacement) and 'calltable' in P.rules: s.table(f, i, cell)
             n = P.dropped(f, next(q for q, (x, _) in enumerate(f.code) if x.ip == ip)) or 0; t = None
             if fc == FC.INDIRECT_CALL: s.mark(cell if kind(0) == OpKind.MEMORY else val(reg(0)), 'fn', ip)
             else: t = P.callee(i)
@@ -542,8 +543,8 @@ class Flow:
             if dst in WORDS and a is not None: regs[dst] = s.moved(a, 1 if mn == M.INC else -1); s.alike(a, regs[dst])
         elif mn == M.CMP:
             j = s.jump(L, k)
-            if b is not None and not (kind(1) not in (OpKind.REGISTER, OpKind.MEMORY) and i.immediate(1) == 0): s.join(a, b)
-            if j is not None and j.mnemonic in SIGNED: s.mark(a, 'num', ip); s.mark(b, 'num', ip)
+            if b is not None and not (kind(1) not in (OpKind.REGISTER, OpKind.MEMORY) and i.immediate(1) == 0) and 'compared' in P.rules: s.join(a, b)
+            if j is not None and j.mnemonic in SIGNED and 'signedcmp' in P.rules: s.mark(a, 'num', ip); s.mark(b, 'num', ip)
         elif dst in WORDS: regs[dst] = None
 
     def number(s, ip):
@@ -591,7 +592,7 @@ class Flow:
         """what the prototype in the toolchain's header says of each argument"""
         q = 0; last = None
         for a in s.P.prototype(name):
-            if a is None and isinstance(last, Node): s.format(name, last, args[q:], ip)
+            if a is None and isinstance(last, Node) and 'formats' in s.P.rules: s.format(name, last, args[q:], ip)
             if a is None or q >= len(args): return
             if args[q] != 'ds': s.mark(args[q], 'num' if a == 'long' else a, ip); last = args[q]
             q += s.P.width(a) // 2
@@ -659,7 +660,7 @@ def unsettled(P):
         if d['kind'] != 'address or number' or f is None or d['taken'] != 'number' or d.get('num') or not d['why'].startswith(('nothing', 'used as', 'the sum')): continue
         if P.far_code or v not in P.at:
             i = next(i for i, c in P.at[f].code if i.ip <= d['at'] < i.ip + i.len)
-            if v in known or P.user_data(v) and P.inside_text(v): continue
+            if 'certain' in P.rules and v in known or 'certain' in P.rules and P.user_data(v) and P.inside_text(v): continue
             if not near and i.mnemonic not in (M.CMP, M.SUB): continue
         out[f].append((d['at'], v, 'number', d['why']))
     for r in P.refs:
@@ -683,7 +684,7 @@ def settle(P):
     for at in sorted(F.bases):
         r = F.data[at]
         if F.is_(F.bases[at], 'ptr'): P.refs.remove(r); P.doubts.append(dict(at=at, fn=r.fn, val=r.val, kind='address or number', taken='number', why='a member of what a pointer points to'))
-    for _ in range(6):
+    for _ in range(N['settles']):
         F = P.flow = flow(P); more = 0
         for d in P.doubts:
             if d['kind'] != 'address or number' or d['fn'] is None or d['taken'] != 'number': continue

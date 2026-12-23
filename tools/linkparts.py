@@ -150,4 +150,4 @@ def options(P):
     """the linker's switches: the project's; and /i when the image holds the uninitialised data, as one linked for the
     debugger (/v) does"""
     o = P.r.link_opts(); whole = len(P.image) >= P.dg + P.bss_end > P.dg + P.bss_start
-    return o + ' /i' if whole and '/i' not in o.lower() else o
+    return o + ' /i' if whole and 'slashi' in P.rules and '/i' not in o.lower() else o

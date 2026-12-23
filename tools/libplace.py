@@ -9,6 +9,7 @@ module is found; this says which of them are the module.
 import os, re, struct
 from itertools import accumulate
 import omf, fixups as omffix
+from rulebook import N
 
 FLOAT = ('EMU.LIB', 'FP87.LIB')
 
@@ -20,6 +21,7 @@ def code_size(P, objb):
 
 def others(P):
     """the toolchain's other libraries that a program can be linked with: those of no model, and of this one"""
+    if 'otherlibs' not in P.rules: return []
     d = os.path.dirname(P.r.lib_file(f'C{P.model.upper()}.LIB'))
     return sorted(f.upper() for f in os.listdir(d) if re.fullmatch(rf'GRAPHICS|OLDSTRM{P.model}', f[:-4], re.I) and f[-4:].upper() == '.LIB')
 
@@ -40,7 +42,7 @@ def search(P, libs, one=False):
         while p < len(d) and d[p] == 0x80:
             name, segs, blocks, masks, end = omf.module_masked(d, p)
             k = next((k for k, g in enumerate(segs, 1) if g[0] == '_TEXT' and g[2]), None)
-            if k and k in blocks and sum(not m for m in masks[k]) >= 10:
+            if k and k in blocks and sum(not m for m in masks[k]) >= N['search_bytes']:
                 pat = b''.join(b'.' if m else re.escape(bytes(blocks[k][i:i + 1])) for i, m in enumerate(masks[k]))
                 hits = [m.start() for m in re.finditer(pat, P.r.image[:P.text_end], re.S)]
                 if len(hits) == 1: out.append((hits[0], len(blocks[k]), f'{lib}:{name}', d[p:end]))
@@ -82,6 +84,7 @@ def data_modules(P):
     """[(a public, place in DGROUP, publics)] of the libraries' modules that have only data, no code that says where
     they are, and that no module found asks for: where the library's data have all their bytes, once. One of a few
     bytes (`_fmode`) has to fill what is between two modules that are known, and be the only one that does"""
+    if 'dataonly' not in P.rules: return []
     hi = P.libmods[0][2].get('_BSS', (0, 0))[0]; data = [(b, b + n) for a, v in P.libmods.items() if a for g, (b, n) in v[2].items() if g == '_DATA' and n]; lo = min((b for b, _ in data), default=hi)
     known = sorted({r for r in P.ranges + data if lo <= r[0] < hi} | {(hi, hi)}); even = lambda v: v + (v & 1); have = set(P.libdata.values()); mods = []; out = []
     holes = [(even(a), b) for a, b in zip(accumulate((r[1] for r in known), max), (r[0] for r in known[1:])) if b > even(a)]
@@ -93,11 +96,11 @@ def data_modules(P):
             p = ((end + page - 1) // page) * page
     is_at = lambda m, b: same(P.image[P.dg + b:P.dg + b + len(m[1])], m[1], m[2])
     for m in mods:
-        if len(m[1]) < 8 or not any(m[1]): continue
+        if len(m[1]) < N['data_bytes'] or not any(m[1]): continue
         at = [b for b in range(even(lo), hi - len(m[1]) + 1, 2) if is_at(m, b)]
         if len(at) == 1: out.append((m[0], at[0], m[3]))
     for a, b in holes:
-        fit = [m for m in mods if len(m[1]) < 8 and even(a + len(m[1])) == b and is_at(m, a)]
+        fit = [m for m in mods if len(m[1]) < N['data_bytes'] and even(a + len(m[1])) == b and is_at(m, a)]
         if len(fit) == 1 and all(len(q) == 1 for q in [[h for h in holes if even(h[0] + len(fit[0][1])) == h[1] and is_at(fit[0], h[0])]]): out.append((fit[0][0], a, fit[0][3]))
     return out
 
@@ -119,6 +122,7 @@ def loose(P):
     """[(file, place in DGROUP, bytes of _DATA, object)] of the toolchain's objects that a program names to the linker
     (WILDARGS.OBJ). One has no code, but a row in the start-up's table for a function of the library: it is there
     when the EXE's table has the row, no module of the library makes it, and its data are where its names are"""
+    if 'looseobj' not in P.rules: return []
     out = []; d = os.path.dirname(P.r.lib_file(P.r.startup()))
     made = {o['ext'][f['target'][1]] for _, _, _, o in P.libmods.values() for f in o['fixups'] if f['target'][0] == 2 and o['segs'][f['seg']][1] == 'INITDATA'}
     asked = {n for r in table(P, '_INIT_') for n in P.libcode.get(r[3], ())} - made; at = {n: v for v, n in P.libdata.items()}
@@ -136,6 +140,7 @@ def gaps(P):
     (`kbhit` has six bytes), or with the code of another but for their fixups (`delete`'s). The linker lays the library's
     modules one behind the other, so what is between two of them is modules too: a gap is filled when exactly one
     row of them has its bytes (or more, the same but for the names), each fixup to a place that has that name"""
+    if 'short' not in P.rules: return []
     mods = []; rank = {}; spans = sorted((a, a + v[0]) for a, v in P.libmods.items()); placed = {v[1] for v in P.libmods.values()}; libs = [f'C{P.model.upper()}.LIB', f'MATH{P.model.upper()}.LIB']
     end = min([P.segments[1][0] if P.far_code and len(P.segments) > 1 else P.text_end])
     for lib in libs:
@@ -169,11 +174,11 @@ def gaps(P):
                 for r in rows(at + len(m[1]), end, used | {m[0]}): yield [(at, len(m[1]), m[0], m[3])] + r
     out = []
     for (_, a), (b, _) in zip(spans[1:], spans[2:] + [(end, end)]):
-        if not 0 < b - a < 256 or b > end: continue
+        if not 0 < b - a < N['gap_bytes'] or b > end: continue
         L = []
         for r in rows(a, b, frozenset()):
             L.append(r)
-            if len(L) > 8: break
+            if len(L) > N['gap_rows']: break
         # two modules can be one but for their names (the two of `delete` in small): which it is, no byte says
         # but for one that another module of the library calls by its name
         named = lambda r: sum(bool(set(omffix.fixups(x[3])['pubs']) & P.libcode.get(x[0], set())) for x in r)
@@ -182,7 +187,7 @@ def gaps(P):
         p, n = rank.get(P.libmods[max(x for x, y in spans if y == a)][1]), rank.get(P.libmods[b][1]) if b in P.libmods else None
         def sits(r):
             q = [x for x in (p, *(rank[x[2]] for x in r), n) if x is not None]; return sum(x > y for x, y in zip(q, q[1:]))
-        L = [r for r in L if sits(r) == min(map(sits, L))]
+        if 'sits' in P.rules: L = [r for r in L if sits(r) == min(map(sits, L))]
         what = lambda o: ([bytes(x) for x in o['data'].values()], [(f, o['ext'][f['target'][1]] if f['target'][0] == 2 else '') for f in o['fixups']])
         if L and all([(x[0], what(omffix.fixups(x[3]))) for x in r] == [(x[0], what(omffix.fixups(x[3]))) for x in L[0]] for r in L): out += L[0]
     return out

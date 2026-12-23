@@ -17,6 +17,7 @@ what is in it. The linker lays the parts in the files' order, each at an even ad
 import math
 from collections import namedtuple
 import exediff, filecuts
+from rulebook import N
 
 Part = namedtuple('Part', 'lo first last how')
 even = lambda v: v + (v & 1)
@@ -64,12 +65,12 @@ def share(P, users):
     for space, lo, hi in (('data', P.c0_data, P.lib_data), ('bss', P.bss_start, P.lib_bss)):
         if 'parts' in P.rules: lo = min(even(lo), hi)
         # (address, end, the files that can have it, how much it says, a pool's)
-        I = [(v, v + 1, {mod[u] for u in users.get(v, ())}, 1, False) for v in P.vars if lo <= v < hi]
+        I = [(v, v + 1, {mod[u] for u in users.get(v, ())}, N['d_var'], False) for v in P.vars if lo <= v < hi]
         if space == 'data':
-            I += [(v, v + (P.strings.get(v) or P.consts.get(v)), {mod[o]} if o is not None else set(), 50, True) for v, o in P.owner.items()]
-            I += [(v, v + n_, {mod[k] for k in users.get(v, ())}, 50, False) for v, n_ in P.values.items()]
+            I += [(v, v + (P.strings.get(v) or P.consts.get(v)), {mod[o]} if o is not None else set(), N['d_pool'], True) for v, o in P.owner.items()]
+            I += [(v, v + n_, {mod[k] for k in users.get(v, ())}, N['d_pool'], False) for v, n_ in P.values.items()]
             # sure: the file is among these. A relocated word is the second of a far pointer
-            I += [(v - 2, v + 2, set(range(a, b + 1)) if b - a + 1 < n else set(), 400, False) for v, (a, b) in file.items()]
+            I += [(v - 2, v + 2, set(range(a, b + 1)) if b - a + 1 < n else set(), N['d_reloc'], False) for v, (a, b) in file.items()]
         P.parts[space] = divide(P, I, begins, n, lo, hi, one if space == 'data' else ())
         up = rising(P.parts[space], seq) if space == 'data' else None
         while up:
@@ -87,12 +88,12 @@ def divide(P, I, begins, n, lo, hi, one=()):
     says, a pool's), the way that goes against the fewest. one: [(from, to)], in each of which no file begins"""
     I.sort(); cost = [0] * n; back = []
     for v, end, u, w, pool in I:
-        b, new, best, arg = [0] * n, [0] * n, math.inf, 0; held = 400 if any(x < v < y for x, y in one) else 0
+        b, new, best, arg = [0] * n, [0] * n, math.inf, 0; held = N['d_reloc'] if any(x < v < y for x, y in one) else 0
         for k in range(n):
             # a file begins here: what is before is of an earlier one
             if v in begins:
                 if k and cost[k - 1] < best: best, arg = cost[k - 1], k - 1
-                new[k], b[k] = (best + (0 if k in u or not u else w), arg) if best + 100 < cost[k] + 200 else (cost[k] + 200 + (0 if k in u or not u else w), k)
+                new[k], b[k] = (best + (0 if k in u or not u else w), arg) if best + N['d_begins'] / 2 < cost[k] + N['d_begins'] else (cost[k] + N['d_begins'] + (0 if k in u or not u else w), k)
             else:
                 if cost[k] < best: best, arg = cost[k], k
                 new[k], b[k] = (best + held, arg) if best + held <= cost[k] else (cost[k], k); new[k] += 0 if k in u or not u else w

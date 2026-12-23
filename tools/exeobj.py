@@ -52,7 +52,8 @@ strings and no variable between them are taken for one: limits.tsv says where th
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace
+import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook
+from rulebook import N
 from farcode import FarCode
 from cfunc import Fn, NotRead, WORD
 import objwrite
@@ -62,7 +63,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv', 'relocs', 'between')
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv', 'relocs', 'between', *rulebook.MORE)
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -128,7 +129,7 @@ class Program(FarCode):
         old = s.image; s.image, s.fp = tcfloat.restore(s.image, seeds, end, s.near, s.origin if 'cases' in s.rules else None)
         # linked with FP87.LIB the bytes are the compiler's own; verify.py has to know which it was
         own = sum(s.image[a:a + 2] == old[a:a + 2] for a in s.fp)
-        if own * 2 > len(s.fp) and 'fpu' not in s.cfg.raw.get('toolchain', {}): s.cfg.raw['toolchain']['fpu'] = '8087'; s.r.write_config()
+        if 'ownfpu' in s.rules and own * N['fpu_share'] > len(s.fp) and 'fpu' not in s.cfg.raw.get('toolchain', {}): s.cfg.raw['toolchain']['fpu'] = '8087'; s.r.write_config()
 
     def map(s):
         """mapsmall.py's functions and library modules, from the EXE as the compiler wrote its code:
@@ -247,7 +248,7 @@ class Program(FarCode):
         s.data_end = min(s.bss_start, img_end)
         # a module that has only data can be the first of the library's (GLOAD): one of its variables, which another
         # module names, says where it is, and its bytes that it is the module's and not the program's own
-        for v, n in sorted(s.libdata.items(), reverse=True):
+        for v, n in sorted(s.libdata.items(), reverse=True) if 'gload' in s.rules else ():
             a, size, sg, pubs, data, mask = s.holds.get(n) or (0, 0, 0, 0, 0, 0); b = v - a
             if data and s.c0_data <= b < s.lib_data == b + size + (b + size & 1) and libplace.same(s.image[s.dg + b:s.dg + b + size], data, mask): s.lib_data = b
         s.loose_objects()
@@ -326,7 +327,7 @@ class Program(FarCode):
         bounds = sorted(set(starts) | s.known_starts() | {x for x, _ in s.libspans} | {s.text_end})
         # a start without a frame that the code before it runs or jumps into is a label
         for a in list(starts):
-            if a not in starts or not s.frame(a): continue
+            if a not in starts or not s.frame(a) or 'labels' not in s.rules: continue
             while True:
                 nxt = bounds[bisect.bisect_right(bounds, a)]
                 if nxt not in starts or s.frame(nxt): break
@@ -360,7 +361,7 @@ class Program(FarCode):
             side = lambda a, b: a is not None and b.start - a.end <= 1
             ok = f.framed or (p and n and side(p, f) and side(f, n) and i >= 0 and order[i].framed and j < len(order) and order[j].framed) \
                 or (f.fn and p and side(p, f) and order[i].framed and i >= 0)
-            (keep if ok else s.others).append(f)
+            (keep if ok or 'flanked' not in s.rules and f.fn else s.others).append(f)
         if 'after' in s.rules and not s.far_code:
             # the linker lays the program's files first and what they need of the libraries behind them: a
             # function among the library's modules is a library's, though no module was found there
@@ -404,7 +405,7 @@ class Program(FarCode):
         for f in s.fns: s.fn_refs(f)
         # what a stack check compares SP with has one name for the compiler
         for f in s.fns:
-            for i, c in f.code[:12]:
+            for i, c in f.code[:N['stack_check'] if 'checked' in s.rules else 0]:
                 if i.mnemonic == M.CMP and i.op0_kind == OpKind.MEMORY and i.op1_kind == OpKind.REGISTER and i.op1_register == R.SP and i.memory_base == R.NONE:
                     s.libdata[i.memory_displacement] = {'s': '___brklvl', 'c': '__stklen', 'l': '__stklen'}[s.model]
                     s.checks.add(i.ip)
@@ -452,8 +453,8 @@ class Program(FarCode):
                 elif s.in_ds(i):
                     if reg == (R.NONE, R.NONE): add(Ref(at, v, 'data', 'direct', True, 'direct operand', f.start, i.ip, s.msize(i)))
                     elif R.BP in reg: pass
-                    elif v < 0x80 or v >= 0xFF80: add(Ref(at, v, 'data', 'indexed', True, 'a word though it fits in a byte', f.start, i.ip, s.msize(i)))
-                    elif s.far_data: add(Ref(at, v, 'data', 'indexed', True, 'index into DS: data is far', f.start, i.ip, s.msize(i)))
+                    elif 'wide' in s.rules and (v < 0x80 or v >= 0xFF80): add(Ref(at, v, 'data', 'indexed', True, 'a word though it fits in a byte', f.start, i.ip, s.msize(i)))
+                    elif s.far_data and 'fardx' in s.rules: add(Ref(at, v, 'data', 'indexed', True, 'index into DS: data is far', f.start, i.ip, s.msize(i)))
                     else: s.pending.append((f, n, at, v, 'indexed'))
             if c.has_immediate and c.immediate_size == 2:
                 at = i.ip + c.immediate_offset; v = i.immediate(i.op_count - 1) & 0xFFFF
@@ -503,7 +504,7 @@ class Program(FarCode):
         'ptr', 'num', 'fn' (called), ('slot', k), ('arg', call, position), ('ret', function)"""
         out = set(); regs = {reg}
         if reg in (R.SI, R.DI): out |= {('reg', f.start, reg)}
-        for m in range(n + 1, min(n + 25, len(f.code))):
+        for m in range(n + 1, min(n + 1 + N['track'], len(f.code))):
             i, c = f.code[m]; mn = i.mnemonic; fc = i.flow_control
             for r in list(regs):
                 if i.memory_base == r or i.memory_index == r:
@@ -532,7 +533,7 @@ class Program(FarCode):
         """which argument of which call the push at instruction m is: ('arg', target, byte offset),
         counting the words pushed after it up to the call"""
         k = 0; depth = 0
-        for q in range(m + 1, min(m + 60, len(f.code))):
+        for q in range(m + 1, min(m + 1 + N['argument'], len(f.code))):
             i, c = f.code[q]; fc = i.flow_control
             if i.mnemonic == M.PUSH and i.op0_register == R.CS and q + 1 < len(f.code) and f.code[q + 1][0].flow_control == FC.CALL: continue
             if i.mnemonic == M.PUSH: k += 2
@@ -620,7 +621,7 @@ class Program(FarCode):
         if e < 0: return 0
         t = s.ds[v:e]
         ok = sum(32 <= c < 127 or c in (7, 8, 9, 10, 11, 12, 13, 27) for c in t)
-        return len(t) + 1 if ok == len(t) or len(t) >= 4 and ok * 4 >= len(t) * 3 and not any(c < 7 for c in t) else 0
+        return len(t) + 1 if ok == len(t) or len(t) >= N['text_long'] and ok >= len(t) * N['text_share'] and not any(c < 7 for c in t) else 0
 
     def inside_text(s, v):
         """is DS:v past the beginning of a text that something points to?"""
@@ -633,6 +634,7 @@ class Program(FarCode):
 
     def with_ds(s, f, n, i, DS=R.DS):
         """is the constant of instruction n the offset of a far pointer whose segment is DS?"""
+        if 'withds' not in s.rules and DS == R.DS: return False
         def ds(j):
             return j.op_count and any(j.op_kind(k) == OpKind.REGISTER and j.op_register(k) == DS for k in range(j.op_count)) and j.mnemonic in (M.PUSH, M.MOV)
         C = f.code; J = lambda k: C[k][0] if 0 <= k < len(C) else None
@@ -661,7 +663,7 @@ class Program(FarCode):
         r = i.op0_register; reg = lambda j, k: j.op_register(k) if j is not None and k < j.op_count and j.op_kind(k) == OpKind.REGISTER else None
         if a is not None and ds(a) and reg(a, 0) is not None and (a.mnemonic == M.MOV or b is not None and b.mnemonic == M.PUSH and reg(b, 0) == r): return True
         stored = None
-        for q in range(n + 1, min(n + 6, len(C))):
+        for q in range(n + 1, min(n + 1 + N['ds_after'], len(C))):
             j, k = J(q), J(q + 1)
             if j.flow_control != FC.NEXT: break
             if ds(j) and j.mnemonic == M.PUSH: return k is not None and k.mnemonic == M.PUSH and reg(k, 0) == r
@@ -679,7 +681,7 @@ class Program(FarCode):
     def copied(s, f, n):
         """how many bytes the compiler's helper copies from the constant of instruction n: an
         initialised local array or structure is copied from its values, which have no name"""
-        for q in range(n + 1, min(n + 4, len(f.code))):
+        for q in range(n + 1, min(n + 1 + N['copied'], len(f.code))) if 'copies' in s.rules else ():
             i = f.code[q][0]
             if i.flow_control == FC.CALL and (s.lib.get(s.callee(i)) or '').endswith('SCOPY@'):
                 j = f.code[q - 1][0]; return j.immediate(1) if j.mnemonic == M.MOV and j.op0_register == R.CX else 0
@@ -697,16 +699,16 @@ class Program(FarCode):
             if u == 'ptr':
                 if data: doubt('number', 'a member of what a pointer points to')
                 return
-            if not data: return
+            if not data or u != 'idx' and 'indexed' not in s.rules: return
             sure = u == 'idx'
             if not sure: doubt('address', 'an index into something: its base is not seen used as a pointer')
             add('data', sure, 'an index into an array' if sure else 'an index, taken for one into an array'); return
         word = i.op_count > 1 and i.mnemonic in (M.CMP, M.ADD, M.SUB) and not (i.op0_kind == OpKind.REGISTER and i.op0_register == R.AX) and (v < 0x80 or v >= 0xFF80)
-        if word: add('data', True, 'a word though it fits in a byte'); return
+        if word and 'wide' in s.rules: add('data', True, 'a word though it fits in a byte'); return
         if s.far_data and not data and 'before' in s.rules and s.c0_data <= v < s.bss_end and s.with_ds(f, n, i): add('data', True, 'the offset of a far pointer into DS, before what it is an index into'); return
         if not data and not code: return
         logic = i.mnemonic in (M.AND, M.OR, M.XOR, M.TEST, M.IMUL, M.ADC, M.SBB)
-        if logic: doubt('number', i.mnemonic and 'an operand of logic or of a long') if data and not s.far_data else None; return
+        if logic and 'logic' in s.rules: doubt('number', i.mnemonic and 'an operand of logic or of a long') if data and not s.far_data else None; return
         if data and s.copied(f, n): s.values[v] = max(s.values.get(v, 0), s.copied(f, n)); add('data', True, 'copied from'); return
         if data and s.far_data:
             if s.with_ds(f, n, i): add('data', True, 'the offset of a far pointer into DS'); return
@@ -727,15 +729,15 @@ class Program(FarCode):
         if code and 'fn' in ks: add('code', True, 'called, or passed where a function is'); return
         if data and not s.far_data and 'ptr' in ks:
             if i.mnemonic != M.ADD or o == 'idx': add('data', True, 'used as a pointer'); return
-            if v in s.sure or s.text(v) > 2: add('data', False, 'used as a pointer, and a variable begins there'); doubt('address', 'the sum is a pointer, and a variable begins there'); return
+            if v in s.sure or s.text(v) > N['text_begins']: add('data', False, 'used as a pointer, and a variable begins there'); doubt('address', 'the sum is a pointer, and a variable begins there'); return
             doubt('number', 'the sum is a pointer: which of the two is the address is not seen'); return
         if ks: doubt('number', 'used as a number' if 'num' in ks else 'used as a ' + '/'.join(sorted(ks))); return
         t = s.text(v) if data else 0
-        if data and not s.far_data and i.mnemonic == M.ADD and o == 'idx': add('data', False, 'added to a scaled index'); doubt('address', 'added to a scaled index'); return
-        if data and not s.far_data and i.mnemonic in (M.MOV, M.PUSH):
-            if t > 2 and not s.printable(s.ds[v - 1]): add('data', False, 'a text begins there'); doubt('address', 'a text begins there'); return
+        if data and not s.far_data and i.mnemonic == M.ADD and o == 'idx' and 'scaled' in s.rules: add('data', False, 'added to a scaled index'); doubt('address', 'added to a scaled index'); return
+        if data and not s.far_data and i.mnemonic in (M.MOV, M.PUSH) and 'begins' in s.rules:
+            if t > N['text_begins'] and not s.printable(s.ds[v - 1]): add('data', False, 'a text begins there'); doubt('address', 'a text begins there'); return
             if v in s.sure: add('data', False, 'a variable begins there'); doubt('address', 'a variable begins there'); return
-        doubt('number', 'nothing shows its use' + (', a function begins there' if v in s.at else ', a text begins there' if t > 2 else ''))
+        doubt('number', 'nothing shows its use' + (', a function begins there' if v in s.at else ', a text begins there' if t > N['text_begins'] else ''))
 
     def word(s, o): return w16(s.ds, o)
 
@@ -748,7 +750,7 @@ class Program(FarCode):
         """how the value of a register was made before instruction n: 'ptr' (a pointer), 'idx' (a
         scaled index), 'num' (another number) or None. Without reg: BX, the base of n's own memory operand"""
         wide = reg is None and s.msize(f.code[n][0]) != 1; reg = R.BX if reg is None else reg
-        for q in range(n - 1, max(-1, n - 16), -1):
+        for q in range(n - 1, max(-1, n - 1 - N['made']), -1):
             if reg in (R.SI, R.DI): return 'ptr' if wide else s.uses((f.start, reg))
             i = f.code[q][0]; one = i.op_count and i.op0_kind == OpKind.REGISTER
             if i.flow_control in (FC.CALL, FC.INDIRECT_CALL) and reg in WORD: return s.uses(('ret', s.callee(i))) if reg == R.AX and i.flow_control == FC.CALL else None
@@ -776,14 +778,14 @@ class Program(FarCode):
     def chain(s):
         """a constant that nothing tells about: the same as one that is an address in two other places, or
         just where a known string ends, with a string (an empty one, too) there: the next string"""
-        times = Counter(r.val for r in s.refs if r.space == 'data' and r.sure); known = {v for v, n in times.items() if n > 1 and v >= 0x100}
+        times = Counter(r.val for r in s.refs if r.space == 'data' and r.sure); known = {v for v, n in times.items() if n >= N['again'] and v >= N['low'] and 'twice' in s.rules}
         for d in s.doubts:
             if d['taken'] == 'number' and 'nothing shows' in d['why'] and d['val'] in known and d['val'] & (d['val'] - 1):
                 f = s.at[d['fn']]; n = next(n for n, (i, c) in enumerate(f.code) if i.ip <= d['at'] < i.ip + i.len); i = f.code[n][0]
                 # only an argument, and no power of two: those are sizes and flags
                 if i.mnemonic == M.MOV and n + 1 < len(f.code) and f.code[n + 1][0].mnemonic == M.PUSH and f.code[n + 1][0].op_register(0) == i.op_register(0): d['taken'], d['why'] = 'address', 'the same value is an address elsewhere'; s.refs.append(Ref(d['at'], d['val'], 'data', 'imm', False, d['why'], f.start, i.ip))
         ends = {r.val + s.text(r.val) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val) > 1}
-        go = True
+        go = 'nextstring' in s.rules
         while go:
             go = False
             for d in s.doubts:
@@ -827,7 +829,7 @@ class Program(FarCode):
         for o in range(s.c0_data + (s.c0_data & 1), s.lib_data - 1, 2):
             if o in taken: continue
             v = w16(s.ds, o)
-            if not s.far_code and v in s.at and v >= 0x100: cand[o] = 'code'
+            if not s.far_code and v in s.at and v >= N['low']: cand[o] = 'code'
             elif not s.far_data and s.user_data(v) and v > o and s.text(v) > 1 and (s.ds[v - 1] == 0 or v in used): cand[o] = 'data'
         # a function's start, but the text there begins where the one the word before points to ends, and ends
         # where the one of the word after begins: one of an array of strings, laid end to end
@@ -852,7 +854,7 @@ class Program(FarCode):
                 if o not in taken and o not in intext: many[w16(s.ds, o)] += 1; near.setdefault(w16(s.ds, o), []).append(o)
             for v in sorted(s.at):
                 n = many[v] - (sum(o in two for o in near.get(v, ())) if v in known else 0)
-                if v < 0x100 or not n or v in known and (n < 2 or n <= sum(many[x] for x in range(v - 8, v + 9) if x not in s.at)): continue
+                if v < N['low'] or not n or v in known and (n < N['lonely_times'] or n <= sum(many[x] for x in range(v - N['lonely_near'], v + N['lonely_near'] + 1) if x not in s.at)): continue
                 for o in near[v]:
                     if o in taken or o + 1 in taken or v in known and o in two: continue
                     why = 'a function begins there, and the values around it are rarer' if v in known else 'a function nothing calls begins there'
@@ -863,12 +865,12 @@ class Program(FarCode):
         # order it has them, so one pointer is the one before it plus the length of its string
         chained = set(); D = [o for o in sorted(set(cand) - taken) if cand[o] == 'data' and not any(a <= o < a + n for a, n in texts.items())]
         for k, o in enumerate(D):
-            v = w16(s.ds, o); q = next((x for x in D[k + 1:k + 33] if x - o <= 64 and w16(s.ds, x) == v + s.text(v)), None)
+            v = w16(s.ds, o); q = next((x for x in D[k + 1:k + 1 + N['chain_words']] if x - o <= N['chain_bytes'] and w16(s.ds, x) == v + s.text(v)), None)
             if q is not None: chained |= {o, q}
             # an empty string between two of an array: its pointer is as far from theirs, and it is one byte long
             e = v + s.text(v)
             if 'empty' in s.rules and q is None and s.text(e) == 1:
-                x = next((x for x in range(o + 2, o + 66, 2) if w16(s.ds, x) == e and w16(s.ds, 2 * x - o) == e + 1 and s.text(e + 1)), None)
+                x = next((x for x in range(o + 2, o + 2 + N['chain_bytes'], 2) if w16(s.ds, x) == e and w16(s.ds, 2 * x - o) == e + 1 and s.text(e + 1)), None)
                 if x is not None: chained |= {o, x, 2 * x - o}
         # an empty string at the end of one: behind the last string, which its pointer is that long after
         if 'tail' in s.rules:
@@ -884,8 +886,8 @@ class Program(FarCode):
             for o in r:
                 v = w16(s.ds, o); use = s.uses(('g', o)) if o not in flow else 'ptr' if cand[o] == 'data' else 'fn'; up = len(r) > 1 and all(w16(s.ds, b) == w16(s.ds, a) + s.text(w16(s.ds, a)) for a, b in zip(r, r[1:])) if cand[o] == 'data' else False
                 intext = any(a <= o < a + n for a, n in texts.items())
-                yes = not intext and (use == ('ptr' if cand[o] == 'data' else 'fn') or up or len(r) > 2)
-                why = 'used so' if use else 'strings end to end' if up else 'several side by side' if len(r) > 2 else 'inside a text' if intext else 'alone'
+                yes = not intext and (use == ('ptr' if cand[o] == 'data' else 'fn') or up or 'threes' in s.rules and len(r) >= N['side_by_side'])
+                why = 'used so' if use else 'strings end to end' if up else 'several side by side' if len(r) >= N['side_by_side'] else 'inside a text' if intext else 'alone'
                 if yes: s.dref.append(Ref(s.dg + o, v, cand[o], 'pointer', use is not None or up, why)); taken |= {o, o + 1}
                 if not (use or up): s.doubts.append(dict(at=s.dg + o, fn=None, val=v, kind='address or number', taken='address' if yes else 'number', why='in data: ' + why))
 
@@ -916,7 +918,7 @@ class Program(FarCode):
             if v in direct or not t or any(v < x < v + t for x in direct): s.vars.add(v); continue
             fs = [order[r.fn] for r in rs if r.fn is not None]
             nxt = min([x for x in direct if x > v] + [x for x in point if x > v] + [x for x in num if x > v] + [s.lib_data])
-            if not s.all_text(v, nxt): s.vars.add(v); s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken='variable', why='a text, but what follows it is none')); continue
+            if 'alltext' in s.rules and not s.all_text(v, nxt): s.vars.add(v); s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken='variable', why='a text, but what follows it is none')); continue
             cand.append((v, t, fs, len(rs)))
         # the longest run in which functions do not go back
         seq = sorted([(v, t, min(fs)) for v, t, fs, n in cand if fs] + [(v, n, min(users[v])) for v, n in num.items()])
@@ -928,11 +930,12 @@ class Program(FarCode):
             else: best[lo] = (f, k)
         k = best[-1][1] if best else None; ok = set()
         while k is not None: ok.add(seq[k][0]); k = prev[k]
+        if 'ordered' not in s.rules: ok = {x[0] for x in seq}
         s.numbers(num, ok, users, {v: t for v, t, fs, n in cand if v in ok and len(set(fs)) == 1 or not fs and 'listed' in s.rules})
         for v, t, fs, n in cand:
             doubt = lambda what, why: s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken=what, why=why))
             if fs and v not in ok: s.vars.add(v); doubt('variable', 'a text, but not in the order of the functions'); continue
-            if len(set(fs)) > 1: s.vars.add(v); doubt('variable', 'a text that several functions use'); continue
+            if len(set(fs)) > 1 and 'oneuser' in s.rules: s.vars.add(v); doubt('variable', 'a text that several functions use'); continue
             s.strings[v] = t
             s.owner[v] = min(fs) if fs else None
             if n > 1: doubt('string', 'a text used more than once by a function')
@@ -1005,7 +1008,7 @@ class Program(FarCode):
         that file's first variables, which begin at an even place)? An empty text or one of a single
         character is as likely the first word of a table: from there on it must be all text, and
         not mostly zeros"""
-        p = v; first = True; short = s.text(v) <= 2; empty = n = 0
+        p = v; first = True; short = s.text(v) <= N['short_text']; empty = n = 0
         while p < end:
             t = s.text(p)
             if not t: return not first and (p == end - 1 and p % 2 == 1 if short else p % 2 == 0)
@@ -1036,7 +1039,7 @@ class Program(FarCode):
         # variable begins there
         texts = [(r.val, s.text(r.val)) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val) > 1]
         for v in sorted(size):
-            S = max(size[v]); w = next((v + k * S for k in range(1, 9) if S in size.get(v + k * S, ())), None)
+            S = max(size[v]); w = next((v + k * S for k in range(1, N['early_steps'] + 1) if S in size.get(v + k * S, ())), None)
             if v not in s.early and S > 1 and w and any(a < v < a + n for a, n in texts):
                 s.early[v] = w
                 if S >= 4 and v + 2 in size: s.early[v + 2] = w
@@ -1134,7 +1137,7 @@ class Program(FarCode):
         for f in s.fns:
             f.sw, f.signs = {}, {}
             def seen(x, v):
-                f.signs.setdefault(x, Counter())[v] += 1
+                if 'sign' + x in s.rules: f.signs.setdefault(x, Counter())[v] += 1
             I = [i for i, c in f.code]; reg = lambda i, k: i.op_register(k) if k < i.op_count and i.op_kind(k) == OpKind.REGISTER else None
             if f.fn:
                 if f.framed: seen('N', f.fn.stkchk)
@@ -1167,10 +1170,10 @@ class Program(FarCode):
         F = s.fns; out = []; s.shown, s.joined = [], []
         for k in range(1, len(F)):
             if s.far_code and s.para(F[k].start) != s.para(F[k - 1].start): out.append((k, k, 'a segment of its own'))
-            elif not s.far_code and F[k].start - F[k - 1].end > 1: out.append((k, k, 'other code between'))
+            elif not s.far_code and F[k].start - F[k - 1].end > 1 and 'othercode' in s.rules: out.append((k, k, 'other code between'))
         s.shown = [filecuts.Limit(*x, True, None) for x in out]
         if s.far_code: return out                                # exact: nothing to guess
-        for x in ('N', 'k', 'G'):
+        for x in ('N', 'k', 'G') if 'switchcut' in s.rules else ():
             last = None
             for k, f in enumerate(F):
                 v = f.sw.get(x)
@@ -1199,15 +1202,15 @@ class Program(FarCode):
     def miss(s, f, c):
         """what is against function f being compiled with (-G, -O, -Z) = c"""
         g, o, z = c; n = 0.0
-        if f.sw.get('G') not in (None, g): n += 1
-        if f.sw.get('O') not in (None, o): n += 1
+        if f.sw.get('G') not in (None, g): n += N['w_seen']
+        if f.sw.get('O') not in (None, o): n += N['w_seen']
         t = s.trial.get(f.start)
         if t and any(v is not None for v in t.values()):
             v = t.get(c, t.get((g, o, not z), 'not tried')); best = min(x for x in t.values() if x is not None)
             # exact under another setting and not under this is a proof: worth one more file, but not two
             # (one function alone in the middle of its file would need a cut on each side), unless the other
             # setting was tried with every compile a function may take (s.firm)
-            if v != 'not tried' and (v is None or v > best): n += (2.5 if f.start in s.firm else 1.5 if 'proof' in s.rules else 1) if best == 0 else 0.5
+            if v != 'not tried' and (v is None or v > best): n += (N['w_firm'] if f.start in s.firm else N['w_proof'] if 'proof' in s.rules else 1) if best == 0 else N['w_near']
         return n
 
     def modules(s, default=''):
@@ -1220,7 +1223,7 @@ class Program(FarCode):
             if r.fn is not None and r.space == 'data' and s.mine(r.val): users[r.val].add(order[r.fn])
         cross = [0] * (n + 1)
         for u in users.values():
-            for c in range(min(u) + 1, max(u) + 1): cross[c] += 1
+            for c in range(min(u) + 1, max(u) + 1) if 'crossing' in s.rules else (): cross[c] += 1
         want = tuple(('-' + x) in default.split() for x in 'GOZ'); C = [(g, o, z) for g in (True, False) for o in (True, False) for z in (True, False)]
         C.sort(key=lambda c: sum(a != b for a, b in zip(c, want)))
         pre = [[0.0] for _ in C]
@@ -1241,7 +1244,7 @@ class Program(FarCode):
         for b in range(1, n + 1):
             for a in range(b):
                 if a in no or reach[a] < b or s.far_code and a and s.para(F[a].start) == s.para(F[a - 1].start): continue
-                v = best[a] + min(p[b] - p[a] for p in pre) + (1 + 0.01 * cross[a] / top if a else 0) + 0.01 * sum(w for lo, w in lean[b] if a < lo) / top
+                v = best[a] + min(p[b] - p[a] for p in pre) + (N['w_cut'] + N['w_cross'] * cross[a] / top if a else 0) + N['w_lean'] * sum(w for lo, w in lean[b] if a < lo) / top
                 if v < best[b] - 1e-9: best[b], frm[b] = v, a
         cuts = []; b = n
         while b: cuts.append(frm[b]); b = frm[b]

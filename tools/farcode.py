@@ -20,6 +20,7 @@ The emulator of the 8087 has code segments too (EMU_PROG, E87_PROG): found in it
 file's."""
 import bisect, os, re, struct
 import omf
+from rulebook import N
 from iced_x86 import Decoder, FlowControl as FC, Mnemonic as M, OpKind, Register as R, Code
 
 NEAR = OpKind.NEAR_BRANCH16; FAR = OpKind.FAR_BRANCH16
@@ -90,8 +91,8 @@ class FarCode:
             for name, segs, blocks, masks, end in omf.lib_modules(d):
                 for k in blocks:
                     code, mask = bytes(blocks[k]), masks[k]
-                    if len(code) < 200 or segs[k - 1][0] == '_TEXT': continue
-                    pat = re.compile(b''.join(b'.' if m else re.escape(code[n:n + 1]) for n, m in enumerate(mask[:200])), re.S)
+                    if len(code) < N['emulator_bytes'] or segs[k - 1][0] == '_TEXT': continue
+                    pat = re.compile(b''.join(b'.' if m else re.escape(code[n:n + 1]) for n, m in enumerate(mask[:N['emulator_bytes']])), re.S)
                     out += [m.start() for m in pat.finditer(s.image)][:1]
         return out
 
