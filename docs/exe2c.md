@@ -15,7 +15,7 @@ No model is called, and the same inputs give the same files.
 ## What a project gives
 
 - `[binary] exe`. `listing` and `dgroup_para` are used when they are there. DGROUP is otherwise read from the startup code. The listing only adds places where a function may begin.
-- `[toolchain]` with the `borland-tc101` profile, its `home` with the `LIB` and `INCLUDE` directories, and `c_opts` with the memory model (`-ms` or `-mc`). The other switches in `c_opts` are used only for a file whose code does not settle them.
+- `[toolchain]` with the `borland-tc101` profile, its `home` with the `LIB` and `INCLUDE` directories, and `c_opts` with the memory model (`-ms`, `-mc` or `-ml`). The other switches in `c_opts` are used only for a file whose code does not settle them.
 - `[exe2c] decompiler`, or the environment's `EXHUME_DECOMPILER`: a directory with `tools/decompile.py` and `tools/objview.py`. The stage calls `objview.Object(data, opts)` and `decompile.decompile(ob, name, opts, budget)`, and reads `verdict`, `text`, `score`, `why`, `gotos` and `compiles` of the result. A decompiler whose `Object` has a parameter `strings` also gets the offsets in the object's `_DATA` where a string surely begins; the stage looks at the signature, and calls one without it as before.
 - The tc101 port's library (`TCC101_LIB`, docs/config.md, `native`) and a DOS.
 
@@ -32,6 +32,7 @@ In `[exe2c] out`, default `<build>/exe2c`:
 | `modules.tsv`, `switches.tsv` | where each file begins and why, between which functions the limit could also lie, its switches, and the ones the code does not settle |
 | `functions.tsv`, `names.tsv` | every function and every name, with how many places hold each address |
 | `doubts.tsv` | each value that could be an address or a number, each text that could be a string or a variable, what it was taken for, and why |
+| `symbols.tsv`, `constants.tsv` | for `verify.py`: the address of every name, and the places that hold a floating constant |
 | `src/F<start>.C`, `exe2c.json` | the C and the verdict of each function |
 | `doubtful.tsv` | the constants of matching functions that nothing shows to be a number or an address |
 | `control.json`, `faults.tsv`, `control/` | the controls: their results, and the objects they build, which are never those of the results |
@@ -42,8 +43,10 @@ In `[exe2c] out`, default `<build>/exe2c`:
 The head of `exeobj.py` says what in the compiler, the linker or the EXE format each step rests on. In short:
 
 - **Addresses.** A direct memory operand is one. So is a constant written as a word though it fits in a byte. In far data the offset goes together with DS. In near data the use decides: loaded into something used as a pointer, or passed to a parameter that is one. When what is next to a constant does not tell, `tools/typeflow.py` follows it through the program: a variable, a parameter, a member of a structure and a function's result have one type each, so a constant kept where another function reads a pointer is an address, and one kept where another multiplies is a number.
-- **Strings.** The compiler puts a file's strings after its variables, end to end and in the order of the source. A text in that place which code only points to is a string. One with a doubt (the first text after a variable, which an array of characters would look like) is in `doubts.tsv` and not in the `.strings` list.
+- **Strings.** The compiler puts a file's strings after its variables, end to end and in the order of the source. A text in that place which code only points to is a string. A string that does not read as text (`"\037\213"`), or that code reads a letter of (`"-"[0]`), is known by its place: between two strings of one function, or where a string ends at an odd address, since a file's data begins at an even one. One with a doubt (the first text after a variable, which an array of characters would look like) is in `doubts.tsv` and not in the `.strings` list.
 - **Files.** Two functions whose code shows different switches are of two files, and so are two strings with a variable between them. `-G`, `-O` and `-Z` are settled by decompiling each function under every setting its code allows. The files are then the way to cut the program that leaves the fewest functions against their file's setting.
+- **Floating point.** The linker turns the instructions of the 8087 into the emulator's interrupts; `tools/tcfloat.py` puts back the compiler's bytes and fixups, along the code that is reached. A file's floating constants stand among its strings, one copy of equal ones for the file. A place the 8087 only reads is taken for a constant when nothing in the program can change it; beside an array that an index or a pointer walks it is taken for a variable, and `doubts.tsv` says so.
+- **Large model.** `tools/farcode.py`: each file has a code segment, and the relocated words name it, so the files' limits are exact, and so are the addresses of functions.
 - **Library.** Its modules are recognised by their bytes, and their own fixups name the functions and variables they use.
 
 `--without RULE,...` leaves rules out, to measure them (`exeobj.RULES`). A rule stays only if it finds more and loses nothing.
@@ -57,10 +60,18 @@ The head of `exeobj.py` says what in the compiler, the linker or the EXE format 
 - One function may compile the same with or without a switch. The switch is known for the file, through its other functions: one whose code excludes the other setting, or that comes back exact under one setting and not under the other. Where no function does, `switches.tsv` says the switch is not settled. That a file was compiled without `-Z` is never settled.
 - Near a file's limit a function can be put in the neighbouring file and get its switches. `modules.tsv` says between which functions the limit could lie.
 
+- **Floating constants.** A function compiled alone has its own copy of a constant that the original file already had, so its `_DATA` lies in pieces. `verify.py` (`tools/fconst.py`) compares each constant where the EXE reads it, and accepts it only from a place `constants.tsv` lists. The same bytes in a variable are not enough: `v[1]` of an array that something else changes holds 0.3 too. A place with a doubt gives a doubtful match, never a clean one.
+
 `tools/tests/objtruth.py` compares recovered objects with the compiler's own, for a program built from known sources.
+
+## The large model
+
+What changes for the C: a function of the same file is called with `push cs; call near`, another file's with `call far`. One function alone in its file would have the second for both. So its C keeps the empty stand-ins the decompiler writes for the others of the file, and the judge takes the function out of the compiled object (`tools/objwrite.py`, `alone`), with every reference to a stand-in made one to an external, before `match.py` and `verify.py` see it.
 
 ## Limits
 
-Small and compact models. The medium, large and huge models would need, in `exeobj.py`: one code segment for each file (which also gives the file limits, since a relocation names each segment); far calls with a relocated segment in place of near ones; functions that return with `retf` and take their parameters from `[bp+6]`; and in the large and huge models the segment registers of far data that is not in DGROUP. `cfunc.py` reads near functions only.
+Small, compact and large models. In medium the code is as in large and the data as in small; in huge each file has a data segment and loads DS: neither is handled.
 
-Not found: a library function used only through a pointer, floating point code, and the code segment's own data other than switch tables. Whatever the decompiler cannot do is reported with its reason.
+Far variables (`char far x[100]`, any model) are found by the relocated segment loaded in ES. Their initial values are not in the objects: they are externals.
+
+Not found: a library function used only through a pointer, and the code segment's own data other than switch tables. Whatever the decompiler cannot do is reported with its reason.

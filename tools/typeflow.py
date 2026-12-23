@@ -1,4 +1,4 @@
-"""Which constants of a small- or compact-model Turbo C++ 1.01 program are addresses, by what becomes
+"""Which constants of a small-, compact- or large-model Turbo C++ 1.01 program are addresses, by what becomes
 of them: a value keeps its C type wherever it goes. tools/exeobj.py asks when what is next to a constant
 does not tell.
 
@@ -245,9 +245,9 @@ class Flow:
         for n, args in s.calls:
             if n is None: continue
             for at, v in list(top(top(n).kind).consts):
-                if v in P.at and P.at[v].fn:
+                if not P.far_code and v in P.at and P.at[v].fn:
                     for q, a in enumerate(args):
-                        if 4 + 2 * q in s.used(P.at[v]) and isinstance(a, Node) and (at, v, id(a)) not in s.known: s.known.add((at, v, id(a))); s.link(a, s.cell(s.frame(v), 4 + 2 * q))
+                        if P.args + 2 * q in s.used(P.at[v]) and isinstance(a, Node) and (at, v, id(a)) not in s.known: s.known.add((at, v, id(a))); s.link(a, s.cell(s.frame(v), P.args + 2 * q))
 
     def nodes(s):
         out = []; seen = set(); todo = [top(s.dgroup)] + [top(o) for o in s.frames.values()]; start = [n for n in [x for c in s.consts.values() for x in c] + list(s.rets.values()) + [x for t in s.sums for x in t[:2]] + [x for t in s.links for x in t] if n is not None]
@@ -316,13 +316,14 @@ class Flow:
             if not f.fn: continue
             for b, L in f.fn.blk.items():
                 for k, i in enumerate(L):
-                    if i.flow_control != FC.CALL or i.op0_kind != OpKind.NEAR_BRANCH16: continue
+                    g = P.callee(i)
+                    if g is None: continue
                     left = {R.AX, R.DX}
                     for j in L[k + 1:]:
-                        rd, wr = s.uses(j); out[i.near_branch_target] |= rd & left; left -= wr
+                        rd, wr = s.uses(j); out[g] |= rd & left; left -= wr
                         if j.flow_control in (FC.CALL, FC.INDIRECT_CALL): left = set()
-                    for t in f.fn.succ[b]: out[i.near_branch_target] |= left & s.reads[f.start][t]
-                    if b in f.fn.epi or not f.fn.succ[b]: out[('ret', f.start)].add(i.near_branch_target) if left else None
+                    for t in f.fn.succ[b]: out[g] |= left & s.reads[f.start][t]
+                    if b in f.fn.epi or not f.fn.succ[b]: out[('ret', f.start)].add(g) if left else None
         # `return g();`: read when the caller's own result is
         go = True
         while go:
@@ -414,13 +415,13 @@ class Flow:
             if fc == FC.INDIRECT_CALL and cell is not None and i.memory_index == R.NONE and i.memory_base in (R.NONE, R.BX) and i.memory_segment == R.DS and P.user_data(i.memory_displacement): s.table(f, i, cell)
             n = P.dropped(f, next(q for q, (x, _) in enumerate(f.code) if x.ip == ip)) or 0; t = None
             if fc == FC.INDIRECT_CALL: s.mark(cell if kind(0) == OpKind.MEMORY else val(reg(0)), 'fn', ip)
-            elif kind(0) == OpKind.NEAR_BRANCH16: t = i.near_branch_target
+            else: t = P.callee(i)
             args = stack[::-1][:n // 2] if n else stack[::-1]
             name = P.lib.get(t) if t is not None else None
             if t in P.at and P.at[t].fn:
                 g = P.at[t]; callee = s.frame(t); mine = s.used(g)
                 for q, a in enumerate(args):
-                    if 4 + 2 * q in mine and a is not None and a != 'ds': s.link(a, s.cell(callee, 4 + 2 * q))
+                    if P.args + 2 * q in mine and a is not None and a != 'ds': s.link(a, s.cell(callee, P.args + 2 * q))
                 if g.pascal: del stack[max(0, len(stack) - g.pascal // 2):]
             elif name: s.library(f, name, args, ip)
             if fc == FC.INDIRECT_CALL: s.calls.append((cell if kind(0) == OpKind.MEMORY else val(reg(0)), args))
@@ -429,6 +430,7 @@ class Flow:
             if t in P.at:
                 for r in (R.AX, R.DX): regs[r] = Node(); s.link(regs[r], s.ret(t, r))
             return
+        if mn == M.PUSH and reg(0) == R.CS and after() is not None and after().flow_control == FC.CALL: return      # of `push cs; call near`
         if mn == M.PUSH:
             stack.append('ds' if reg(0) == R.DS else regs.get(reg(0)) if reg(0) in WORDS else cell if kind(0) == OpKind.MEMORY else imm())
             if len(stack) > 1 and stack[-2] == 'ds' and stack[-1] not in (None, 'ds'): s.mark(stack[-1], 'ptr', ip)
@@ -538,7 +540,7 @@ class Flow:
     def table(s, f, i, cell):
         """a call through an array in the initialised data: the functions the array has"""
         P = s.P; a = i.memory_displacement; S = 0 if i.memory_base == R.NONE else s.scales(f).get(i.ip, 1)
-        while P.user_data(a) and P.word(a) in P.at:
+        while P.user_data(a) and not P.far_code and P.word(a) in P.at:
             top(cell).kind = top(top(cell).kind); top(top(cell).kind).consts.append((P.dg + a, P.word(a)))
             if S < 2: break
             a += S
@@ -562,7 +564,7 @@ class Flow:
         of is no parameter: with va_start it is whatever comes after the last"""
         if not hasattr(s, '_used'): s._used = {}
         if g.start not in s._used:
-            s._used[g.start] = {i.memory_displacement for i, _ in g.code if i.mnemonic != M.LEA and i.memory_base == R.BP and 4 <= i.memory_displacement < TOP}
+            s._used[g.start] = {i.memory_displacement for i, _ in g.code if i.mnemonic != M.LEA and i.memory_base == R.BP and s.P.args <= i.memory_displacement < TOP}
         return s._used[g.start]
 
     def library(s, f, name, args, ip):
@@ -607,7 +609,7 @@ class Flow:
         next variable"""
         P = s.P; out = {}; starts = sorted({r.val for r in P.refs if r.space == 'data' and r.form == 'direct'})
         def good(o, k):
-            v = P.word(o); return k == 'fn' and (v in P.at or v in P.lib) or k == 'ptr' and P.c0_data <= v < P.bss_end
+            v = P.word(o); return k == 'fn' and not P.far_code and (v in P.at or v in P.lib) or k == 'ptr' and P.c0_data <= v < P.bss_end
         for off, n in sorted(top(s.dgroup).at.items()):
             k = [x for x in ('ptr', 'fn') if s.is_(n, x)]
             if len(k) != 1 or P.far_data and k[0] == 'ptr' and 'near' not in s.why(n) or not P.user_data(off) or not P.user_data(off + 1) or not good(off, k[0]): continue
@@ -635,7 +637,7 @@ def unsettled(P):
     for d in P.doubts:
         v, f = d['val'], d['fn']
         if d['kind'] != 'address or number' or f is None or d['taken'] != 'number' or d.get('num') or not d['why'].startswith(('nothing', 'used as', 'the sum')): continue
-        if v not in P.at:
+        if P.far_code or v not in P.at:
             i = next(i for i, c in P.at[f].code if i.ip <= d['at'] < i.ip + i.len)
             if v in known or P.user_data(v) and P.inside_text(v): continue
             if not near and i.mnemonic not in (M.CMP, M.SUB): continue
@@ -667,7 +669,7 @@ def settle(P):
             if d['kind'] != 'address or number' or d['fn'] is None or d['taken'] != 'number': continue
             k, ip = F.what(d['at'])
             if k is None: continue
-            v = d['val']; space = 'code' if k == 'fn' and (v in P.at or v in P.lib) else 'data' if k == 'ptr' and P.c0_data <= v <= P.bss_end else None
+            v = d['val']; space = 'code' if k == 'fn' and not P.far_code and (v in P.at or v in P.lib) else 'data' if k == 'ptr' and P.c0_data <= v <= P.bss_end else None
             if space and F.mixed(d['at']): P.as_address(d, space, False, MIXED); more += 1
             elif space:
                 P.as_address(d, space, True, f'the same value is {"called" if k == "fn" else "used as a pointer"} at {ip:04X}'); more += 1

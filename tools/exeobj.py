@@ -1,4 +1,4 @@
-"""From a stripped small- or compact-model Turbo C++ 1.01 EXE to the objects it was linked from: one
+"""From a stripped small-, compact- or large-model Turbo C++ 1.01 EXE to the objects it was linked from: one
 OBJ for each module found, with the module's functions, data, fixups and names, as a decompiler
 that works from objects wants them (tools/exe2c.py joins the two).
 
@@ -30,6 +30,7 @@ addresses   a relocation marks a segment, never an offset. The offset of a direc
             push ax`). In near data it is seen by its use: what the constant is loaded into is
             used as a pointer, or passed where the callee, or the toolchain's header, has one, and
             when that does not tell, by where the value goes in the whole program (typeflow.py).
+floats      tcfloat.py: the emulator's interrupts back to the 8087's instructions, and the constants.
 strings     the compiler puts a file's strings after all its initialised variables, end to end, in
             the order the file has them. So strings come in the order of the functions using them,
             and a variable between two strings means two files.
@@ -39,21 +40,24 @@ modules     besides that: a switch is a file's, so two functions that show diffe
 Names: _sub_1XXXX and _g_XXXX (capitals and no underscore for a pascal function), the library's own
 where it is the library's. A string has no name, nor have the values a local array begins with.
 
-Limits: one code segment for all the C files (small, compact), near calls. Two files side by side
-with the same switches, no strings and no variable between them are taken for one."""
+In the large model each file has a code segment, and what follows from that is in farcode.py.
+
+Limits: no medium or huge model. In small and compact two files side by side with the same switches, no
+strings and no variable between them are taken for one."""
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, omf, fixups as omffix, rebuild
+import config, omf, fixups as omffix, rebuild, tcfloat
+from farcode import FarCode
 from cfunc import Fn, NotRead, WORD
-from context_omf import make_record, index
+import objwrite
 from iced_x86 import Decoder, Code, FlowControl, Mnemonic as M, OpKind, Register as R
 
 FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words')
+RULES = ('float', 'constants', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words')
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -85,15 +89,15 @@ class Module:
         s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''
 
 
-class Program:
+class Program(FarCode):
     def __init__(s, path, out=None, listing=True, rules=RULES):
         s.r = rebuild.Rebuild(path); s.cfg = s.r.cfg; s.rules = rules
         s.out = os.path.abspath(out) if out else os.path.join(s.r.root, s.cfg.build, 'objects')
         s.r.out = s.out; s.r.dcfg_path = os.path.join(s.out, 'exhume.toml')
         s.use_listing = listing and bool(s.cfg.raw.get('binary', {}).get('listing')) and os.path.exists(s.cfg.listing or '')
         m = re.search(r'-m([tsmclh])', s.cfg.c_opts); s.model = m.group(1) if m else 's'
-        if s.model not in 'sc': sys.exit(f'exeobj: the {s.model} model is not handled: small and compact only')
-        s.far_data = s.model == 'c'
+        if s.model not in 'scl': sys.exit(f'exeobj: the {s.model} model is not handled: small, compact and large only')
+        s.far_data = s.model in 'cl'; s.far_code = s.model == 'l'
         s.doubts = []; s.trial = {}
 
     # ================================================================ the EXE and the library
@@ -101,15 +105,36 @@ class Program:
         if fresh and os.path.exists(s.out): shutil.rmtree(s.out)
         os.makedirs(s.out, exist_ok=True)
         if s.cfg.dgroup_para is None: s.find_dgroup()
-        s.r.write_config(); s.r.exe_facts(); s.r.tool('mapsmall.py')
+        s.r.write_config(); s.r.exe_facts()
         s.image = s.r.image; s.dg = s.r.dgroup * 16; s.rel = s.r.rel
         # the segments a relocation names above _TEXT: _TEXT ends at the first
-        s.text_end = s.r.seg_end(0)
+        s.text_end = s.r.seg_end(0); s.find_segments(); s.restore(); s.map()
         s.base = 0x10000; s.procs = {}
         if s.use_listing:
             import listing
             s.lst = listing.walk(config.Config(s.r.dcfg_path)); s.base = s.lst.base; s.procs = s.lst.procs
         s.library(); s.headers()
+
+    def restore(s):
+        """the instructions of the 8087 as the compiler wrote them; s.fp {place: name}: their fixups"""
+        s.fp = {}; end = s.text_end
+        if 'float' not in s.rules: return
+        seeds = [0] + [m.start() for m in re.finditer(b'\x55\x8b\xec', s.image[:end])]
+        old = s.image; s.image, s.fp = tcfloat.restore(s.image, seeds, end, s.near)
+        # linked with FP87.LIB the bytes are the compiler's own; verify.py has to know which it was
+        own = sum(s.image[a:a + 2] == old[a:a + 2] for a in s.fp)
+        if own * 2 > len(s.fp) and 'fpu' not in s.cfg.raw.get('toolchain', {}): s.cfg.raw['toolchain']['fpu'] = '8087'; s.r.write_config()
+
+    def map(s):
+        """mapsmall.py's functions and library modules, from the EXE as the compiler wrote its code:
+        what the emulator's interrupts leave of an instruction reads as another"""
+        if not s.fp: s.r.tool('mapsmall.py'); return
+        e = s.cfg.exe; old = s.r.dcfg_path; exe = os.path.join(s.out, 'map', 'WAIT.EXE'); toml = os.path.join(s.out, 'map', 'exhume.toml')
+        open(exe, 'wb').write(e[:s.r.hdr] + s.image + e[s.r.hdr + len(s.image):])
+        c = open(old).read(); was = 'exe = ' + json.dumps(json.loads(re.search(r'^exe = (.*)$', c, re.M).group(1)))
+        open(toml, 'w').write(c.replace(was, 'exe = ' + json.dumps(exe))); s.r.dcfg_path = toml
+        try: s.r.tool('mapsmall.py')
+        finally: s.r.dcfg_path = old
 
     def find_dgroup(s):
         """C0 begins with `mov dx,DGROUP`"""
@@ -125,6 +150,8 @@ class Program:
         for n, (sg, a) in o['pubs'].items():
             if sg == ci: code.setdefault(off + a, []).append(n)
         for f in o['fixups']:
+            if f['seg'] == ci and f['loc'] == 3 and f['target'][0] == 2 and s.far_code:
+                a = off + f['off']; code.setdefault((w16(s.image, a + 2) * 16 + w16(s.image, a) - w16(o['data'][ci], f['off']) - f['disp']), []).append(o['ext'][f['target'][1]]); continue
             if f['seg'] != ci or f['loc'] not in (1, 5): continue
             at = off + f['off']; held = w16(o['data'][ci], f['off']); v = w16(s.image, at); m, t = f['target']
             if not f['rel']: v = (v + f['off'] + 2 + off) & 0xFFFF
@@ -149,7 +176,9 @@ class Program:
 
     def library(s):
         s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set()
-        for off, size, what, objb in s.r.library_modules(): s.place(off, what, objb)
+        end = s.segments[1][0] if s.far_code and len(s.segments) > 1 else s.text_end
+        for off, size, what, objb in s.r.library_modules():
+            if off + size <= end or not s.far_code: s.place(off, what, objb)
         s.found_by = {'mapsmall': len(s.libmods)}
         # the variables every module of the C and mathematics libraries defines
         holds = {}
@@ -163,7 +192,8 @@ class Program:
                 p = ((end + page - 1) // page) * page
         # an address with several names: the one the compiler calls a helper by (N_ in near code),
         # then the shortest
-        def key(n): return (not n.startswith('N_'), not n.endswith('@'), len(n), n)
+        helper = 'F_' if s.far_code else 'N_'
+        def key(n): return (not n.startswith(helper), not n.endswith('@'), len(n), n)
         s.lib = {a: min(ns, key=key) for a, ns in s.libcode.items()}
         s.libspans = sorted((a, a + v[0]) for a, v in s.libmods.items())
         # the library's variables: a name one module uses gives the place of the module that defines
@@ -244,7 +274,7 @@ class Program:
 
     def prototype(s, n): return s.proto.get(n.lstrip('_')) or s.proto.get(n[1:]) or ()
     def result(s, n): return s.gives.get(n.lstrip('_')) or s.gives.get(n[1:])
-    def width(s, a): return 4 if a == 'long' or a == 'ptr' and s.far_data else 2
+    def width(s, a): return 4 if a == 'long' or a == 'ptr' and s.far_data or a == 'fn' and s.far_code else 2
 
     # ================================================================ the functions
     def frame(s, a): return s.image[a:a + 3] in (b'\x55\x8b\xec', b'\x55\x89\xe5') or s.image[a:a + 1] == b'\xc8'
@@ -258,8 +288,8 @@ class Program:
     def find(s):
         img = s.image; inlib = lambda a: any(x <= a < y for x, y in s.libspans)
         rows = [l.split('\t') for l in open(os.path.join(s.out, 'map', 'functions.tsv')) if l.strip() and l[0] != '#']
-        starts = sorted(a for a in {int(f[0], 16) for f in rows} | set(s.procs) if a < s.text_end and not inlib(a))
-        bounds = sorted(set(starts) | {x for x, _ in s.libspans} | {s.text_end})
+        starts = sorted(a for a in ({int(f[0], 16) for f in rows} | set(s.procs) if not s.far_code else s.seeds()) if a < s.text_end and not inlib(a))
+        bounds = sorted(set(starts) | s.known_starts() | {x for x, _ in s.libspans} | {s.text_end})
         # a start without a frame that the code before it runs or jumps into is a label
         for a in list(starts):
             if a not in starts or not s.frame(a): continue
@@ -298,6 +328,7 @@ class Program:
                 or (f.fn and p and side(p, f) and order[i].framed and i >= 0)
             (keep if ok else s.others).append(f)
         s.fns = keep; s.at = {f.start: f for f in keep}
+        if s.far_code: s.first_bytes()
         for f in keep: s.sweep(f)
         for f in keep:
             f.name = f'SUB_{s.base + f.start:X}' if f.pascal else f'_sub_{s.base + f.start:X}'
@@ -318,16 +349,17 @@ class Program:
 
     # ================================================================ addresses and numbers
     def refs_of_code(s):
-        s.refs = []; s.cls = {}; s.values = {}
+        s.refs = []; s.cls = {}; s.values = {}; s.far_segments()
         for f in s.fns:
             if f.fn: s.classes(f)
         if 'use' in s.rules: s.params()
+        s.ins = {i.ip: i for f in s.fns for i, _ in f.code}
         for f in s.fns: s.fn_refs(f)
         # what a stack check compares SP with has one name for the compiler
         for f in s.fns:
             for i, c in f.code[:12]:
                 if i.mnemonic == M.CMP and i.op0_kind == OpKind.MEMORY and i.op1_kind == OpKind.REGISTER and i.op1_register == R.SP and i.memory_base == R.NONE:
-                    s.libdata[i.memory_displacement] = {'s': '___brklvl', 'c': '__stklen'}[s.model]; break
+                    s.libdata[i.memory_displacement] = {'s': '___brklvl', 'c': '__stklen', 'l': '__stklen'}[s.model]; break
         s.sure = {r.val for r in s.refs if r.space == 'data' and r.sure}
         for f, i, at, v, form in s.pending:
             if form == 'indexed': s.decide(f, i, at, v, form)
@@ -351,10 +383,13 @@ class Program:
             for j, t in f.fn.tabat.items():
                 for k, v in enumerate(f.fn.tables[j]): add(Ref(t + 2 * k, v, 'code', 'table', True, 'switch table', f.start))
                 if j in f.fn.search: tables[f.fn.search[j][0]] = f.fn.search[j][1]
+        half = s.halves_of(f); es = s.through_es(f); org = s.origin(f.start)
         for n, (i, c) in enumerate(f.code):
             fc = i.flow_control
             if fc == FC.CALL and i.op0_kind == OpKind.NEAR_BRANCH16:
-                add(Ref(i.ip + i.len - 2, i.near_branch_target, 'code', 'call', True, 'call', f.start, i.ip)); continue
+                add(Ref(i.ip + i.len - 2, s.near(i), 'code', 'call', True, 'call', f.start, i.ip)); continue
+            if fc == FC.CALL and i.op0_kind == OpKind.FAR_BRANCH16 and (s.callee(i) in s.at or s.callee(i) in s.lib):
+                add(Ref(i.ip + 1, s.callee(i), 'code', 'call', True, 'far call', f.start, i.ip, loc=3)); continue
             if fc == FC.CALL and i.op0_kind == OpKind.FAR_BRANCH16:
                 add(Ref(i.ip + 1, i.far_branch_selector * 16 + i.far_branch16, 'far', 'call', True, 'far call', f.start, i.ip, loc=3, add=i.far_branch_selector)); continue
             if fc in BRANCH or i.mnemonic in (M.LOOP, M.JCXZ): continue
@@ -362,7 +397,8 @@ class Program:
                 at = i.ip + c.displacement_offset; v = i.memory_displacement & 0xFFFF; reg = (i.memory_base, i.memory_index)
                 size = i.memory_size
                 if at in s.rel: add(Ref(at, v, 'seg', 'seg', True, 'relocated', f.start, i.ip, loc=2))
-                elif i.memory_segment == R.CS: add(Ref(at, v, 'code', 'cs', i.ip in (f.fn.tabat if f.fn else ()) and i.ip not in f.fn.search, 'code segment operand', f.start, i.ip)) if not (f.fn and i.ip in f.fn.search) else None
+                elif at in es: add(Ref(at, v, 'fardata', 'operand', True, 'through the segment of a far variable', f.start, i.ip, s.msize(i), add=es[at]))
+                elif i.memory_segment == R.CS: add(Ref(at, v + org, 'code', 'cs', i.ip in (f.fn.tabat if f.fn else ()) and i.ip not in f.fn.search, 'code segment operand', f.start, i.ip)) if not (f.fn and i.ip in f.fn.search) else None
                 elif s.in_ds(i):
                     if reg == (R.NONE, R.NONE): add(Ref(at, v, 'data', 'direct', True, 'direct operand', f.start, i.ip, s.msize(i)))
                     elif R.BP in reg: pass
@@ -371,8 +407,11 @@ class Program:
                     else: s.pending.append((f, n, at, v, 'indexed'))
             if c.has_immediate and c.immediate_size == 2:
                 at = i.ip + c.immediate_offset; v = i.immediate(i.op_count - 1) & 0xFFFF
-                if at in s.rel: add(Ref(at, v, 'seg', 'seg', True, 'relocated', f.start, i.ip, loc=2))
-                elif i.ip in tables: add(Ref(at, v, 'code', 'table', True, 'search table', f.start, i.ip))
+                if at in s.rel:
+                    add(Ref(at, v, 'seg', 'seg', True, 'relocated', f.start, i.ip, loc=2))
+                elif at in half: add(Ref(at, half[at] * 16 + v, 'code', 'imm', True, 'the offset of a far address', f.start, i.ip, add=half[at]) if half[at] not in s.far_vars else Ref(at, v, 'fardata', 'imm', True, 'the offset of a far address', f.start, i.ip, add=half[at]))
+                elif i.ip in tables: add(Ref(at, v + org, 'code', 'table', True, 'search table', f.start, i.ip))
+                elif s.far_code and org + v in s.at and s.with_ds(f, n, i, R.CS): add(Ref(at, org + v, 'code', 'imm', True, 'the offset of a function of the file: its segment is CS', f.start, i.ip))
                 elif fc in (FC.RETURN,) or i.mnemonic in (M.ENTER,): pass
                 elif i.op_count > 1 and i.op0_kind == OpKind.REGISTER and i.op0_register == R.SP: pass
                 else: s.pending.append((f, n, at, v, 'imm'))
@@ -445,13 +484,14 @@ class Program:
         k = 0; depth = 0
         for q in range(m + 1, min(m + 60, len(f.code))):
             i, c = f.code[q]; fc = i.flow_control
+            if i.mnemonic == M.PUSH and i.op0_register == R.CS and q + 1 < len(f.code) and f.code[q + 1][0].flow_control == FC.CALL: continue
             if i.mnemonic == M.PUSH: k += 2
             elif i.mnemonic == M.POP: k -= 2
             elif fc in (FC.CALL, FC.INDIRECT_CALL):
                 n = s.dropped(f, q)
                 if n is None: return 'any'
                 if k < n or n == 0 and k == 0:
-                    t = i.near_branch_target if fc == FC.CALL and i.op0_kind == OpKind.NEAR_BRANCH16 else None
+                    t = s.callee(i)
                     return ('arg', t, k)
                 k -= n
             elif fc in (FC.UNCONDITIONAL_BRANCH, FC.RETURN): return 'any'
@@ -461,7 +501,7 @@ class Program:
     def dropped(s, f, q):
         """bytes the caller drops after the call (or the callee, a pascal one)"""
         i = f.code[q][0]
-        g = s.at.get(i.near_branch_target) if i.op0_kind == OpKind.NEAR_BRANCH16 else None
+        g = s.at.get(s.callee(i))
         if g and g.pascal: return g.pascal
         n = 0; p = q + 1
         while p < len(f.code):
@@ -470,7 +510,7 @@ class Program:
             elif j.mnemonic == M.POP and j.op0_kind == OpKind.REGISTER and j.op0_register == R.CX: n += 2
             elif j.mnemonic == M.ADD and j.op0_kind == OpKind.REGISTER and j.op0_register == R.SP: return n + (j.immediate(1) & 0xFFFF)
             elif j.flow_control == FC.UNCONDITIONAL_BRANCH and not n:
-                p = next((k for k, (x, _) in enumerate(f.code) if x.ip == j.near_branch_target), len(f.code)); continue
+                p = next((k for k, (x, _) in enumerate(f.code) if x.ip == s.near(j)), len(f.code)); continue
             else: break
             p += 1
         return n
@@ -493,7 +533,7 @@ class Program:
                 return None
             g = s.at.get(t)
             if g is None or not g.fn: return None
-            return s.uses((t, 4 + k) if not g.pascal else (t, 4 + g.pascal - 2 - k) if False else (t, 4 + k), seen)
+            return s.uses((t, s.args + k), seen)
         if u[0] == 'ret': return s.uses(u, seen)
         if u[0] == 'slot': return s.uses(u[1:], seen)
         if u[0] == 'reg': return s.uses((u[1], u[2]), seen)
@@ -511,10 +551,10 @@ class Program:
                 if i.flow_control == FC.INDIRECT_CALL and i.op0_kind == OpKind.MEMORY:
                     k = s.slot(f, i)
                     if k: s.cls.setdefault(k, set()).add('fn')
-                if i.flow_control == FC.CALL and i.op0_kind == OpKind.NEAR_BRANCH16 and i.near_branch_target in s.at:
+                if s.callee(i) in s.at:
                     q = n + 1                                  # past the instructions that drop the arguments
                     while q < len(f.code) and (f.code[q][0].op_count and f.code[q][0].op0_kind == OpKind.REGISTER and f.code[q][0].op0_register in (R.SP, R.CX) and f.code[q][0].mnemonic in (M.ADD, M.INC, M.POP)): q += 1
-                    s.cls.setdefault(('ret', i.near_branch_target), set()).update(s.track(f, q - 1, R.AX))
+                    s.cls.setdefault(('ret', s.callee(i)), set()).update(s.track(f, q - 1, R.AX))
                 if i.mnemonic == M.PUSH and i.op0_kind == OpKind.REGISTER and i.op0_register in (R.SI, R.DI):
                     s.cls.setdefault((f.start, i.op0_register), set()).add(s.argument(f, n))
                 # a slot pushed as it is
@@ -541,13 +581,13 @@ class Program:
     @staticmethod
     def printable(c): return 32 <= c < 127 or c in (9, 10, 13)
 
-    def with_ds(s, f, n, i):
+    def with_ds(s, f, n, i, DS=R.DS):
         """is the constant of instruction n the offset of a far pointer whose segment is DS?"""
         def ds(j):
-            return j.op_count and any(j.op_kind(k) == OpKind.REGISTER and j.op_register(k) == R.DS for k in range(j.op_count)) and j.mnemonic in (M.PUSH, M.MOV)
+            return j.op_count and any(j.op_kind(k) == OpKind.REGISTER and j.op_register(k) == DS for k in range(j.op_count)) and j.mnemonic in (M.PUSH, M.MOV)
         C = f.code; J = lambda k: C[k][0] if 0 <= k < len(C) else None
         a, b = J(n - 1), J(n + 1)
-        if b is not None and b.flow_control == FC.UNCONDITIONAL_BRANCH: b = next((x for x, _ in C if x.ip == b.near_branch_target), None)     # a tail the compiler shares
+        if b is not None and b.flow_control == FC.UNCONDITIONAL_BRANCH: b = next((x for x, _ in C if x.ip == s.near(b)), None)     # a tail the compiler shares
         if i.mnemonic == M.MOV and i.op0_kind == OpKind.MEMORY:
             # mov [x],imm; mov [x+2],ds
             after = []; q = n + 1
@@ -555,7 +595,7 @@ class Program:
                 j = J(q)
                 if j is None or j.flow_control not in (FC.NEXT, FC.UNCONDITIONAL_BRANCH): break
                 if j.flow_control == FC.NEXT: after.append(j); q += 1
-                else: q = next((k for k, (x, _) in enumerate(C) if x.ip == j.near_branch_target), len(C))
+                else: q = next((k for k, (x, _) in enumerate(C) if x.ip == s.near(j)), len(C))
             for j in after[:2] + [J(n - 1)]:
                 if j is not None and ds(j) and j.mnemonic == M.MOV and j.op0_kind == OpKind.MEMORY and j.memory_base == i.memory_base and j.memory_index == i.memory_index \
                         and (j.memory_displacement - i.memory_displacement) & 0xFFFF == 2: return True
@@ -579,7 +619,7 @@ class Program:
             if j.mnemonic == M.MOV and j.op0_kind == OpKind.MEMORY and (reg(j, 1) == r or ds(j)):
                 o = k if stored is None else stored
                 for x in (o, k):
-                    if x is not None and x.mnemonic == M.MOV and x.op0_kind == OpKind.MEMORY and {reg(j, 1), reg(x, 1)} == {r, R.DS} and x.memory_base == j.memory_base \
+                    if x is not None and x.mnemonic == M.MOV and x.op0_kind == OpKind.MEMORY and {reg(j, 1), reg(x, 1)} == {r, DS} and x.memory_base == j.memory_base \
                             and abs(((x.memory_displacement - j.memory_displacement + 0x8000) & 0xFFFF) - 0x8000) == 2: return True
                 if reg(j, 1) == r: return False
                 stored = j
@@ -591,7 +631,7 @@ class Program:
         initialised local array or structure is copied from its values, which have no name"""
         for q in range(n + 1, min(n + 4, len(f.code))):
             i = f.code[q][0]
-            if i.flow_control == FC.CALL and (s.lib.get(i.near_branch_target) or '').endswith('SCOPY@'):
+            if i.flow_control == FC.CALL and (s.lib.get(s.callee(i)) or '').endswith('SCOPY@'):
                 j = f.code[q - 1][0]; return j.immediate(1) if j.mnemonic == M.MOV and j.op0_register == R.CX else 0
         return 0
 
@@ -600,7 +640,7 @@ class Program:
         i, c = f.code[n]; ip = i.ip; add = lambda space, sure, why: s.decided.append(Ref(at, v, space, form, sure, why, f.start, ip, s.msize(i) if form == 'indexed' else 0))
         def doubt(what, why): s.doubts.append(dict(at=at, fn=f.start, val=v, kind='address or number', taken=what, why=why))
         data = s.mine(v) or s.lib_place(v) is not None and v < s.bss_end and v >= s.c0_data
-        code = v in s.at or v in s.lib
+        code = not s.far_code and (v in s.at or v in s.lib)          # far addresses of code have a segment beside them
         if form == 'indexed':
             r = i.memory_index if i.memory_index != R.NONE else i.memory_base; u = s.uses((f.start, r)) if r in (R.SI, R.DI) else None
             if r == R.BX: u = s.made(f, n)
@@ -660,7 +700,7 @@ class Program:
         for q in range(n - 1, max(-1, n - 16), -1):
             if reg in (R.SI, R.DI): return 'ptr' if wide else s.uses((f.start, reg))
             i = f.code[q][0]; one = i.op_count and i.op0_kind == OpKind.REGISTER
-            if i.flow_control in (FC.CALL, FC.INDIRECT_CALL) and reg in WORD: return s.uses(('ret', i.near_branch_target)) if reg == R.AX and i.flow_control == FC.CALL else None
+            if i.flow_control in (FC.CALL, FC.INDIRECT_CALL) and reg in WORD: return s.uses(('ret', s.callee(i))) if reg == R.AX and i.flow_control == FC.CALL else None
             if i.mnemonic in (M.IMUL, M.MUL) and reg == R.AX: return 'idx'
             if not one or i.op0_register not in WORD: continue
             if i.op0_register != reg: continue
@@ -706,7 +746,7 @@ class Program:
     def lonely(s):
         """a function nothing calls has its address taken somewhere, or is never used: the constant
         equal to its start is that address"""
-        if 'lonely' not in s.rules: return
+        if 'lonely' not in s.rules or s.far_code: return
         called = {r.val for r in s.refs if r.space == 'code' and r.fn is not None and r.form != 'table'}
         for d in s.doubts:
             if d['kind'] == 'address or number' and d['taken'] == 'number' and d['val'] in s.at and d['val'] not in called and 'nothing shows' in d['why']:
@@ -724,7 +764,7 @@ class Program:
             if not s.user_data(o): continue
             t = w16(s.ds, o - 2)
             if v == s.r.dgroup: s.dref.append(Ref(s.dg + o - 2, t, 'data', 'pointer', True, 'far pointer', loc=3))
-            else: s.dref.append(Ref(s.dg + o - 2, v * 16 + t, 'far', 'pointer', True, 'far pointer', loc=3, add=v))
+            else: s.dref.append(Ref(s.dg + o - 2, t if v in s.far_vars else v * 16 + t, 'fardata' if v in s.far_vars else 'code' if s.far_code and (v * 16 + t in s.at or v * 16 + t in s.lib) else 'far', 'pointer', True, 'far pointer', loc=3, add=v))
         if 'data' not in s.rules: return
         used = {r.val for r in s.refs if r.space == 'data'}; taken = {r.at - s.dg + k for r in s.dref for k in range(4)}
         flow = s.flow.words() if 'words' in s.rules and 'flow' in s.rules else {}      # words that code follows or calls
@@ -736,14 +776,14 @@ class Program:
         for o in range(s.c0_data + (s.c0_data & 1), s.lib_data - 1, 2):
             if o in taken: continue
             v = w16(s.ds, o)
-            if v in s.at and v >= 0x100: cand[o] = 'code'
+            if not s.far_code and v in s.at and v >= 0x100: cand[o] = 'code'
             elif not s.far_data and s.user_data(v) and v > o and s.text(v) > 1 and (s.ds[v - 1] == 0 or v in used): cand[o] = 'data'
         # a word that is a function's start, alone in the data: a pointer in a structure, or chance.
         # A function that no code calls or points to has its address there, or it would not be in the
         # program's use. For the others: pointers are at the starts exactly, and what is there by
         # chance (pictures, sound) is as often a few bytes away; so twice at least, and more often
         # than the sixteen values around it together
-        if 'lonely' in s.rules:
+        if 'lonely' in s.rules and not s.far_code:
             known = {r.val for r in s.refs + s.dref if r.space == 'code' and r.form != 'table'}; many = Counter(); near = {}
             intext = {o for a, n in texts.items() for o in range(a, a + n)}
             for o in range(s.c0_data, s.lib_data - 1):
@@ -788,8 +828,13 @@ class Program:
         point = defaultdict(list)
         for r in s.refs + s.dref:
             if r.space == 'data' and r.form in ('imm', 'pointer') and s.mine(r.val): point[r.val].append(r)
-        s.vars = set(direct); s.strings = {}; s.owner = {}
+        # the compiler keeps a source's floating constants among its strings, in the order of their
+        # first use and one copy of equal ones for the file
+        num = tcfloat.constants(s) if 'constants' in s.rules else {}; direct -= set(num); users = defaultdict(set)
+        s.vars = set(direct); s.strings = {}; s.owner = {}; s.consts = {}; s.shared = {}; s.maybe = set(); s.odd = set(); s.sizes = {}
         order = {f.start: k for k, f in enumerate(s.fns)}
+        for r in s.refs:
+            if r.space == 'data' and r.val in num: users[r.val].add(order[r.fn])
         cand = []
         for v, rs in sorted(point.items()):
             t = s.text(v) if s.user_data(v) else 0
@@ -797,11 +842,11 @@ class Program:
             # a direct operand inside it: an array
             if v in direct or not t or any(v < x < v + t for x in direct): s.vars.add(v); continue
             fs = [order[r.fn] for r in rs if r.fn is not None]
-            nxt = min([x for x in direct if x > v] + [x for x in point if x > v] + [s.lib_data])
+            nxt = min([x for x in direct if x > v] + [x for x in point if x > v] + [x for x in num if x > v] + [s.lib_data])
             if not s.all_text(v, nxt): s.vars.add(v); s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken='variable', why='a text, but what follows it is none')); continue
             cand.append((v, t, fs, len(rs)))
         # the longest run in which functions do not go back
-        lnd = []; seq = [(v, t, min(fs)) for v, t, fs, n in cand if fs]
+        seq = sorted([(v, t, min(fs)) for v, t, fs, n in cand if fs] + [(v, n, min(users[v])) for v, n in num.items()])
         best = []; prev = []
         for k, (v, t, f) in enumerate(seq):
             lo = bisect.bisect_right([b[0] for b in best], f)
@@ -810,6 +855,7 @@ class Program:
             else: best[lo] = (f, k)
         k = best[-1][1] if best else None; ok = set()
         while k is not None: ok.add(seq[k][0]); k = prev[k]
+        s.numbers(num, ok, users, {v: t for v, t, fs, n in cand if v in ok and len(set(fs)) == 1})
         for v, t, fs, n in cand:
             doubt = lambda what, why: s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken=what, why=why))
             if fs and v not in ok: s.vars.add(v); doubt('variable', 'a text, but not in the order of the functions'); continue
@@ -817,14 +863,67 @@ class Program:
             s.strings[v] = t
             s.owner[v] = min(fs) if fs else None
             if n > 1: doubt('string', 'a text used more than once by a function')
+        if 'pool' in s.rules: s.pool(point, order)
         # a text right before a variable's place, with no string before it since the last variable, is
         # the last variable or the first string: nothing tells them apart
-        vs = sorted(s.vars);
+        vs = sorted(s.vars); pool = sorted([*s.strings, *s.consts])
         for v in sorted(s.strings):
-            p = max([x for x in vs if x < v], default=None); q = [x for x in s.strings if p is not None and p < x < v]
+            p = max([x for x in vs if x < v], default=None); q = [x for x in pool if p is not None and p < x < v]
             if p is not None and not q and s.user_data(p):
                 s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken='string', why='the first text after a variable: an array of characters would look the same'))
         s.pair_up()
+
+    def pool(s, point, order):
+        """strings that do not read as text, or that code reads a letter of (`"ab"[0]`), into s.strings and
+        s.odd (they keep a name, for a decompiler sees no string in them). A file's variables come
+        before all its strings, and its _DATA begins at an even address. So what is only pointed to,
+        or read as a byte, is a string too
+
+        - between two strings that one function uses: they are of one file
+        - where a string ends at an odd address: no file begins there"""
+        byte = {r.val for r in s.refs if r.space == 'data' and r.form == 'direct' and r.size == 1 and s.reads(s.ins[r.ip])}
+        use = defaultdict(set); other = set()
+        for r in s.refs:
+            if r.space != 'data' or not s.user_data(r.val): continue
+            use[r.val].add(r.fn)
+            if not (r.form == 'imm' or r.val in byte and r.form == 'direct' and s.reads(s.ins[r.ip])): other.add(r.val)
+        other |= {r.val for r in s.dref if r.space == 'data'}
+        marks = sorted(set(s.vars) | set(s.strings) | set(s.consts) | set(s.values) | {s.lib_data}); go = True
+        while go:
+            go = False; by = defaultdict(list)
+            for v, o in s.owner.items():
+                if o is not None and v in s.strings: by[o].append(v)
+            for k, v in enumerate(marks[:-1]):
+                if v not in s.vars or v in other or len(use[v]) != 1 or not k: continue
+                n = marks[k + 1] - v; p = marks[k - 1]; f = order[next(iter(use[v]))]
+                if s.ds[v + n - 1] or n > 1 and s.ds[v] == 0: continue
+                if not (v & 1 and p in s.strings and p + s.strings[p] == v or any(min(L) < v < max(L) for L in by.values())): continue
+                s.vars.discard(v); s.strings[v] = n; s.owner[v] = f; s.odd.add(v); go = True
+
+    @staticmethod
+    def reads(i):
+        """does the instruction only read its memory operand?"""
+        return i.op_count > 1 and i.op1_kind == OpKind.MEMORY or i.mnemonic in (M.CMP, M.TEST, M.PUSH)
+
+    def numbers(s, num, ok, users, texts):
+        """which of the places num {address: size} are constants, into s.consts; the others are variables.
+        One is a constant when nothing in the program can change it: back from it there are only
+        others like it, down to a string (not the first after a variable) or to a variable that is
+        only read and written in its place. An array or a structure before it that something indexes
+        or points to could reach as far as it, and one after it could begin before it (`v[i + 1]`
+        has the address of v[1]): then it is taken for a variable. That a static nothing writes to
+        is not a constant does not show, and makes no difference"""
+        walked = {r.val for r in s.refs + s.dref if r.space == 'data' and (r.form != 'direct')}
+        good = {v: n for v, n in num.items() if v in ok}; sure = set(); starts = sorted(s.vars | set(good) | set(texts))
+        for v in sorted(good):
+            k = bisect.bisect_left(starts, v); p = starts[k - 1] if k else None; q = starts[k - 2] if k > 1 else None
+            n = next((x for x in starts[k:] if x not in good), None)
+            if n in s.vars and n in walked: continue
+            if p in texts and p + texts[p] == v and (q in texts or q in sure) or p in sure or p in s.vars and p not in walked and p not in num: sure.add(v)
+        for v in num:
+            if v in sure: s.consts[v] = num[v]; s.owner[v] = min(users[v]); s.shared[v] = max(users[v]); continue
+            s.sizes.update({v: num[v]} if v in ok else {})
+            s.vars.add(v); s.maybe.add(v); s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='constant or variable', taken='variable', why='a number only read, ' + ('but not in the order of the functions' if v not in ok else 'an array beside it could reach it')))
 
     def all_text(s, v, end):
         """is [v, end) of the data nothing but strings end to end (and what aligns the next file, or
@@ -876,7 +975,7 @@ class Program:
     def scales(s, f):
         """{instruction: what divides the value of its base register}, for the DS operands"""
         from math import gcd
-        out = {}; reg = {}; labels = {i.near_branch_target for i, _ in f.code if i.flow_control in BRANCH} | {x for t in f.fn.tables.values() for x in t}
+        out = {}; reg = {}; labels = {s.near(i) for i, _ in f.code if i.flow_control in BRANCH} | {x for t in f.fn.tables.values() for x in t}
         val = {}                                                      # registers that hold a constant
         for i, c in f.code:
             if i.ip in labels: reg, val = {}, {}
@@ -941,7 +1040,7 @@ class Program:
                 if f.framed: seen('N', f.fn.stkchk)
                 if not f.framed: seen('k', True)
                 elif not f.fn.frame and not f.fn.saved and not any(i.memory_base == R.BP for i in I): seen('k', False)
-            targets = {i.near_branch_target for i in I if i.flow_control in BRANCH} | {x for t in (f.fn.tables.values() if f.fn else ()) for x in t}
+            targets = {s.near(i) for i in I if i.flow_control in BRANCH} | {x for t in (f.fn.tables.values() if f.fn else ()) for x in t}
             for n, i in enumerate(I):
                 j = I[n + 1] if n + 1 < len(I) else None; k = I[n + 2] if n + 2 < len(I) else None
                 if i.flow_control in (FC.CALL, FC.INDIRECT_CALL) and j is not None:
@@ -951,7 +1050,7 @@ class Program:
                     elif j.mnemonic == M.ADD and reg(j, 0) == R.SP and j.immediate(1) == 4: seen('G', True)
                 # a jump to the next instruction, or code that nothing reaches: -O takes both out (it
                 # can leave a jump that nothing reaches)
-                if i.flow_control == FC.UNCONDITIONAL_BRANCH and (i.near_branch_target == i.next_ip or j is not None and j.ip not in targets and j.flow_control != FC.UNCONDITIONAL_BRANCH): seen('O', False)
+                if i.flow_control == FC.UNCONDITIONAL_BRANCH and (s.near(i) == i.next_ip or j is not None and j.ip not in targets and j.flow_control != FC.UNCONDITIONAL_BRANCH): seen('O', False)
             for x, c in f.signs.items():
                 if len(c) == 1: f.sw[x] = next(iter(c))
                 elif x == 'O': f.sw[x] = False                  # one is enough: -O leaves none
@@ -963,7 +1062,9 @@ class Program:
         first function of a new file; with the reason"""
         F = s.fns; out = []
         for k in range(1, len(F)):
-            if F[k].start - F[k - 1].end > 1: out.append((k, k, 'other code between'))
+            if s.far_code:
+                if s.para(F[k].start) != s.para(F[k - 1].start): out.append((k, k, 'a segment of its own'))
+            elif F[k].start - F[k - 1].end > 1: out.append((k, k, 'other code between'))
         for x in ('N', 'k', 'G'):
             last = None
             for k, f in enumerate(F):
@@ -971,7 +1072,7 @@ class Program:
                 if v is None: continue
                 if last is not None and last[1] != v: out.append((last[0] + 1, k, '-' + x + ('-' if x == 'k' else '')))
                 last = (k, v)
-        V = sorted(v for v in s.vars if s.user_data(v)); S = sorted((v, o) for v, o in s.owner.items() if o is not None)
+        V = sorted(v for v in s.vars - s.maybe if s.user_data(v)); S = sorted((v, o) for v, o in s.owner.items() if o is not None)
         for (a, f), (b, g) in zip(S, S[1:]):
             if g <= f: continue
             q = bisect.bisect_right(V, a)
@@ -1017,7 +1118,7 @@ class Program:
         best = [0.0] + [float('inf')] * n; frm = [0] * (n + 1)
         for b in range(1, n + 1):
             for a in range(b):
-                if reach[a] < b: continue
+                if reach[a] < b or s.far_code and a and s.para(F[a].start) == s.para(F[a - 1].start): continue
                 v = best[a] + min(p[b] - p[a] for p in pre) + (1 + 0.01 * cross[a] / top if a else 0)
                 if v < best[b] - 1e-9: best[b], frm[b] = v, a
         cuts = []; b = n
@@ -1064,12 +1165,14 @@ class Program:
             own.reverse(); p = lo
             for k, m in enumerate(s.mods):
                 nxt = next((items[q][0] for q in range(len(items)) if own[q] > k), hi) if k + 1 < n else hi
-                nxt = max(p, nxt & ~1); setattr(m, space, (p, nxt)); p = nxt
+                nxt = max(p, nxt & ~1)
+                if any(s.strings.get(v, 0) > nxt - v for v in range(max(0, nxt - 300), nxt)): nxt += 2       # not through a string: its file ends in it
+                setattr(m, space, (p, nxt)); p = nxt
 
     # ================================================================ names and objects
     def names(s):
         """the starts that have a name, and the name and offset of any address"""
-        s.starts = sorted(s.vars); s.count = Counter(); s.name_of = {}
+        s.starts = sorted(s.vars | s.odd); s.count = Counter(); s.name_of = {}
         for v in s.starts: s.name_of[v] = f'_g_{v:04X}'; s.given[f'_g_{v:04X}'] = f'DS:{v:04X}'
         for f in s.fns: s.func(f.start)
         for r in s.refs + s.dref:
@@ -1090,7 +1193,7 @@ class Program:
 
     def func(s, v):
         n = s.at[v].name if v in s.at else s.lib.get(v) or f'_sub_{s.base + v:X}'
-        s.given[n] = f'0000:{v:04X}'; return n
+        s.given[n] = s.where(v); return n
 
     def routine(s, r):
         """the name of a routine in another segment"""
@@ -1111,7 +1214,7 @@ class Program:
         only pointed to, by one function and once, in the order of the functions, and with another
         string between it and the variable before"""
         doubt = {d['val'] for d in s.doubts if d['kind'] == 'string or variable'}
-        return [v - m.data[0] for v in sorted(s.strings) if m.data[0] <= v < m.data[1] and v not in doubt]
+        return [v - m.data[0] for v in sorted(s.strings) if m.data[0] <= v < m.data[1] and v not in doubt and v not in s.odd]
 
     def write_strings(s, stem, m):
         with open(stem + '.strings', 'w') as o: o.write(''.join(f'{v}\n' for v in s.sure_strings(m)))
@@ -1163,15 +1266,18 @@ class Program:
             """(frame, (method, index), the value the bytes hold) for an address"""
             v = r.val
             if r.form == 'indexed' and v in s.early: return DS, (2, E(s.name_of[s.early[v]])), (v - s.early[v]) & 0xFFFF
+            if r.space == 'fardata': return CS, (2, E(s.far_name(r.add))), v
             if r.space == 'code':
                 if m.start <= v < m.end: return CS, (0, 1), v - m.start
                 return CS, (2, E(s.func(v))), 0
             if m.data[0] <= v < m.data[1]: return DS, (0, 2), v - m.data[0]
             if m.bss[0] <= v < m.bss[1]: return DS, (0, 3), v - m.bss[0]
-            if v in s.strings or v in s.values: return DS, (2, E(f'_g_{v:04X}')), 0
+            if v in s.strings or v in s.values or v in s.consts: return DS, (2, E(f'_g_{v:04X}')), 0
             n, o = s.var(v); return DS, (2, E(n)), o
         for r in refs:
             at = r.at - m.start
+            if r.space == 'code' and r.form == 'call' and r.loc == 3:
+                fr, t, held = target(r); fx[1][at] = (3, True, fr, t); struct.pack_into('<HH', text, at, held, 0); continue
             if r.space == 'code' and r.form == 'call':
                 if m.start <= r.val < m.end: struct.pack_into('<H', text, at, (r.val - r.at - 2) & 0xFFFF); continue
                 fx[1][at] = (1, False, CS, (2, E(s.func(r.val)))); struct.pack_into('<H', text, at, 0); continue
@@ -1179,7 +1285,11 @@ class Program:
                 fx[1][at] = (3, True, CS, (2, E(s.routine(r)))); struct.pack_into('<HH', text, at, 0, 0); continue
             if r.space == 'seg':
                 if r.val == s.r.dgroup: fx[1][at] = (2, True, DS, (1, 1))
-                else: fx[1][at] = (2, True, CS, (2, E(f'_seg_{r.val:04X}')))
+                elif r.val in s.far_vars: fx[1][at] = (2, True, CS, (2, E(s.far_name(r.val))))
+                else:
+                    # the segment half of a function's address: the function its offset half names
+                    q = min((x for x in refs if x.space == 'code' and x.form == 'imm' and x.add == r.val and abs(x.at - r.at) < 16), key=lambda x: abs(x.at - r.at), default=None)
+                    fx[1][at] = (2, True, CS, (0, 1) if q and m.start <= q.val < m.end else (2, E(s.func(q.val) if q else f'_seg_{r.val:04X}')))
                 struct.pack_into('<H', text, at, 0); continue
             fr, t, held = target(r); fx[1][at] = (1, True, fr, t); struct.pack_into('<H', text, at, held)
         for r in drefs:
@@ -1188,40 +1298,13 @@ class Program:
             if r.space == 'far': fx[2][at] = (3, True, CS, (2, E(s.routine(r)))); dat[at:at + 4] = bytes(4); continue
             fr, t, held = target(r); fx[2][at] = (r.loc, True, fr, t); struct.pack_into('<H', dat, at, held)
             if size == 4: dat[at + 2:at + 4] = b'\0\0'
+        for a, n in s.fp.items():
+            if m.start <= a < m.end: fx[1][a - m.start] = (1, True, (4, None), (2, E(n)))
         s.nfix += len(fx[1]) + len(fx[2])
-        # ---- the records
-        nm = lambda n: bytes([len(n)]) + n.encode('latin1')
-        out = [make_record(0x80, nm(m.name + '.C'))]
-        lnames = ['', '_TEXT', 'CODE', '_DATA', 'DATA', '_BSS', 'BSS', 'DGROUP']
-        out.append(make_record(0x96, b''.join(nm(n) for n in lnames)))
-        for align, n, sn, cn in ((1, len(text), 2, 3), (2, len(dat), 4, 5), (2, m.bss[1] - m.bss[0], 6, 7)):
-            out.append(make_record(0x98, bytes([align << 5 | 2 << 2]) + struct.pack('<H', n) + bytes([sn, cn, 1])))
-        out.append(make_record(0x9A, bytes([8, 0xFF, 2, 0xFF, 3])))
-        for k in range(0, len(ext), 20):
-            out.append(make_record(0x8C, b''.join(nm(n) + b'\0' for n in ext[k:k + 20])))
-        for grp, seg, lst in ((0, 1, [(f.name, f.start - m.start) for f in m.fns]),
-                              (1, 2, [(s.name_of[v], v - m.data[0]) for v in s.starts if m.data[0] <= v < m.data[1]]),
-                              (1, 3, [(s.name_of[v], v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])):
-            for k in range(0, len(lst), 20):
-                out.append(make_record(0x90, bytes([grp, seg]) + b''.join(nm(n) + struct.pack('<HB', a, 0) for n, a in lst[k:k + 20])))
-        for seg, b in ((1, text), (2, dat)):
-            p = 0; F = fx[seg]; size = {1: 2, 2: 2, 3: 4}
-            while p < len(b):
-                e = min(p + 1000, len(b))
-                for a in sorted(F):                      # no fixup across two records
-                    if a < e < a + size[F[a][0]]: e = a
-                out.append(make_record(0xA0, bytes([seg]) + struct.pack('<H', p) + bytes(b[p:e]))); body = b''
-                for a in sorted(F):
-                    if not p <= a < e: continue
-                    loc, rel, fr, t = F[a]; o = a - p
-                    body += bytes([0x80 | (0x40 if rel else 0) | loc << 2 | o >> 8, o & 0xFF, fr[0] << 4 | 4 | t[0]])
-                    if fr[1] is not None: body += index(fr[1])
-                    body += index(t[1])
-                    if len(body) > 900: out.append(make_record(0x9C, body)); body = b''
-                if body: out.append(make_record(0x9C, body))
-                p = e
-        out.append(make_record(0x8A, b'\0'))
-        return b''.join(out)
+        return objwrite.write(m.name + '.C', [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, '_DATA', 'DATA', dat), (2, '_BSS', 'BSS', m.bss[1] - m.bss[0])], [('DGROUP', [2, 3])], ext,
+                              [(0, 1, [(f.name, f.start - m.start) for f in m.fns]),
+                               (1, 2, [(s.name_of[v], v - m.data[0]) for v in s.starts if m.data[0] <= v < m.data[1]]),
+                               (1, 3, [(s.name_of[v], v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])], fx)
 
     # ================================================================ the tables
     def tables(s):
@@ -1244,12 +1327,13 @@ class Program:
                 n = s.count[v] + sum(s.count[x] for x in (v + 2,) if x in s.halves); one += n == 1
                 o.write(f'DS:{v:04X}\t{s.name_of[v]}\t{n}\tvariable\n')
             for v in sorted(s.values): o.write(f'DS:{v:04X}\t\t{s.count[v]}\tvalues of a local, {s.values[v]} bytes\n')
+            for v in sorted(s.consts): o.write(f'DS:{v:04X}\t\t{s.count[v]}\tconstant of {s.consts[v]} bytes\n')
             for v in sorted(s.strings): o.write(f'DS:{v:04X}\t\t{s.count[v]}\tstring of {s.strings[v]} bytes\n')
-            for f in s.fns: o.write(f'0000:{f.start:04X}\t{f.name}\t{sum(r.val == f.start and r.space == "code" and r.form != "table" for r in s.refs + s.dref)}\tfunction\n')
+            for f in s.fns: o.write(f'{s.where(f.start)}\t{f.name}\t{sum(r.val == f.start and r.space == "code" and r.form != "table" for r in s.refs + s.dref)}\tfunction\n')
         with W('doubts.tsv') as o:
             o.write('# where\tin function\tvalue\tthe doubt\ttaken for\twhy\n')
             for d in sorted(s.doubts, key=lambda d: (d['kind'], d['at'])):
-                w = f'DS:{d["at"] - s.dg:04X}' if d['at'] >= s.dg else f'0000:{d["at"]:04X}'
+                w = f'DS:{d["at"] - s.dg:04X}' if d['at'] >= s.dg else s.where(d['at'])
                 o.write(f'{w}\t{s.at[d["fn"]].name if d["fn"] is not None else ""}\t{d["val"]:04X}\t{d["kind"]}\t{d["taken"]}\t{d["why"]}\n')
         c = Counter((d['kind'], d['taken']) for d in s.doubts)
         sure = sum(len(s.sure_strings(m)) for m in s.mods)

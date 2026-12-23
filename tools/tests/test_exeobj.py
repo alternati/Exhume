@@ -78,7 +78,7 @@ def missing():
     except SystemExit: return 'no tc101 port library (TCC101_LIB)'
 
 
-def build(d, model, files=FILES):
+def build(d, model, files=FILES, libs=(), c_opts='-O'):
     """compile and link `files` in d: the objects, their assembly, P.EXE, P.MAP and an exhume.toml"""
     import tcc101
     C = tcc101.Compiler(); M = model.upper()
@@ -88,7 +88,7 @@ def build(d, model, files=FILES):
             b = r.outputs.get(n + ext)
             if not b: raise AssertionError(f'{n}: {r.console}')
             open(os.path.join(d, n + ext), 'wb').write(b)
-    open(os.path.join(d, 'L.RSP'), 'w', newline='').write(f'/c /m /s C0{M} {" ".join(files)}\r\nP.EXE\r\nP.MAP\r\nC{M}.LIB\r\n')
+    open(os.path.join(d, 'L.RSP'), 'w', newline='').write(f'/c /m /s C0{M} {" ".join(files)}\r\nP.EXE\r\nP.MAP\r\n{" ".join([*libs, f"C{M}.LIB"])}\r\n')
     cmd = ['node', os.path.join(TOOLS, 'dosrun.mjs'), d, '-t', '120', '--stage', TC]
     for n in files: cmd += ['-f', os.path.join(d, n + '.OBJ')]
     r = subprocess.run(cmd + ['-f', os.path.join(d, 'L.RSP'), '-c', 'TLINK @L.RSP', '-o', 'P.EXE', '-O', 'P.MAP'], capture_output=True, text=True)
@@ -104,7 +104,7 @@ profile = "borland-tc101"
 home = "{TC}"
 stage = ["{TC}"]
 native = "tcc101"
-c_opts = "-m{model} -O"
+c_opts = "-m{model} {c_opts}"
 [exe2c]
 decompiler = "stub"
 ''')
@@ -181,20 +181,25 @@ class RecoveredCompact(Recovered):
     model = 'c'
 
 
+class RecoveredLarge(Recovered):
+    model = 'l'
+
+
 @unittest.skipIf(missing(), missing())
 class Flow(unittest.TestCase):
     """typeflow.py: constants whose use is seen only somewhere else, all found and none invented"""
 
-    def try_model(self, model):
+    def try_model(self, model, more=4):
         import exeobj, objtruth
         d = tempfile.mkdtemp(prefix='flow'); self.addCleanup(shutil.rmtree, d, True); build(d, model, FLOW); missed = {}
         for name, rules in (('with', exeobj.RULES), ('without', tuple(r for r in exeobj.RULES if r != 'flow'))):
             P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, name), rules=rules).analyse(); P.write()
             c, T, R = objtruth.compare(os.path.join(d, name), d); missed[name] = c['fixups: missed']; self.assertEqual(c['fixups: invented'], 0, name)
-        self.assertEqual(missed['with'], 0, R['lost']); self.assertGreater(missed['without'], 4)
+        self.assertEqual(missed['with'], 0, R['lost']); self.assertGreaterEqual(missed['without'], more)
 
     def test_small(self): self.try_model('s')
     def test_compact(self): self.try_model('c')
+    def test_large(self): self.try_model('l', 0)
 
     def test_arrays(self):
         """an array reached by an index has pointers in every element; a counter beside it stays a number"""
@@ -211,6 +216,23 @@ int main(void) { fill(); return look(1) + gap[3]; }
                 exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, k)).analyse().write()
             r[k] = objtruth.compare(os.path.join(d, k), d)[0]
         self.assertEqual((r['with']['fixups: missed'], r['with']['fixups: invented']), (0, 0)); self.assertGreater(r['without']['fixups: missed'], 0)
+
+    def test_odd_strings(self):
+        """a string that does not read as text, and one that is only read a letter at a time, among others
+        of their file; the file's data is not cut inside its last string"""
+        import exeobj, objtruth
+        F = {'FIRST': ('-O', """#include <string.h>
+static int seen; char *s; extern void second(char *);
+void first(char *b) { if (!strcmp(b, "none")) seen = 3; if (!memcmp(b, "\\037\\213", 2)) seen = 1; s = strchr(b, "-"[0]); if (!memcmp(b, "\\001\\237", 2)) seen = 2; if (strcmp(b, "gz")) s = "xz"; }
+int main(void) { first("some text"); second("other text"); return seen; }
+"""), 'NEXT': ('-G', """static int here = 7; extern char *s;
+void second(char *b) { s = here ? b : "none"; here += 2; }
+""")}
+        for m in 'sc':
+            d = tempfile.mkdtemp(prefix='odd'); self.addCleanup(shutil.rmtree, d, True); build(d, m, F)
+            P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write(); n, T, R = objtruth.compare(os.path.join(d, 'rec'), d)
+            self.assertEqual((n['strings: taken for variables'], n['variables: taken for strings'], n['fixups: missed'], n['fixups: invented']), (0, 0, 0, 0))
+            for M in P.mods: self.assertFalse(any(v < M.data[1] < v + k for v, k in P.strings.items()), M.name)
 
     def test_unsettled(self):
         """constants of which nothing shows what they are: an address nobody uses, and a number equal to

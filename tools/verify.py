@@ -22,6 +22,10 @@ data at that DS offset. An assembly module need not define _DATA.
   which the linker assigns; those must be one per function.
 - References into this file's _DATA must agree on one base, and the _DATA bytes must equal
   the EXE's data segment at that base. References into _BSS must agree on one base.
+- Floating constants are the exception: the compiler keeps one copy of equal ones for a whole
+  file, so an object with a part of the file has them in other places (tools/fconst.py). Each
+  is compared where the EXE reads it, and must be in constants.tsv, beside symbols.tsv, where
+  the project says which places nothing in the program changes.
 - The file's own far segments (Turbo C gives each `far` variable a paragraph-aligned segment
   of its own, FILE<n>_FAR, class FAR_DATA): every reference to one (segment words, offsets,
   far pointers, in code and in _DATA) must agree on one address, and the segment's bytes
@@ -41,7 +45,7 @@ addresses (examples/uw2/extract.py). It never touches sys.argv."""
 import sys, os, re, struct
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, here)
-import config, fpu
+import config, fpu, fconst
 from fixups import fixups, target_name
 from symbol_address import parse as parse_address, format_address, overlay_location
 
@@ -517,6 +521,8 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
         except ValueError as error:
             problems.append(str(error))
 
+    # the file's floating constants that stand before this function's own data: checked, and left out
+    fconst.settle(CFG, o, code, datas, rows, base, DS_FILE, problems)
     for f in o['fixups']:
         if f['seg'] == datas:
             datafx.append(f); continue      # checked once the data base is known

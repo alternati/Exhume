@@ -32,10 +32,10 @@ project's own (C sources, target tables, symbols.tsv). Everything goes to [exe2c
     budget = 400            compiles a function may take; switches_budget = 40 while trying switches
     faults = 60             matching functions the control plants faults in, evenly spread; 0: all
 The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.md has the rest."""
-import inspect, json, os, re, shutil, sys, time
+import inspect, json, os, re, shutil, struct, sys, time
 import concurrent.futures as cf, multiprocessing as mp
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, exeobj, fixups, typeflow
+import config, exeobj, fixups, fpu, objwrite, typeflow
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'control', 'report')
 
@@ -165,20 +165,23 @@ class Stage:
         function's own file has only the function"""
         mine = e['name'].lstrip('_').lower()
         def decl(m): return m.group(0) if m.group(2).lower() == mine else m.group(1).rstrip() + ';'
-        text = re.sub(r'^([^\n{};/#]*?\b(\w+)\s*\([^{};]*\))\s*\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}[^\n]*$', decl, text, flags=re.M)
-        text = s.literals(text)
+        # where each file has a code segment, the two calls differ: judged() takes the function out
+        if not s.P.far_code: text = re.sub(r'^([^\n{};/#]*?\b(\w+)\s*\([^{};]*\))\s*\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}[^\n]*$', decl, text, flags=re.M)
+        text = s.numerals(e, s.literals(text))
         # an offset pushed without a segment is a function's or, where data is far, a near variable's:
         # the decompiler takes a name of the objects' data for a function
-        if s.P.far_data: text = re.sub(r'^extern [\w ]+?\b(g_[0-9A-F]{4})\(\);', r'extern char near \1[];', text, flags=re.M)
+        if s.P.far_data:
+            was = text; text = re.sub(r'^extern [\w ]+?\b(g_[0-9A-F]{4})\(\);', r'extern char near \1[];', text, flags=re.M); e['tables'] = text != was
         head = f"/* target: {e['stem']} */\n/* opts: {e['opts']} */\n/* {e['name']}: recovered by tools/exe2c.py */\n"
         p = os.path.join(s.out, src, e['stem'] + '.C'); os.makedirs(os.path.dirname(p), exist_ok=True)
         open(p, 'w', encoding='latin1').write(head + text)
         pub = e['name'][1:] if e['name'].startswith('_') else e['name']
-        s.r.write_table(e['stem'], s.r.hdr + e['start'], e['end'] - e['start'], e['start'], [(0, pub)], 'one function, found by tools/exeobj.py')
+        s.r.write_table(e['stem'], s.r.hdr + e['start'], e['end'] - e['start'], e['start'] - s.P.origin(e['start']), [(0, pub)], 'one function, found by tools/exeobj.py')
         return p
 
     def literals(s, text):
-        """a string the decompiler wrote as a piece of the variable before it (`&g_1234[56]`), as the
+        """a string the decompiler wrote as a piece of the variable before it (`&g_1234[56]`), or as a
+        variable because it does not read as text or is read a letter at a time (exeobj.py's odd), as the
         string it is for exeobj.py: the bytes of the code are the same, those of the data are not"""
         S = s.P.strings; quoted = lambda v: '"' + ''.join(chr(c) if 32 <= c < 127 and c not in b'"\\?' else '\\%03o' % c for c in s.P.ds[v:v + S[v] - 1]) + '"'
         chars = set(re.findall(r'^extern (?:unsigned |signed )?char g_([0-9A-F]{4})\[', text, re.M))
@@ -186,7 +189,26 @@ class Stage:
             v = int(m.group(1), 16) + int(m.group(2), 0)
             if m.group(1) not in chars or v not in S: return m.group(0)
             return quoted(v)
-        return re.sub(r'&g_([0-9A-F]{4})\[(\d+|0x[0-9A-Fa-f]+)\]', one, text)
+        text = re.sub(r'&g_([0-9A-F]{4})\[(\d+|0x[0-9A-Fa-f]+)\]', one, text)
+        for x in re.finditer(r'^extern ((?:unsigned |signed )?char) g_([0-9A-F]{4})(\[\])?;\n', text, re.M):
+            if int(x.group(2), 16) not in s.P.odd: continue
+            q = quoted(int(x.group(2), 16)); q = q if x.group(1) == 'char' else f'(({x.group(1)} *){q})'
+            text = re.sub(rf'&?\bg_{x.group(2)}\b(?!\[)' if x.group(3) else rf'(?<!&)\bg_{x.group(2)}\b', lambda m: q + ('' if x.group(3) else '[0]'), text.replace(x.group(0), ''))
+            if not x.group(3): text = re.sub(rf'&g_{x.group(2)}\b', lambda m: q, text)
+        return text
+
+    def numerals(s, e, text):
+        """a floating constant the decompiler left as a place of the file's data (`data_82`), as the number"""
+        lo = s.P.at[e['start']].module.data[0]
+        for x in re.finditer(r'^extern (?:float|double) data_([0-9a-f]+);\n', text, re.M):
+            v = lo + int(x.group(1), 16); n = s.P.consts.get(v)
+            if n not in (4, 8): continue
+            # a float as one: the compiler reads 80 bits, and keeps as a float only what is one exactly
+            b = s.P.ds[v:v + n]; f = struct.unpack('<f' if n == 4 else '<d', b)[0]
+            q = repr(f) if n == 8 else next(f'{f:.{k}g}' for k in range(1, 18) if struct.pack('<f', float(f'{f:.{k}g}')) == b)
+            q = (q if '.' in q or 'e' in q else q + '.0') + ('f' if n == 4 else '')
+            text = re.sub(rf'\bdata_{x.group(1)}\b', lambda m: q if q[0] != '-' else f'({q})', text.replace(x.group(0), ''))
+        return text
 
     def symbols(s):
         """every name of the objects with its address: from exeobj.py, not from the C"""
@@ -196,6 +218,10 @@ class Stage:
             def put(n, a, w):
                 if n not in done: done.add(n); o.write(f'{n}\t{a}\t{w}\n')
             for n, a in sorted(P.given.items()): put(n, a, 'recovered')
+        # the floating constants, for verify.py (fconst.py): places that nothing in the program changes
+        with open(os.path.join(s.out, 'constants.tsv'), 'w') as o:
+            maybe = {d['val']: d['why'] for d in P.doubts if d['kind'] == 'constant or variable' and d['val'] in P.sizes}
+            o.write('# address\tbytes\tin doubt because\n# generated by tools/exe2c.py: the places tools/exeobj.py found to be constants\n' + ''.join(f'DS:{v:04X}\t{n}\n' for v, n in sorted(P.consts.items())) + ''.join(f'DS:{v:04X}\t{P.sizes[v]}\t{w}\n' for v, w in sorted(maybe.items())))
 
     def save(s): json.dump(s.fns, open(os.path.join(s.out, 'exe2c.json'), 'w'), indent=1)
     def load(s):
@@ -204,7 +230,8 @@ class Stage:
 
     # ---------------------------------------------------------------- judge
     def judge(s, files, where=None):
-        """{path: (match, why)}: each source built by build.py, then match.py and verify.py. where: a
+        """{path: (match, why)}: each source built by build.py, then match.py and verify.py; the why of a
+        match is what verify.py found doubtful. where: a
         directory for the objects other than obj/, which holds the good sources' and nothing else"""
         if not files: return {}
         old = s.r.dcfg_path; objs = os.path.join(where or s.out, 'obj')
@@ -223,15 +250,22 @@ class Stage:
         b = s.r.tool('build.py', *files, '--batch', '12', check=False)
         if not any(os.path.exists(os.path.join(obj(p), os.path.basename(obj(p)) + '.OBJ')) for p in files): sys.exit('exe2c: build.py built nothing: ' + (b.stdout + b.stderr)[-600:])
         def one(p):
-            if not os.path.exists(os.path.join(obj(p), os.path.basename(p)[:-2] + '.OBJ')): return p, (False, 'build: no object')
+            path = os.path.join(obj(p), os.path.basename(p)[:-2] + '.OBJ')
+            if not os.path.exists(path): return p, (False, 'build: no object')
+            if s.P.far_code:                                 # the function without the file's stand-ins
+                name = re.search(r'^/\* (\w+): recovered by', open(p, encoding='latin1').read(), re.M).group(1); b = open(path, 'rb').read()
+                try: b = objwrite.alone(b, name)
+                except ValueError as x: return p, (False, f'object: {x}')
+                open(path, 'wb').write(b)
             # verify.py takes a name it does not know as a new one: here every name has its address already
-            new = [n for n in fixups.fixups(open(os.path.join(obj(p), os.path.basename(p)[:-2] + '.OBJ'), 'rb').read())['ext'] if n and n not in s.P.given]
+            o = fixups.fixups(open(os.path.join(obj(p), os.path.basename(p)[:-2] + '.OBJ'), 'rb').read()); used = {f['target'][1] for f in o['fixups'] if f['target'][0] == 2}
+            new = [n for k, n in enumerate(o['ext']) if k in used and n not in s.P.given and n not in fpu.NAMES]
             if new: return p, (False, 'verify: a name without an address: ' + ' '.join(new))
             m = s.r.tool('match.py', p, '--no-build', check=False); last = lambda t, n: ' / '.join(x.strip() for x in [l for l in t.strip().splitlines() if l.strip()][-n:]) or 'no output'
             if 'WHOLE SEGMENT MATCHES' not in m.stdout: return p, (False, 'match: ' + last(m.stdout + m.stderr, 1))
             v = s.r.tool('verify.py', p, check=False)
             if v.returncode or 'fixups and data verified' not in v.stdout: return p, (False, 'verify: ' + last(v.stdout + v.stderr, 3))
-            return p, (True, '')
+            return p, (True, ' / '.join(x for x in v.stdout.splitlines() if x.startswith('DOUBTFUL')))
         with cf.ThreadPoolExecutor(os.cpu_count() or 2) as ex: return dict(ex.map(one, files))
 
     def between(s, a):
@@ -243,7 +277,7 @@ class Stage:
         return (end, P.ds[end:min(S)]) if S and min(S) > end else None
 
     def step_judge(s):
-        s.need(); fns = s.load(); src = {f['stem']: os.path.join(s.out, 'src', f['stem'] + '.C') for f in fns if f['verdict'] == 'EXACT'}
+        s.need(); fns = s.load(); src = {f['stem']: os.path.join(s.out, 'src', f['stem'] + '.C') for f in fns if f['verdict'] == 'EXACT' or f['verdict'] == 'NEAR' and f.get('tables')}
         res = s.judge(list(src.values()))
         # alone in its file, a function has its locals' initial values right before its strings; in
         # the original the rest of the file's data stands between. verify.py refuses that: judged
@@ -263,10 +297,14 @@ class Stage:
         for f in fns: f['numbers'] = s.numbers(open(src[f['stem']], encoding='latin1').read()) if f['match'] else []
         U = typeflow.unsettled(s.P)
         for f in fns: f['doubtful'] = [[a, v, t, w] for a, v, t, w in U.get(f['start'], ())] + [[None, v, 'number', 'the C makes a pointer of it'] for v in f['numbers']] if f['match'] else []
+        # a number the 8087 only reads, but beside something that could change it: a constant of the source or a variable
+        for f in fns:
+            if f['match'] and f['judge']: f['doubtful'] += [[None, int(x, 16), 'constant', 'a constant, or a variable: what stands beside it could change it'] for x in re.findall(r'; DS:([0-9A-F]+) is', f['judge'])]
+            if f['match']: f['doubtful'] += [[r.ip, r.val, 'variable', 'a constant, or a variable: what stands beside it could change it'] for r in sorted((r for r in s.P.refs if r.fn == f['start'] and r.space == 'data' and r.val in s.P.maybe), key=lambda r: r.ip)]
         with open(os.path.join(s.out, 'doubtful.tsv'), 'w') as o:
             o.write('# matching function\twhere\tvalue\ttaken for\twhy it is in doubt\n')
             for f in fns:
-                for a, v, t, w in f['doubtful']: o.write(f"{f['name']}\t{'' if a is None else f'0000:{a:04X}'}\t{v:04X}\t{t}\t{w}\n")
+                for a, v, t, w in f['doubtful']: o.write(f"{f['name']}\t{'' if a is None else s.P.where(a)}\t{v:04X}\t{t}\t{w}\n")
         s.save(); ok = [f for f in fns if f['match']]; size = lambda L: sum(f['end'] - f['start'] for f in L); bad = [f for f in ok if f['doubtful']]
         print(f'judge: {len(ok)} of {len(fns)} functions match ({size(ok)} of {size(fns)} bytes, {100 * size(ok) / max(1, size(fns)):.1f}%); {sum(bool(f["gotos"]) for f in ok)} with goto')
         print(f'judge: {len(ok) - len(bad)} of them clean ({size(ok) - size(bad)} bytes), {len(bad)} doubtful ({size(bad)} bytes)')

@@ -37,7 +37,7 @@ def true_program(d):
     M = rebuild.read_map(os.path.join(d, 'P.MAP')); place = {}
     for para, off, n, cls, seg, mod in M: place.setdefault((os.path.splitext(mod)[0].upper(), seg), (para * 16 + off, n))
     dg = next(p for p, o, n, c, g, m in M if g == '_DATA') * 16
-    T = dict(fix={}, strings=set(), vars={}, spans=[], dg=dg, publics={})
+    T = dict(fix={}, numbers=set(), strings=set(), vars={}, spans=[], dg=dg, publics={})
     for p in sorted(glob.glob(os.path.join(d, '*.OBJ'))):
         st = os.path.splitext(os.path.basename(p))[0]; b = open(p, 'rb').read(); o = fixups.fixups(b)
         at = {i: place[(st, g[0])][0] for i, g in enumerate(o['segs']) if g and (st, g[0]) in place}
@@ -55,13 +55,14 @@ def true_program(d):
         asm = os.path.join(d, st + '.ASM')
         if os.path.exists(asm) and di:
             refs, n = strings_of(open(asm, 'rb').read()); pool = at[di] + o['segs'][di][2] - n - dg
-            T['strings'] |= {pool + r for r in refs if r < n}
+            fl = {int(x or 0) for x in re.findall(r'\bf(?:ld|add|subr?|mul|divr?|comp?)\s+[dqt]\w* ptr DGROUP:s@(?:\+(\d+))?(?![\w@])', open(asm, encoding='latin1').read(), re.I)}
+            T['strings'] |= {pool + r for r in refs - fl if r < n}; T['numbers'] |= {pool + r for r in fl if r < n}
             T.setdefault('pools', []).append((pool, pool + n, st))
     T['spans'].sort(); return T
 
 
 def recovered(d):
-    R = dict(fix={}, near=set(), mods=[], names={}, strings=set(), vars=set(), values=set())
+    R = dict(fix={}, near=set(), mods=[], names={}, strings=set(), vars=set(), values=set(), consts=set())
     S = [l.rstrip('\n').split('\t') for l in open(os.path.join(d, 'modules.tsv')) if l[0] != '#']
     import config
     dg = config.load(os.path.join(d, 'exhume.toml')).dgroup_para * 16
@@ -74,7 +75,7 @@ def recovered(d):
     for l in open(os.path.join(d, 'names.tsv')):
         if l[0] == '#': continue
         a, n, k, what = l.rstrip('\n').split('\t')
-        if a[:3] == 'DS:': (R['strings'] if what.startswith("string") else R["values"] if what.startswith("values") else R['vars']).add(int(a[3:], 16))
+        if a[:3] == 'DS:': (R['strings'] if what.startswith("string") else R['consts'] if what.startswith("constant") else R["values"] if what.startswith("values") else R['vars']).add(int(a[3:], 16))
     return R
 
 
@@ -98,6 +99,10 @@ def compare(rd, td, listing=False):
         if a in T['fix']: continue
         k = 'calls: to the linker, one file taken for two' if sp == 'call' else 'fixups: invented'
         c[k] += 1; lost.append((a, k))
+    for v in sorted(T['numbers']):
+        k = 'constants: found' if v in R['consts'] else 'constants: taken for variables'
+        c[k] += 1; lost.append((T['dg'] + v, k)) if k != 'constants: found' else None
+    for v in sorted(R['consts'] - T['numbers']): c['variables: taken for constants'] += 1; lost.append((T['dg'] + v, 'variables: taken for constants'))
     for v in sorted(T['strings']):
         k = 'strings: found' if v in R['strings'] else 'strings: taken for variables' if v in R['vars'] else 'strings: not seen'
         c[k] += 1

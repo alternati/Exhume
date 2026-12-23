@@ -1,9 +1,10 @@
-"""One function of a small- or compact-model Turbo C++ 1.01 program as the EXE has it: Fn decodes it
+"""One function of a small-, compact- or large-model Turbo C++ 1.01 program as the EXE has it: Fn decodes it
 from its entry through its jumps and jump tables, reads the standard frame (locals, saved SI and
 DI, stack check) and checks that its jumps go to instructions of its own. It raises NotRead when
 the bytes are not such a function.
 
-ctx is the program: ctx.image, the load image. Used by tools/exeobj.py."""
+ctx is the program: ctx.image, the load image; ctx.near(i), where a branch goes; ctx.origin(a), where the code
+segment of the code at a begins (tools/farcode.py). Used by tools/exeobj.py."""
 import struct
 from iced_x86 import Decoder, Mnemonic as M, OpKind, Register as R, FlowControl, Code
 
@@ -35,8 +36,8 @@ class Fn:
                 i = next(iter(Decoder(16, img[p:p + 16], ip=p)))
                 if i.code == Code.INVALID: raise NotRead('undecodable')
                 s.ins[p] = i; fc = i.flow_control
-                if fc == FlowControl.UNCONDITIONAL_BRANCH: p = i.near_branch_target; continue
-                if fc == FlowControl.CONDITIONAL_BRANCH: todo.append(i.near_branch_target)
+                if fc == FlowControl.UNCONDITIONAL_BRANCH: p = s.ctx.near(i); continue
+                if fc == FlowControl.CONDITIONAL_BRANCH: todo.append(s.ctx.near(i))
                 elif fc == FlowControl.RETURN: break
                 elif fc == FlowControl.INDIRECT_BRANCH:
                     for t in s.jump_table(i): todo.append(t)
@@ -47,10 +48,10 @@ class Fn:
             i = s.ins.get(p)
             if i is None or i.flow_control != FlowControl.CONDITIONAL_BRANCH or i.mnemonic not in JCC: continue
             j = s.ins.get(i.next_ip)
-            if j is None or j.flow_control != FlowControl.UNCONDITIONAL_BRANCH or i.near_branch_target != j.next_ip: continue
-            T = j.near_branch_target
+            if j is None or j.flow_control != FlowControl.UNCONDITIONAL_BRANCH or s.ctx.near(i) != j.next_ip: continue
+            T = s.ctx.near(j)
             if -128 <= T - i.next_ip <= 127: continue
-            if any(x.near_branch_target == j.ip for x in s.ins.values() if x.flow_control in (FlowControl.CONDITIONAL_BRANCH, FlowControl.UNCONDITIONAL_BRANCH)): continue
+            if any(s.ctx.near(x) == j.ip for x in s.ins.values() if x.flow_control in (FlowControl.CONDITIONAL_BRANCH, FlowControl.UNCONDITIONAL_BRANCH)): continue
             del s.ins[j.ip]; n = j.next_ip
             i.negate_condition_code(); i.near_branch16 = T; i.len += j.len; i.next_ip = n
         s.order = sorted(s.ins)
@@ -61,7 +62,7 @@ class Fn:
         if i.segment_prefix != R.CS or i.op0_kind != OpKind.MEMORY or i.memory_base != R.BX: raise NotRead('indirect jump')
         prev = sorted(k for k in s.ins if k < i.ip)[-14:]
         w = lambda a: struct.unpack_from('<H', s.ctx.image, a)[0]
-        T = i.memory_displacement
+        org = s.ctx.origin(s.start); T = i.memory_displacement + org
         # a search: `mov cx,n; mov bx,T; ...loop...; jmp cs:[bx+d]`: n values at T (each word of a
         # long's in a table of its own), then n targets at T+d
         near = [s.ins[k] for k in prev]
@@ -70,14 +71,14 @@ class Fn:
             cx = next((j for j in reversed(near) if j.mnemonic == M.MOV and j.op0_register == R.CX and j.op1_kind == OpKind.IMMEDIATE16), None)
             if bx is None or cx is None: raise NotRead('jump table')
             n, T0 = cx.immediate(1), bx.immediate(1)
-            s.search[i.ip] = (bx.ip, T0); s.tabat[i.ip] = T0 + T
-            s.tables[i.ip] = [w(T0 + T + 2 * q) for q in range(n)]
+            s.search[i.ip] = (bx.ip, T0 + org); s.tabat[i.ip] = T0 + T
+            s.tables[i.ip] = [org + w(T0 + T + 2 * q) for q in range(n)]
             return s.tables[i.ip]
         for k in reversed(prev):
             j = s.ins[k]
             if j.mnemonic == M.CMP and j.op1_kind in (OpKind.IMMEDIATE16, OpKind.IMMEDIATE8TO16, OpKind.IMMEDIATE8):
                 n = j.immediate(1) + 1
-                s.tables[i.ip] = [w(T + 2 * q) for q in range(n)]; s.tabat[i.ip] = T
+                s.tables[i.ip] = [org + w(T + 2 * q) for q in range(n)]; s.tabat[i.ip] = T
                 return s.tables[i.ip]
         raise NotRead('jump table')
 
@@ -113,7 +114,7 @@ class Fn:
         # a function that falls or jumps into its own prologue is not one of the compiler's
         for p in s.body:
             i = I[p]
-            if i.flow_control in (FlowControl.CONDITIONAL_BRANCH, FlowControl.UNCONDITIONAL_BRANCH) and i.near_branch_target < s.entry:
+            if i.flow_control in (FlowControl.CONDITIONAL_BRANCH, FlowControl.UNCONDITIONAL_BRANCH) and s.ctx.near(i) < s.entry:
                 raise NotRead('jump into the prologue')
 
     def is_epilogue(s, p):
@@ -136,7 +137,7 @@ class Fn:
         for p in s.body:
             i = I[p]
             if i.flow_control in (FlowControl.CONDITIONAL_BRANCH, FlowControl.UNCONDITIONAL_BRANCH):
-                lead |= {i.near_branch_target, i.next_ip}
+                lead |= {s.ctx.near(i), i.next_ip}
             elif i.flow_control == FlowControl.INDIRECT_BRANCH: lead |= set(s.targets(i)) | {i.next_ip}
         s.epi = set()
         for p in s.body:
@@ -157,8 +158,8 @@ class Fn:
         for p, L in s.blk.items():
             i = L[-1]; fc = i.flow_control
             if p in s.epi: s.succ[p] = []
-            elif fc == FlowControl.CONDITIONAL_BRANCH: s.succ[p] = [i.near_branch_target, i.next_ip]
-            elif fc == FlowControl.UNCONDITIONAL_BRANCH: s.succ[p] = [i.near_branch_target]
+            elif fc == FlowControl.CONDITIONAL_BRANCH: s.succ[p] = [s.ctx.near(i), i.next_ip]
+            elif fc == FlowControl.UNCONDITIONAL_BRANCH: s.succ[p] = [s.ctx.near(i)]
             elif fc == FlowControl.INDIRECT_BRANCH: s.succ[p] = list(dict.fromkeys(s.targets(i)))
             elif fc == FlowControl.RETURN: s.succ[p] = []
             else: s.succ[p] = [i.next_ip]
