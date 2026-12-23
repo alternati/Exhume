@@ -8,10 +8,43 @@ SIZE = {0: 1, 1: 2, 2: 2, 3: 4, 4: 1, 5: 2}
 nm = lambda n: bytes([len(n)]) + n.encode('latin1')
 
 
-def write(title, segs, groups, ext, pubs, fx):
+def records(segs, fx, order=None):
+    """[(segment, from, to, [places of its fixups])]: the data records and the order of what follows each. The
+    linker's table of relocations has them so. As the compiler does: 1024 bytes a record, the fixups from the
+    last to the first. order: [(segment, place)] of the relocated words, when an EXE has them in another, as
+    where the code of two files is in one object"""
+    def cut(k, p, end):
+        F = fx.get(k, {}); out = []
+        while p < end:
+            e = min(p + 1024, end)
+            for a in sorted(F):                      # no fixup across two records
+                if a < e < a + SIZE[F[a][0]]: e = a
+            out.append((k, p, e, [a for a in sorted(F, reverse=True) if p <= a < e])); p = e
+        return out
+    word = {(k, a + (2 if f[0] == 3 else 0)): a for k in fx for a, f in fx[k].items() if f[0] in (2, 3)}
+    body = {k: len(b) for k, (_, _, _, b) in enumerate(segs, 1) if not isinstance(b, int)}
+    usual = [r for k in body for r in cut(k, 0, body[k])]; order = [w for w in order or () if w in word]; known = set(order)
+    if [(k, a) for k, _, _, L in usual for a in L if (k, a + (2 if fx[k][a][0] == 3 else 0)) in known] == [(k, word[k, a]) for k, a in order]: return usual
+    rank = {w: n for n, w in enumerate(sorted(known))}; runs = []
+    for w in order:
+        r = runs[-1] if runs else None
+        if r and r[0] == w[0] and rank[w] in (min(map(rank.get, r[1])) - 1, max(map(rank.get, r[1])) + 1) and max(w[1], *(a for _, a in r[1])) - min(w[1], *(a for _, a in r[1])) < 1000: r[1].append(w)
+        else: runs.append((w[0], [w]))
+    out = []
+    for k, L in runs:
+        L = [word[w] for w in L]; p, e = min(L), max(a + SIZE[fx[k][a][0]] for a in L); out.append((k, p, e, L + [a for a in sorted(fx[k]) if p <= a < e and a not in L]))
+    for k in body:
+        p = 0
+        for a, e in sorted((r[1], r[2]) for r in out if r[0] == k) + [(body[k], body[k])]:
+            if p < a: out += cut(k, p, a)
+            p = e
+    return out
+
+
+def write(title, segs, groups, ext, pubs, fx, order=None):
     """segs: [(align, name, class, bytes or a length)]; groups: [(name, [segment, ...])]; pubs:
     [(group, segment, [(name, offset)])]; fx: {segment: {offset: (loc, segment-relative, frame, target)}}.
-    Segments, groups and externals are numbered from 1"""
+    Segments, groups and externals are numbered from 1. order: records()"""
     lnames = ['']
     def L(n):
         if n not in lnames: lnames.append(n)
@@ -24,23 +57,15 @@ def write(title, segs, groups, ext, pubs, fx):
     for k in range(0, len(ext), 20): out.append(make_record(0x8C, b''.join(nm(n) + b'\0' for n in ext[k:k + 20])))
     for grp, seg, lst in pubs:
         for k in range(0, len(lst), 20): out.append(make_record(0x90, bytes([grp, seg]) + b''.join(nm(n) + struct.pack('<HB', a, 0) for n, a in lst[k:k + 20])))
-    for k, (_, _, _, b) in enumerate(segs, 1):
-        if isinstance(b, int): continue
-        p = 0; F = fx.get(k, {})
-        while p < len(b):
-            e = min(p + 1024, len(b))
-            for a in sorted(F):                      # no fixup across two records
-                if a < e < a + SIZE[F[a][0]]: e = a
-            out.append(make_record(0xA0, bytes([k]) + struct.pack('<H', p) + bytes(b[p:e]))); body = b''
-            for a in sorted(F, reverse=True):         # as the compiler does: the linker's relocations have this order
-                if not p <= a < e: continue
-                loc, rel, fr, t = F[a]; o = a - p
-                body += bytes([0x80 | (0x40 if rel else 0) | loc << 2 | o >> 8, o & 0xFF, fr[0] << 4 | 4 | t[0]])
-                if fr[1] is not None: body += index(fr[1])
-                body += index(t[1])
-                if len(body) > 900: out.append(make_record(0x9C, body)); body = b''
-            if body: out.append(make_record(0x9C, body))
-            p = e
+    for k, p, e, L in records(segs, fx, order):
+        F = fx.get(k, {}); out.append(make_record(0xA0, bytes([k]) + struct.pack('<H', p) + bytes(segs[k - 1][3][p:e]))); body = b''
+        for a in L:
+            loc, rel, fr, t = F[a]; o = a - p
+            body += bytes([0x80 | (0x40 if rel else 0) | loc << 2 | o >> 8, o & 0xFF, fr[0] << 4 | 4 | t[0]])
+            if fr[1] is not None: body += index(fr[1])
+            body += index(t[1])
+            if len(body) > 900: out.append(make_record(0x9C, body)); body = b''
+        if body: out.append(make_record(0x9C, body))
     return b''.join(out + [make_record(0x8A, b'\0')])
 
 

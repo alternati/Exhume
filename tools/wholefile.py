@@ -21,6 +21,9 @@ from iced_x86 import FlowControl, OpKind
 
 CALL, NEAR_BRANCH = FlowControl.CALL, OpKind.NEAR_BRANCH16
 W = lambda b, a: struct.unpack_from('<H', b, a)[0]
+# what the decompiler calls bytes that nothing names, by their place in the file's segment; with letters before and
+# after it when the order of _BSS asks for them (`g_bss_3f1_aaaava`)
+PLACE = re.compile(r'_?(?:[A-Za-z]+_)?(data|bss)_([0-9a-f]+)(?:_[a-z]+)?$')
 Verdict = namedtuple('Verdict', 'file functions data bss why')    # file: equal, order, differs
 
 
@@ -41,7 +44,7 @@ class Placed:
 
     def address(s, name):
         """where the program has a name, from DGROUP; None if nothing says"""
-        P = s.P; x = re.match(r'_?(data|bss)_([0-9a-f]+)(?![0-9a-zA-Z])', name)
+        P = s.P; x = PLACE.match(name)
         if x: return s.base[s.data if x.group(1) == 'data' else s.bss] + int(x.group(2), 16)
         a = P.given.get(name)
         if not a: return None
@@ -50,6 +53,14 @@ class Placed:
     def segment(s, name):
         """the paragraph the program reaches a routine by: one in a segment of its own is not in the files'"""
         return int(s.P.given[name].split(':')[0], 16)
+
+    def frame(s, how, own):
+        """the paragraph a fixup is counted from; own: that of the segment its target is in"""
+        m, i = how
+        if m == 1: return s.P.r.dgroup
+        if m == 0 and i in (s.data, s.bss): return (s.base[i] + s.P.dg) // 16         # the segment's own, not its group's
+        if m == 4 or m == 0: return s.P.para(s.m.start)
+        return own
 
     def owner(s, g, off):
         """(name, how far in it) of a place of the object"""
@@ -71,7 +82,7 @@ class Placed:
                 v = s.address(name)
                 if v is None: bad.append((at, f'{name} has no address')); continue
             else: v = s.base[t]
-            v += held
+            to = v; v += held
             if m == 0 and byname:
                 n, d = s.owner(t, held); a = s.address(n) if n else None
                 if t == s.data and (a is None or s.literal(held)):
@@ -82,12 +93,16 @@ class Placed:
                 elif a is None: bad.append((at, f'nothing says where +{held:X} is')); continue
                 else: v = a + d
             para = s.segment(name) if name and v < 0 else P.para(v + P.dg) if m == 0 and t == s.code else P.r.dgroup
-            if f['loc'] in (1, 5):
-                if not f['rel']: v = v - here - at - 2
-                elif para != P.r.dgroup or t == s.code and m == 0: v = v + P.dg - para * 16
-                struct.pack_into('<H', b, at, v & 0xFFFF)
+            if f['rel']:
+                # what the linker writes is counted from the frame the object names, which can be another than the
+                # segment the target is in: C that takes a function for an array says DGROUP. What is not
+                # within 64K of its frame it does not link
+                # What the bytes hold is added in 16 bits: a place before the variable is one too
+                para = s.frame(f['frame'], para); v = v + P.dg - para * 16
+                if not 0 <= to + P.dg - para * 16 <= 0xFFFF: bad.append((at, f'{name or "a place of the file"} is out of reach of the segment it is taken from'))
+            if f['loc'] in (1, 5): struct.pack_into('<H', b, at, (v if f['rel'] else v - here - at - 2) & 0xFFFF)
             elif f['loc'] == 2: struct.pack_into('<H', b, at, para); rel.add(at)
-            elif f['loc'] == 3: struct.pack_into('<HH', b, at, (v if para == P.r.dgroup else v + P.dg - para * 16) & 0xFFFF, para); rel.add(at + 2)
+            elif f['loc'] == 3: struct.pack_into('<HH', b, at, v & 0xFFFF, para); rel.add(at + 2)
             else: bad.append((at, 'a fixup of another kind'))
         return s.calls(b) if byname and k == s.code else bytes(b), rel, bad
 
@@ -168,7 +183,7 @@ def judge(P, m, objb, named):
         A = sorted((v, q) for q, (_, v) in have.items()); B = sorted((a, q) for q, (a, _) in have.items()); T = sorted({v for v in P.starts if lo <= v < hi}); gap = lambda L, end: {q: (L[k + 1][0] if k + 1 < len(L) else end) - v for k, (v, q) in enumerate(L)}
         there, here = gap(A, hi), gap(B, n); wrong = [f'{q} has {here[q]} bytes for {there[q]}' for _, q in A if abs(here[q] - there[q]) > 1]
         # `bss_NN` where nothing refers to is what the decompiler puts in bytes no variable is known to have
-        more = [q for v, q in A if v not in T and not (q.startswith('_bss_') and v not in P.count)]; less = [v for v in T if v not in {v for v, _ in A}]
+        more = [q for v, q in A if v not in T and not (PLACE.match(q) and v not in P.count)]; less = [v for v in T if v not in {v for v, _ in A}]
         if more or less: wrong = [f'{len(more)} that the EXE does not show, {len(less)} missing'] + wrong
         if wrong: bss = 'other variables: ' + ', '.join(wrong[:3])
     if whole and not data and not bss and not why: return Verdict('equal', fns, data, bss, why)

@@ -1,0 +1,128 @@
+"""What an EXE has besides its files' code and data and the libraries' modules, for tools/relink.py:
+
+- the rows of the start-up's tables, `_INIT_` and `_EXIT_`: which functions run before `main` and after it
+  (`#pragma startup`). C0 names the tables' limits; a row that names a function of the program is the program's
+- code and data in segments of their own: behind the library's code, and behind the emulator's (class FAR_DATA)
+- the toolchain's objects that are in no library (WILDARGS.OBJ; libplace.loose finds them)
+- the order of the relocations, which is the order the linker met the fixups in
+- the linker's switches that the EXE shows
+
+Nothing here is recovered: the bytes are the EXE's, and relink.py counts them as copied."""
+import struct
+import libplace, objwrite
+
+seg = lambda p: f'_seg_{p:04X}'                          # as exeobj.py names a segment nothing else names
+far = lambda p: f'_far_{p:04X}'                          # as farcode.py names a far variable's
+
+
+def order(P, m):
+    """[(segment, place)] of module m's relocated words, 1 its code, 2 its _DATA and 4 and 5 its rows, in the order of the EXE's table;
+    None when that is sorted, as in an EXE that was packed: it says nothing then"""
+    if not hasattr(P, '_table'):
+        e = P.cfg.exe; n, at = struct.unpack_from('<H', e, 6)[0], struct.unpack_from('<H', e, 0x18)[0]
+        P._table = [s * 16 + o for o, s in struct.iter_unpack('<HH', e[at:at + 4 * n])]
+        if P._table == sorted(P._table): P._table = []
+    d = P.dg + m.data[0], P.dg + m.data[1]
+    where = {r[0] + 4: (k, 6 * n + 4) for k, (_, L) in enumerate(P.rows.get(m.name, ()), 4) for n, r in enumerate(L)}
+    return [(1, a - m.start) if m.start <= a < m.end else (2, a - d[0]) if d[0] <= a < d[1] else where[a] for a in P._table if m.start <= a < m.end or d[0] <= a < d[1] or a in where] or None
+
+
+def mixed(P, m, objb):
+    """has the EXE the relocations of module m in an order that the compiler gives no one file? objb: its object as
+    the compiler would write it. A copy hides it, since it takes the EXE's order: the limits of the file can be wrong"""
+    import fixups as omffix
+    has = [(f['seg'], f['off'] + (2 if f['loc'] == 3 else 0)) for f in omffix.fixups(objb)['fixups'] if f['loc'] in (2, 3) and f['seg'] in (1, 2)]
+    want = order(P, m) or []; both = set(has) & set(want); return [w for w in has if w in both] != [w for w in want if w in both]
+
+
+def start_rows(P, wanted):
+    """P.rows {module: [(`_INIT_` or `_EXIT_`, rows that name its functions)]}; the names go into wanted. The linker
+    lays the rows in the order of the files: if they are in another, all are the last's"""
+    P.rows = {}; owner = lambda a: next((k for k, m in enumerate(P.mods) if m.start <= a < m.end), len(P.mods) - 1)
+    for which in ('_INIT_', '_EXIT_'):
+        L = [r for r in libplace.table(P, which) if P.mods[0].start <= r[3] < P.mods[-1].end]; k = [owner(r[3]) for r in L]
+        if k != sorted(k): k = [len(P.mods) - 1] * len(k)
+        for q in sorted(set(k)): P.rows.setdefault(P.mods[q].name, []).append((which, [r for r, x in zip(L, k) if x == q]))
+        for r in L: n = P.func(r[3]); p, o = P.given[n].split(':'); wanted[n] = int(p, 16), int(o, 16)
+
+
+def rows(P, m):
+    """module m's rows, as exeobj.module_object takes them"""
+    return [(which, b''.join(bytes([kind, first]) + bytes(4) for _, kind, first, _ in L), {6 * k + 2: (3 if r[0] + 4 in P.rel else 1, P.func(r[3])) for k, r in enumerate(L)}) for which, L in P.rows.get(m.name, ())]
+
+
+def rows_object(P, m):
+    """an object with nothing but module m's rows, for a file whose C does not have them"""
+    ext = []; segs = [(1, '_TEXT', 'CODE', b'')]; fx = {}
+    for which, body, F in rows(P, m):
+        ext += [n for _, n in F.values() if n not in ext]; segs.append((2, which, which.strip('_') + 'DATA', body))
+        fx[len(segs)] = {a: (loc, True, (5, None), (2, ext.index(n) + 1)) for a, (loc, n) in F.items()}
+    return objwrite.write('ROWS', segs, [], ext, [], fx), sum(len(s[3]) for s in segs)
+
+
+def lost(P, where):
+    """how many paragraphs the linked EXE has fewer than the program's before the first of its own segments, from the
+    linker's map: far variables that nothing names, not even a relocated word"""
+    import re
+    t = open(where, encoding='latin1').read(); at = re.search(r'^ ([0-9A-F]+)H \S+ \S+ _INIT_ ', t, re.M); r = libplace.table(P, '_INIT_')
+    return max(0, r[0][0] // 16 - int(at.group(1), 16) // 16) if at and r else 0
+
+
+def tail(P, wanted):
+    """(an object, its bytes) of what the program has in DGROUP behind the stack: data in a class that C0 does not
+    know (another language's CONST). None if there is none"""
+    k = next(g[2] for g in P.libmods[0][3]['segs'] if g and g[0] == '_STACK'); at = (P.bss_end + 15 & ~15) + k; body = P.image[P.dg + at:]
+    if P.bss_end >= 0x10000 or not body: return None
+    fx = {a - P.dg - at: (2, True, (1, 1), (1, 1)) for a, v in P.rel.items() if a >= P.dg + at and v == P.r.dgroup}; b = bytearray(body)
+    for a in fx: b[a:a + 2] = b'\0\0'
+    return objwrite.write('TAIL', [(2, 'TAIL', 'CONST', bytes(b))], [('DGROUP', [1])], [], [(1, 1, [(n, a[1] - at) for n, a in wanted.items() if a[0] == 'DS' and a[1] >= at])], {1: fx}), len(body)
+
+
+def segments(P, wanted, unnamed=0):
+    """(an object, its bytes) of what the program has in segments of its own behind the library's code or, with an
+    emulator, behind that: other languages' code, far variables. Only a relocated word tells one segment from the
+    next. As it is, with the relocated words and the names that others use. None if there is none. unnamed: the
+    paragraphs before the first that a relocated word names, and the program's too (lost())"""
+    # the start-up names what comes behind them: its own segments, and DGROUP. The library can have segments too
+    # (the emulator), which the linker brings: the program's are those its files and their data reach
+    lo = -(-P.text_end // 16); hi = min(v for a, v in P.rel.items() if a < P.libspans[0][1] and v >= lo); V = sorted({v for v in P.rel.values() if lo <= v < hi}); emulator = P.emulator()
+    end = lambda p: next((v for v in V if v > p), hi); new = {v for a, v in P.rel.items() if P.mods[0].start <= a < P.mods[-1].end or P.c0_data <= a - P.dg < P.lib_data} & set(V); S = set()
+    while new: S |= new; new = {v for a, v in P.rel.items() if any(p * 16 <= a < end(p) * 16 for p in new)} & set(V) - S
+    S = sorted(S)
+    if not S and unnamed: S = [hi]                                 # none is named: they end where the start-up's begin
+    if S and unnamed: S = [S[0] - unnamed, *(p for p in S if p < hi)]; V = sorted({*V, S[0]}); lo = S[0]
+    if not S: return None
+    # between the first and the last nothing of the library's: it comes before (the emulator's code) or has no byte
+    V = [v for v in V if v >= S[0]]; hi = end(S[-1])
+    if S != V[:len(S)] or S[0] != lo and not any(e < S[0] * 16 for e in emulator): return None
+    behind = any(e < S[0] * 16 for e in emulator); cls = 'FAR_DATA' if behind or P.far_code else 'CODE'
+    # the first may begin in the paragraph where the library's code ends
+    at0 = max([S[0] * 16] + [b for _, b in P.libspans if S[0] * 16 < b < S[0] * 16 + 16])
+    num = {0: 1, **{p: k + 2 for k, p in enumerate(S)}}; ends = [*S[1:], hi]; segs = [(1, '_TEXT', 'CODE', b'')]; fx = {k + 1: {} for k in range(len(S) + 2)}; pubs = []; ext = []
+    for p, e in zip(S, ends):
+        o = at0 if p == S[0] else p * 16; body = bytearray(P.image[o:e * 16]); k = num[p]
+        for at, v in P.rel.items():
+            if not o <= at < e * 16: continue
+            if v == P.r.dgroup: t = (1, 1)
+            elif v in num and not (v == 0 and P.far_code): t = (0, num[v])
+            else:
+                n = seg(v); wanted.setdefault(n, (v, 0))
+                if n not in ext: ext.append(n)
+                t = (2, ext.index(n) + 1)
+            fx[k][at - o] = (2, True, (1, 1) if t == (1, 1) else (5, None), t); body[at - o:at - o + 2] = b'\0\0'
+        segs.append((1 if o % 16 else 3, f'S{p:04X}', cls, bytes(body))); wanted.setdefault(far(p), (p, 0)); L = [(n, a[1] - (o - p * 16) & 0xFFFF) for n, a in wanted.items() if a[0] == p]
+        pubs.append((0, k, L))
+    segs.append((2, '_DATA', 'DATA', b''))
+    return objwrite.write('SEGMENTS', segs, [('DGROUP', [len(segs)])], ext, pubs, fx), hi * 16 - at0
+
+
+def around(P, objs):
+    """the program's objects with those of the toolchain that are in no library, each at its side"""
+    return [P.r.lib_file(n) for n, first in P.linked_objs if first] + objs + [P.r.lib_file(n) for n, first in P.linked_objs if not first]
+
+
+def options(P):
+    """the linker's switches: the project's; and /i when the image holds the uninitialised data, as one linked for the
+    debugger (/v) does"""
+    o = P.r.link_opts(); whole = len(P.image) >= P.dg + P.bss_end > P.dg + P.bss_start
+    return o + ' /i' if whole and '/i' not in o.lower() else o

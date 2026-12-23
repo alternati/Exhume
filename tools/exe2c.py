@@ -44,7 +44,7 @@ The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.m
 import inspect, json, os, pickle, re, shutil, struct, sys, time
 import concurrent.futures as cf, multiprocessing as mp
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, exeobj, fixups, fpu, objwrite, typeflow, relink, wholefile
+import config, exeobj, fixups, fpu, includes, objwrite, typeflow, relink, wholefile
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'link', 'control', 'report')
 
@@ -92,15 +92,22 @@ def _alone(job):
     except Exception as x: return key, None
 
 
+def _join(job):
+    """(key, (one map of new names, what is wrong)) of the files' maps: whole.join_names"""
+    import whole
+    return job[0], whole.join_names(job[1], job[2])
+
+
 def _whole(job):
-    """(key, result) of one file: decompile.whole"""
-    key, path, opts, budget, fns = job; t0 = time.time()
+    """(key, result) of one file: decompile.whole. names: the new names of the program's variables to use; None:
+    it may give some itself"""
+    key, path, opts, budget, fns, names = job; t0 = time.time()
     try:
         ob = _object(path, opts, open(path, 'rb').read())
         import whole
-        w = whole.whole(ob, opts, budget, {n: pickle.loads(b) for n, b in fns.items()} if all(fns.get(n) for n in ob.funcs) else None)
-        out = dict(verdict=w.verdict, text=w.text, funcs={n: list(v) for n, v in w.funcs.items()}, data=[list(d) for d in w.data], why=list(w.why))
-    except Exception as x: out = dict(verdict='FAILED', text='', funcs={}, data=[], why=[f'the decompiler stopped: {type(x).__name__}: {x}'])
+        w = whole.whole(ob, opts, budget, {n: pickle.loads(b) for n, b in fns.items()} if all(fns.get(n) for n in ob.funcs) else None, **({'names': names} if 'names' in inspect.signature(whole.whole).parameters else {}))
+        out = dict(verdict=w.verdict, text=w.text, funcs={n: list(v) for n, v in w.funcs.items()}, data=[list(d) for d in w.data], why=list(w.why), names=dict(getattr(w, 'names', {})))
+    except Exception as x: out = dict(verdict='FAILED', text='', funcs={}, data=[], names={}, why=[f'the decompiler stopped: {type(x).__name__}: {x}'])
     out['seconds'] = time.time() - t0; return key, out
 
 
@@ -116,6 +123,9 @@ class Stage:
         s.out = os.path.normpath(os.path.join(root, o.get('out', os.path.join(s.cfg.build, 'exe2c'))))
         s.lib = str(tcc101.default_library()); s.workers = tcc101.default_workers()
         s.P = exeobj.Program(path, s.out, listing, rules); s.r = s.P.r; s.ready = False
+        # the C may have the headers that the program had: where they are, for a compile here and for build.py's
+        s.headers = os.path.join(s.out, 'headers'); s.include = s.cfg.home if includes.installed(s.cfg.home) else s.headers
+        t = s.P.cfg.raw['toolchain']; t['stage'] = [*t.get('stage', []), os.path.join(s.include, 'INCLUDE')]
 
     def tool_commit(s):
         """what the decompiler's checkout says it is"""
@@ -129,20 +139,20 @@ class Stage:
         """{key: result}, in parallel; big functions first so that no long one is left for the end"""
         if not jobs: return {}
         # no object is a mistake of the caller's, not something the decompiler says of the function
-        gone = sorted({j[1] for j in jobs if not os.path.exists(j[1])})
+        gone = sorted({j[1] for j in jobs if isinstance(j[1], str) and not os.path.exists(j[1])})
         if gone: raise FileNotFoundError('not written: ' + ' '.join(gone))
-        with cf.ProcessPoolExecutor(s.workers, mp_context=mp.get_context('spawn'), initializer=_start, initargs=(s.decompiler, s.lib, s.cfg.home)) as ex:
+        with cf.ProcessPoolExecutor(s.workers, mp_context=mp.get_context('spawn'), initializer=_start, initargs=(s.decompiler, s.lib, s.include)) as ex:
             return dict(ex.map(run, jobs))
 
     # ---------------------------------------------------------------- objects, switches
     def step_objects(s):
-        s.P.analyse(); s.P.write(); s.ready = True
+        s.P.analyse(); s.P.write(); s.ready = True; includes.root(s.cfg.home, s.headers)
         c = s.P.summary; print(f"objects: {c['functions']} functions ({c['bytes']} bytes) in {c['modules']} modules, {c['fixups']} fixups, {c['variables']} variables, {c['strings']} strings, {c['sure_strings']} of them sure")
 
     def need(s):
         """the analysis, for a step run by itself: with the switches an earlier run settled"""
         if s.ready: return
-        t = os.path.join(s.out, 'trial.json'); s.P.analyse(fresh=False); s.ready = True
+        t = os.path.join(s.out, 'trial.json'); s.P.analyse(fresh=False); s.ready = True; includes.root(s.cfg.home, s.headers)
         if os.path.exists(t):
             s.P.trial = {int(a, 16): {tuple(x == '+' for x in c): v for c, v in d.items()} for a, d in json.load(open(t)).items()}
             f = os.path.join(s.out, 'firm.json'); s.P.firm = set(json.load(open(f))) if os.path.exists(f) and 'firm' in s.P.rules else set()
@@ -423,20 +433,42 @@ class Stage:
         return sorted(x for x in v if s.P.c0_data <= x < s.P.bss_end)
 
     # ---------------------------------------------------------------- files
+    def compiler(s):
+        """(stem, switches, C) -> the object of a whole file, or None"""
+        import tcc101
+        C = tcc101.Compiler(s.lib)
+        return lambda name, sw, t: C.compile(['-c', '-w-', *includes.flags(t), *s.opts(sw), name + '.C'], files={name + '.C': t.encode('latin1')}, root=s.include).outputs.get(name + '.OBJ')
+
+    def externs(s, path):
+        o = fixups.fixups(open(path, 'rb').read()); return {*o['pubs'], *o['ext']}
+
+    def renamed(s):
+        """newnames.tsv of the step `files`"""
+        return dict(l.split('\t')[:2] for l in open(os.path.join(s.out, 'newnames.tsv')) if l[0] != '#')
+
+    def new_names(s):
+        """newnames.tsv: the variables that have another name in the files' C than in the objects and in src/"""
+        with open(os.path.join(s.out, 'newnames.tsv'), 'w') as o:
+            o.write("# name\tname in the files\taddress\n# the compiler lays a file's _BSS out by its names: with these it has the order of the EXE\n" + ''.join(f'{a}\t{b}\t{s.P.given[a]}\n' for a, b in sorted(s.names.items())))
+
     def step_files(s):
         s.need(); P = s.P; fns = {f['start']: f for f in s.load()}; t0 = time.time(); d = os.path.join(s.out, 'files'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
         obj = lambda m: os.path.join(s.out, 'objects', m.name + '.OBJ'); size = lambda m: m.end - m.start
         jobs = sorted([((m.name, f.name), obj(m), f.name, s.opts(m.sw), s.opt['budget']) for m in P.mods for f in m.fns], key=lambda j: -(P.at[P.fn_named[j[2]]].end - P.fn_named[j[2]]))
         one = s.pool(jobs, _alone); s.files = []
-        W = s.pool([(m.name, obj(m), s.opts(m.sw), s.opt['budget'], {f.name: one[m.name, f.name] for f in m.fns}) for m in sorted(P.mods, key=size, reverse=True)], _whole)
-        import tcc101
-        C = tcc101.Compiler(s.lib); comp = lambda m, t: C.compile(['-c', '-w-', *s.opts(m.sw), m.name + '.C'], files={m.name + '.C': t.encode('latin1')}, root=s.cfg.home).outputs.get(m.name + '.OBJ')
+        job = lambda m, names: (m.name, obj(m), s.opts(m.sw), s.opt['budget'], {f.name: one[m.name, f.name] for f in m.fns}, names); M = sorted(P.mods, key=size, reverse=True)
+        W = s.pool([job(m, None) for m in M], _whole); comp = s.compiler()
+        # the compiler lays _BSS out by its table of names, so a file can need other names for its variables than their
+        # addresses; the variables are other files' too, so one map is made of all, and each file it touches is written again
+        s.names, wrong = s.pool([('names', {m.name: W[m.name]['names'] for m in M if W[m.name]['names']}, sorted(P.given))], _join)['names'] if any(r['names'] for r in W.values()) else ({}, [])
+        W.update(s.pool([job(m, s.names) for m in M if W[m.name]['names'] or s.names.keys() & s.externs(obj(m))], _whole)); P.rename(s.names); s.new_names()
+        for w in wrong: print('files: names in doubt, not changed: ' + w)
         for m in P.mods:
             r = W[m.name]; e = dict(name=m.name, functions=len(m.fns), exact=sum(v[0] == 'EXACT' for v in r['funcs'].values()), bytes=size(m), data=m.data[1] - m.data[0], bss=m.bss[1] - m.bss[0], whole=r['verdict'], why=r['why'])
             v = wholefile.Verdict('differs', {f.name: 'no C' for f in m.fns}, '', '', ['no file'])
             if r['text']:
                 open(os.path.join(d, m.name + '.C'), 'w', encoding='latin1').write(r['text'])
-                a, b = comp(m, r['text']), comp(m, re.sub(r'(?m)^static ', '', r['text']))
+                a, b = comp(m.name, m.sw, r['text']), comp(m.name, m.sw, re.sub(r'(?m)^static ', '', r['text']))
                 if a and b: open(os.path.join(d, m.name + '.OBJ'), 'wb').write(a); v = wholefile.judge(P, m, a, b)
                 else: v = v._replace(why=['it does not compile'])
             e.update(exe=v.file, right=sum(x is None for x in v.functions.values()), wrong={n: x for n, x in v.functions.items() if x}, exe_data=v.data, exe_bss=v.bss, exe_why=v.why); s.files.append(e)
@@ -448,28 +480,29 @@ class Stage:
             for e in s.files: o.write('\t'.join(map(str, (e['name'], e['functions'], e['right'], e['bytes'], e['data'], e['bss'], e['whole'], e['exe'], e['exe_data'] or 'right', e['exe_bss'] or 'right', '; '.join([*e['exe_why'], *(f'{n}: {x}' for n, x in list(e['wrong'].items())[:3]), *e['why'][:3]])))) + '\n')
         n = lambda k, v: sum(e[k] == v for e in s.files)
         print(f'files: {len(s.files)} in {time.time() - t0:.0f} s; the decompiler, against the objects: ' + ', '.join(f"{n('whole', v)} {v}" for v in ('IDENTICAL', 'HOLES', 'FUNCTIONS', 'JOINED', 'PARTIAL', 'ASSEMBLER', 'FAILED') if n('whole', v)))
+        print(f'files: {len(s.names)} variables with another name, for the order of _BSS; {len(wrong)} in doubt')
         print(f"files: against the EXE: {n('exe', 'equal')} equal ({sum(e['bytes'] for e in s.files if e['exe'] == 'equal')} bytes of code), {n('exe', 'order')} but for the order of _BSS, {n('exe', 'differs')} differ; {sum(e['right'] for e in s.files)} of {len(fns)} functions right in their file")
 
     # ---------------------------------------------------------------- link
     def step_link(s):
-        s.need(); P = s.P; files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'link'); shutil.rmtree(d, ignore_errors=True)
+        s.need(); P = s.P; P.rename(s.renamed()); files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'link'); shutil.rmtree(d, ignore_errors=True)
         c, rows, left, errs = relink.link(P, files, os.path.join(d, 'all')); n = {k: (sum(r[2] for r in rows if r[1] == k), sum(r[3] for r in rows if r[1] == k), sum(r[1] == k for r in rows)) for k in ('C', 'copied', 'between')}
         own = sum(a + b for a, b, _ in n.values()); res = dict(compare=c, errors=errs, bytes=n, names=left, waiting=[e['name'] for e in files if e['exe'] == 'order'], controls=[])
         print(f"link: {n['C'][2]} files from their C, {n['C'][0] + n['C'][1]} bytes ({n['C'][0]} of code); copied from the EXE: {n['copied'][2]} files and {n['between'][2]} pieces between, {own - n['C'][0] - n['C'][1]} bytes; {len(left)} names of the library given as numbers")
         if c is None: print('link: FAILED: ' + ' / '.join(errs[:6]))
         else:
-            res['library'] = c['image'] - own
-            print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE{', with its header laid out again (' + '; '.join(c['restyled']) + ')' if c.get('restyled') else ''}, with {own - n['C'][0] - n['C'][1]} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}")
-            import tcc101
-            C = tcc101.Compiler(s.lib); by = {m.name: m for m in P.mods}
+            res['library'] = c['image'] - own; res['mixed'] = P.mixed
+            if P.mixed: print(f"link: {len(P.mixed)} copied files have relocations in an order that no one file has, so their limits can be wrong (the copy takes the EXE's order): {' '.join(P.mixed)}")
+            print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE{', with its header laid out again (' + '; '.join(c['restyled']) + ')' if c.get('restyled') else ''}, with {own - n['C'][0] - n['C'][1]} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}" + (f"; behind the image the original has {c['behind']} bytes that are not linked again" if c['behind'] else ''))
+            comp = s.compiler(); by = {m.name: m for m in P.mods}
             what = dict(constant='a changed constant', variables='two exchanged variables', value='a changed initial value'); done = set()
             for k, name, text in relink.faults(P, files):
                 if k in done: continue
-                b = C.compile(['-c', '-w-', *s.opts(by[name].sw), name + '.C'], files={name + '.C': text.encode('latin1')}, root=s.cfg.home).outputs.get(name + '.OBJ')
+                b = comp(name, by[name].sw, text)
                 was, now = (relink.content(x) if x else None for x in (open(os.path.join(s.out, 'files', name + '.OBJ'), 'rb').read(), b))
                 if now is None or now == was or now[0] != was[0]: continue        # not C, the same program, or one of another length
-                done.add(k); x = relink.link(P, files, os.path.join(d, k), {name: b})[0]; seen = x and sum(x['differ'].values()) - sum(c['differ'].values()) or 0; res['controls'].append([k, name, seen])
-                print(f'link: control, {what[k]} in {name}: ' + (f'seen, {seen} bytes more differ' if seen else 'NOT SEEN'))
+                done.add(k); x = relink.link(P, files, os.path.join(d, k), {name: b})[0]; seen = relink.changed(os.path.join(d, 'all'), os.path.join(d, k)) if x else 0; res['controls'].append([k, name, seen])
+                print(f'link: control, {what[k]} in {name}: ' + (f'seen, {seen} bytes differ from the EXE linked without it' if seen else 'NOT SEEN' if x else 'it does not link'))
             for k in what:
                 if k not in done: print(f'link: control, {what[k]}: no file that is right has one')
         json.dump(res, open(os.path.join(s.out, 'link.json'), 'w'), indent=1)

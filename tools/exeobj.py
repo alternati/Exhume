@@ -103,7 +103,7 @@ class Program(FarCode):
         m = re.search(r'-m([tsmclh])', s.cfg.c_opts); s.model = m.group(1) if m else 's'
         if s.model not in 'scl': sys.exit(f'exeobj: the {s.model} model is not handled: small, compact and large only')
         s.far_data = s.model in 'cl'; s.far_code = s.model == 'l'
-        s.doubts = []; s.trial = {}; s.firm = set()
+        s.doubts = []; s.trial = {}; s.firm = set(); s.new = {}
 
     # ================================================================ the EXE and the library
     def load(s, fresh=True):
@@ -181,21 +181,24 @@ class Program(FarCode):
         return code
 
     def library(s):
-        s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set(); s.loose = []
+        s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set(); s.loose = []; s.only_data = []
         end = s.segments[1][0] if s.far_code and len(s.segments) > 1 else s.text_end
-        for off, size, what, objb in libplace.found(s):
+        found = libplace.found(s); s.more_libs = [x for x in dict.fromkeys(m[2].split(':')[0] for m in found) if x in libplace.others(s)]
+        for off, size, what, objb in found:
             if off + size <= end or not s.far_code: s.place(off, what, objb)
+        for off, size, what, objb in libplace.gaps(s): s.place(off, what, objb)
         s.found_by = {'mapsmall': len(s.libmods)}
         # the variables every module of the C and mathematics libraries defines
         holds = {}
-        for lib in (f'C{s.model.upper()}.LIB', f'MATH{s.model.upper()}.LIB'):
+        for lib in [f'C{s.model.upper()}.LIB', f'MATH{s.model.upper()}.LIB'] + s.more_libs:
             d = open(s.r.lib_file(lib), 'rb').read(); page = w16(d, 1) + 3; p = page
             while p < len(d) and d[p] == 0x80:
                 name, segs, data, mask, end = omf.module_masked(d, p); objb = d[p:end]
                 pubs = omf.publics(objb)
                 for n, (sg, a) in pubs.items():
-                    if sg and segs[sg - 1][0] in ('_DATA', '_BSS'): holds.setdefault(n, (a, segs[sg - 1][2], sg, pubs))
+                    if sg and segs[sg - 1][0] in ('_DATA', '_BSS'): holds.setdefault(n, (a, segs[sg - 1][2], sg, pubs, data.get(sg), mask.get(sg)))
                 p = ((end + page - 1) // page) * page
+        s.holds = holds
         for v, n in s.loose:
             if n in holds: s.libdata.setdefault(v, n)
         # an address with several names: the one the compiler calls a helper by (N_ in near code),
@@ -205,15 +208,21 @@ class Program(FarCode):
         s.lib = {a: min(ns, key=key) for a, ns in s.libcode.items()}
         s.libspans = sorted((a, a + v[0]) for a, v in s.libmods.items())
         # the library's variables: a name one module uses gives the place of the module that defines
-        # it, and so of the others there; what lies outside those has no name
+        # it, and so of the others there; what lies outside those has no name. A program can define one of a
+        # module's variables itself (`_fmode`), and then what is beside it is not the module's: its bytes tell
         s.ranges = []
         for v, n in sorted(s.libdata.items()):
             if n not in holds: continue
-            a, size, sg, pubs = holds[n]; b = v - a
+            a, size, sg, pubs, data, mask = holds[n]; b = v - a
+            if data and not libplace.same(s.image[s.dg + b:s.dg + b + len(data)], data, mask): continue
             if (b, b + size) in s.ranges: continue
             s.ranges.append((b, b + size))
             for p, (g, o) in pubs.items():
                 if g == sg: s.libdata.setdefault(b + o, p)
+        # a module that has only data, and that only the program asked for (`isalpha` reads `_ctype`): by its bytes
+        for n, b, pubs in libplace.data_modules(s):
+            s.libpubs |= set(pubs); s.only_data.append(n); s.ranges.append((b, b + holds[n][1]))
+            for p, (g, o) in pubs.items(): s.libdata.setdefault(b + o, p)
         for off, (_, _, segs, o) in s.libmods.items():
             s.ranges += [(b, b + n) for g, (b, n) in segs.items() if g in ('_DATA', '_BSS') and n]
         s.regions()
@@ -236,7 +245,22 @@ class Program(FarCode):
         s.lib_data = min((x for x in d if s.c0_data <= x < s.bss_start), default=s.bss_start)
         s.lib_bss = min((x for x in b if s.bss_start <= x < s.bss_end), default=s.bss_end)
         s.data_end = min(s.bss_start, img_end)
+        # a module that has only data can be the first of the library's (GLOAD): one of its variables, which another
+        # module names, says where it is, and its bytes that it is the module's and not the program's own
+        for v, n in sorted(s.libdata.items(), reverse=True):
+            a, size, sg, pubs, data, mask = s.holds.get(n) or (0, 0, 0, 0, 0, 0); b = v - a
+            if data and s.c0_data <= b < s.lib_data == b + size + (b + size & 1) and libplace.same(s.image[s.dg + b:s.dg + b + size], data, mask): s.lib_data = b
+        s.loose_objects()
         s.ds = bytes(s.image[s.dg:s.dg + min(0x10000, len(s.image) - s.dg)]).ljust(0x10000, b'\0')
+
+    def loose_objects(s):
+        """the toolchain's objects that are in no library and that the program was linked with (libplace.loose): what
+        they have is not the program's when it lies at an end of its _DATA. s.linked_objs: [(file, first of all?)]"""
+        s.linked_objs = []
+        for name, b, n, o in libplace.loose(s):
+            s.libpubs |= set(o['pubs']); first = b == s.c0_data + (s.c0_data & 1); s.linked_objs.append((name, first))
+            if first: s.c0_data = b + n
+            elif b + n + (n & 1) == s.lib_data: s.lib_data = b
 
     def user_data(s, v): return s.c0_data <= v < s.lib_data
     def user_bss(s, v): return s.bss_start <= v < s.lib_bss
@@ -924,7 +948,7 @@ class Program(FarCode):
 
     def pool(s, point, order):
         """strings that do not read as text, or that code reads a letter of (`"ab"[0]`), into s.strings and
-        s.odd (they keep a name, for a decompiler sees no string in them). A file's variables come
+        s.odd. A file's variables come
         before all its strings, and its _DATA begins at an even address. So what is only pointed to,
         or read as a byte, is a string too
 
@@ -1271,7 +1295,10 @@ class Program(FarCode):
     # ================================================================ names and objects
     def names(s):
         """the starts that have a name, and the name and offset of any address"""
-        s.starts = sorted(s.vars | s.odd); s.count = Counter(); s.name_of = {}
+        # a string that code reads a letter of, as it reads a variable, keeps a name: the decompiler takes none for one
+        # from the list then. The others of s.odd are strings like the rest
+        s.letters = {r.val for r in s.refs if r.space == 'data' and r.val in s.odd and r.form != 'imm'}
+        s.starts = sorted(s.vars | s.letters); s.count = Counter(); s.name_of = {}
         # _stklen can be the program's own variable: it takes the place of the library's
         for v in s.starts: s.name_of[v] = n = s.libdata[v] if v == s.stack or 'called' in s.rules and v in s.libdata and s.mine(v) else f'_g_{v:04X}'; s.given[n] = f'DS:{v:04X}'
         for f in s.fns: s.func(f.start)
@@ -1296,11 +1323,18 @@ class Program(FarCode):
         s.given[n] = s.where(v); return n
 
     def routine(s, r):
-        """the name of a routine in another segment"""
+        """the name of a routine in another segment, or of one of this that is called far (GRAPHICS.LIB's are)"""
+        if not s.far_code and r.add == 0 and (r.val in s.at or r.val in s.lib): return s.func(r.val)
         n = f'_sub_{s.base + r.val:X}'; s.given[n] = f'{r.add:04X}:{r.val - r.add * 16:04X}'; return n
 
     def segment_name(s, p):
         n = f'_seg_{p:04X}'; s.given[n] = f'{p:04X}:0000'; return n
+
+    def rename(s, new):
+        """variables with another name in the files' C, {name: new name}: one that adds something at its end. An
+        object to link with that C has it too (module_object's `new`); those of objects/ keep the first"""
+        s.new = dict(new)
+        for a, b in new.items(): s.given[b] = s.given[a]
 
     def write(s):
         d = os.path.join(s.out, 'objects'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
@@ -1317,7 +1351,7 @@ class Program(FarCode):
         only pointed to, by one function and once, in the order of the functions, and with another
         string between it and the variable before"""
         doubt = {d['val'] for d in s.doubts if d['kind'] == 'string or variable'}
-        return [v - m.data[0] for v in sorted(s.strings) if m.data[0] <= v < m.data[1] and v not in doubt and v not in s.odd]
+        return [v - m.data[0] for v in sorted(s.strings) if m.data[0] <= v < m.data[1] and v not in doubt and v not in s.letters]
 
     def write_strings(s, stem, m):
         with open(stem + '.strings', 'w') as o: o.write(''.join(f'{v}\n' for v in s.sure_strings(m)))
@@ -1358,11 +1392,12 @@ class Program(FarCode):
         n = s.nfix; b = s.module_object(m, refs, [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]]); s.nfix = n
         return b, what
 
-    def module_object(s, m, refs, drefs):
+    def module_object(s, m, refs, drefs, new={}, order=None, rows=()):
+        """rows: its rows of the start-up's tables, [(segment's name, its bytes, {place: a fixup with a name})]"""
         ext = []; fx = {1: {}, 2: {}}
         num = {}
         def E(n):
-            if n not in num: ext.append(n); num[n] = len(ext)
+            if n not in num: ext.append(new.get(n, n)); num[n] = len(ext)
             return num[n]
         text = bytearray(s.image[m.start:m.end]); dat = bytearray(s.ds[m.data[0]:m.data[1]])
         DS, CS = (1, 1), (5, None)
@@ -1406,11 +1441,13 @@ class Program(FarCode):
             if m.start <= a < m.end: fx[1][a - m.start] = (1, True, (4, None), (2, E(n)))
         # the file with `main` asks the linker for the module that makes argv, when main has parameters: no other file does
         if 'argv' in s.rules and '__setargv__' in s.libpubs and any(f.name == '_main' for f in m.fns): E('__setargv__')
-        s.nfix += len(fx[1]) + len(fx[2])
-        return objwrite.write(m.name + '.C', [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, '_DATA', 'DATA', dat), (2, '_BSS', 'BSS', m.bss[1] - m.bss[0])], [('DGROUP', [2, 3])], ext,
+        s.nfix += len(fx[1]) + len(fx[2]); tables = []
+        for which, body, F in rows:
+            tables.append((2, which, which.strip('_') + 'DATA', body)); fx[3 + len(tables)] = {a: (loc, True, CS, (2, E(n))) for a, (loc, n) in F.items()}
+        return objwrite.write(m.name + '.C', [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, '_DATA', 'DATA', dat), (2, '_BSS', 'BSS', m.bss[1] - m.bss[0]), *tables], [('DGROUP', [2, 3])], ext,
                               [(0, 1, [(f.name, f.start - m.start) for f in m.fns]),
-                               (1, 2, [(s.name_of[v], v - m.data[0]) for v in s.starts if m.data[0] <= v < m.data[1]]),
-                               (1, 3, [(s.name_of[v], v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])], fx)
+                               (1, 2, [(new.get(s.name_of[v], s.name_of[v]), v - m.data[0]) for v in s.starts if m.data[0] <= v < m.data[1]]),
+                               (1, 3, [(new.get(s.name_of[v], s.name_of[v]), v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])], fx, order)
 
     # ================================================================ the tables
     def tables(s):

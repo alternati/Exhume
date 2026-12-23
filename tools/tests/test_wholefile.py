@@ -143,8 +143,9 @@ class Segments(unittest.TestCase):
         m = 'l'; d = tempfile.mkdtemp(prefix='order'); self.addCleanup(shutil.rmtree, d, True); build(d, m, F); got = {}
         for k, out in (('with', ()), ('without', ('relocs',))):
             P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, k), rules=tuple(x for x in exeobj.RULES if x not in out)).analyse(); P.write()
-            got[k] = relink.link(P, [dict(name=x.name, exe='differs') for x in P.mods], os.path.join(d, 'link'))[0]
-        self.assertTrue(got['with']['equal'], got); self.assertFalse(got['without']['equal'])
+            got[k] = relink.link(P, [dict(name=x.name, exe='differs') for x in P.mods], os.path.join(d, 'link'))[0], P.mixed
+        # what is copied takes the order of the EXE, whatever its limits: that they are wrong is said beside it
+        self.assertTrue(got['with'][0]['equal'], got); self.assertEqual(got['with'][1], []); self.assertTrue(got['without'][1], got)
 
     def test_past_64k(self):
         """a branch over a jump in a function that lies past the first 64K of the image: read as it is before"""

@@ -488,8 +488,8 @@ class Flow:
                 return
             if src == 'ds':                             # stored beside its offset
                 j = s.other(L, k, i, -2)
-                if j is not None and j.mnemonic == M.MOV:
-                    s.mark(s.place(f, frame, regs, j, s.coffs(f, j))[0], 'ptr', ip)
+                c = j is not None and j.mnemonic == M.MOV and s.coffs(f, j)
+                if c: s.mark(s.place(f, frame, regs, j, c)[0], 'ptr', ip)
             elif src is not None: s.join(cell, src)
             return
         if not wordop:
@@ -567,7 +567,9 @@ class Flow:
         if f.start not in s._scales: s._scales[f.start] = s.P.scales(f)
         return s._scales[f.start]
 
-    def coffs(s, f, j): return next(c for i, c in f.code if i.ip == j.ip)
+    def coffs(s, f, j):
+        """where j has its operands; None where the function read in order does not have it (data among other languages' code)"""
+        return next((c for i, c in f.code if i.ip == j.ip), None)
 
     def other(s, L, k, i, d):
         """the store next to instruction k that writes the word d bytes from its own"""

@@ -18,10 +18,10 @@ No model is called, and the same inputs give the same files.
 
 - `[binary] exe`. `listing` and `dgroup_para` are used when they are there. DGROUP is otherwise read from the startup code. The listing only adds places where a function may begin.
 - `[toolchain]` with the `borland-tc101` profile, its `home` with the `LIB` and `INCLUDE` directories, and `c_opts` with the memory model (`-ms`, `-mc` or `-ml`). The other switches in `c_opts` are used only for a file whose code does not settle them.
-- `[exe2c] decompiler`, or the environment's `EXHUME_DECOMPILER`: a directory with `tools/decompile.py` and `tools/objview.py`. The stage calls `objview.Object(data, opts)` and `decompile.decompile(ob, name, opts, budget)`, and reads `verdict`, `text`, `score`, `why`, `gotos` and `compiles` of the result. A decompiler whose `Object` has a parameter `strings` also gets the offsets in the object's `_DATA` where a string surely begins; the stage looks at the signature, and calls one without it as before. The same goes for a parameter `constants`: the floating constants, as pairs of the offset in `_DATA` and the size in bytes (4, 8 or 10). The step `files` calls `whole.whole(ob, opts, budget, results)`; a decompiler without it gives no files.
+- `[exe2c] decompiler`, or the environment's `EXHUME_DECOMPILER`: a directory with `tools/decompile.py` and `tools/objview.py`. The stage calls `objview.Object(data, opts)` and `decompile.decompile(ob, name, opts, budget)`, and reads `verdict`, `text`, `score`, `why`, `gotos` and `compiles` of the result. A decompiler whose `Object` has a parameter `strings` also gets the offsets in the object's `_DATA` where a string surely begins; the stage looks at the signature, and calls one without it as before. The same goes for a parameter `constants`: the floating constants, as pairs of the offset in `_DATA` and the size in bytes (4, 8 or 10). The step `files` calls `whole.whole(ob, opts, budget, results)`; a decompiler without it gives no files. `names` of its result are the new names it needs for public variables: the stage joins the files' (`whole.join_names`) and calls `whole` again, with the joined map, for every file that has one of those variables. Its C includes Borland's headers: `tools/includes.py` makes a root with `INCLUDE` and `INCLUDE\SYS` in the output when the toolchain has them loose beside `TCC.EXE`, and every compile of that C uses it.
 - The tc101 port's library (`TCC101_LIB`, docs/config.md, `native`) and a DOS.
 
-Last measured with the tc101 decompiler at c415d57.
+Last measured with the tc101 decompiler at 76aa946.
 
 It does not read C sources, target tables or symbols.tsv.
 
@@ -42,6 +42,7 @@ In `[exe2c] out`, default `<build>/exe2c`:
 | `symbols.tsv`, `constants.tsv` | for `verify.py`: the address of every name, and the places that hold a floating constant |
 | `src/F<start>.C`, `exe2c.json` | the C and the verdict of each function |
 | `files/M<start>.C`, `files.tsv` | each file as a whole; the decompiler's verdict, the EXE's, how many of its functions, bytes of `_DATA` and places in `_BSS` are right, and the first differences |
+| `newnames.tsv` | the variables that have another name in `files/` than in `objects/` and `src/`, so that the compiler lays `_BSS` out in the EXE's order |
 | `link/`, `link.json` | the objects, TLINK's response file and map, and the EXE; whether it is the original, the bytes that differ, and **the bytes that are copied from the original** |
 | `doubtful.tsv` | the constants of matching functions that nothing shows to be a number or an address |
 | `control.json`, `faults.tsv`, `control/` | the controls: their results, and the objects they build, which are never those of the results |
@@ -86,7 +87,9 @@ A trial has few compiles. A function exact under other switches than its file's 
 - The decompiler compares its file with the recovered object: IDENTICAL, HOLES, FUNCTIONS, JOINED, PARTIAL, ASSEMBLER. A wrong object that it reproduces is IDENTICAL.
 - `tools/wholefile.py` puts the compiled file where the EXE has it, resolves the fixups as the linker would, and compares with the EXE: `equal`, `order` or `differs`. The recovered object is not used, only the places and the addresses of names.
 
-`order` means: the same variables with the same sizes (checked one by one, but for a byte that aligns the next), `_DATA` and the functions right by name, and only `_BSS` in another order. Turbo C++ orders variables without an initial value by its table of names, so the order is in names the EXE does not have. The decompiler has to choose them.
+`order` means: the same variables with the same sizes (checked one by one, but for a byte that aligns the next), `_DATA` and the functions right by name, and only `_BSS` in another order. Turbo C++ orders variables without an initial value by its table of names, so the order is in names the EXE does not have. The decompiler has to choose them, and gives them in two passes (above).
+
+An address the linker counts from a segment is judged from the frame the object names, not from the segment the target lies in. C that takes another file's function for an array counts it from DGROUP: it can compile to the right bytes and not link.
 
 A file that is not right takes nothing from its functions: a match is a match of the function.
 
@@ -94,7 +97,19 @@ A file that is not right takes nothing from its functions: a match is a match of
 
 `tools/relink.py` gives TLINK the start-up module, the files in the EXE's order, and the libraries. A file that is `equal` goes in as compiled C. Any other goes in as an object with the EXE's own bytes, and so does code that is no compiler's, between files or in segments of its own behind the library. **Those bytes are copied, and an equal EXE says nothing about them**: every result has their number beside it. An EXE that was packed and unpacked has a header no linker wrote; `rebuild.py`'s `restyle_header` lays it out again, and the result says what it changed.
 
-Its control changes a constant, exchanges two variables and changes an initial value, one at a time, in the C of a file that is right, links again, and must see each. A program without a file that has one of the three says so.
+What else TLINK puts in an EXE, and the link has to give it (`tools/linkparts.py`, `tools/libplace.py`):
+
+- the rows of the start-up's tables that name the program's functions (`#pragma startup`, a C++ file's constructors), copied: 6 bytes each
+- far variables, also those that nothing names. One link shows how many paragraphs are missing before the first that is named, and the second has them
+- data behind the stack, in a class C0 does not know
+- WILDARGS.OBJ, which is in no library: the EXE's table has a row for it
+- GRAPHICS.LIB and the old streams' library
+- library modules the search cannot tell: shorter than 12 bytes (`kbhit`), with another's code (`delete`), or with only data (`_ctype`, `_fmode`). They fill what is between the modules that are known, when exactly one row of them does
+- `/i` when the image holds the uninitialised data, as after `/v`. The debugger's names behind the image are not made: such an EXE has an equal image and is not equal
+
+A copied file has its relocations in the EXE's order. So the order does not show any more that a copied file is really two: the link says which copied files have an order that the compiler gives no one file.
+
+Its control changes a constant, exchanges two variables and changes an initial value, one at a time, in the C of a file that is right, links again, and must see each: the image is compared with the one linked without the change. A program without a file that has one of the three says so.
 
 ## The large model
 
@@ -106,4 +121,4 @@ Small, compact and large models. In medium the code is as in large and the data 
 
 Far variables (`char far x[100]`, any model) are found by the relocated segment loaded in ES. Their initial values are not in the objects: they are externals.
 
-Not found: a library function used only through a pointer (an EXE that has one links with that routine missing, and is not equal), and the code segment's own data other than switch tables. Whatever the decompiler cannot do is reported with its reason.
+Not found: the code segment's own data other than switch tables. Not linked equal: overlays (`/o`), communal variables (assembler's `COMM`), and a program that uses the library's `__SignalPtr` and nothing of `signal`. Whatever the decompiler cannot do is reported with its reason.
