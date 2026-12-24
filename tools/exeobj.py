@@ -883,7 +883,7 @@ class Program(FarCode):
             for o in r:
                 v = w16(s.ds, o); use = s.uses(('g', o)) if o not in flow else 'ptr' if cand[o] == 'data' else 'fn'; up = len(r) > 1 and all(w16(s.ds, b) == w16(s.ds, a) + s.text(w16(s.ds, a)) for a, b in zip(r, r[1:])) if cand[o] == 'data' else False
                 intext = any(a <= o < a + n for a, n in texts.items())
-                yes = not intext and (use == ('ptr' if cand[o] == 'data' else 'fn') or up or 'threes' in s.rules and len(r) >= N['side_by_side'])
+                yes = not intext and (use == ('ptr' if cand[o] == 'data' else 'fn') or up)
                 why = 'used so' if use else 'strings end to end' if up else 'several side by side' if len(r) >= N['side_by_side'] else 'inside a text' if intext else 'alone'
                 if yes: s.dref.append(Ref(s.dg + o, v, cand[o], 'pointer', use is not None or up, why)); taken |= {o, o + 1}
                 if not (use or up): s.doubts.append(dict(at=s.dg + o, fn=None, val=v, kind='address or number', taken='address' if yes else 'number', why='in data: ' + why))

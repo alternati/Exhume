@@ -42,7 +42,6 @@ MORE = {
     'oneuser': 'a text that several functions use is a variable',
     'alltext': 'a text followed by what is no text, up to the next thing, is a variable',
     'smallest': 'a floating constant is never 0 or 1, nor eight bytes that four could hold',
-    'threes': 'three words side by side that equal starts of texts, or of functions, are pointers',
     # switches
     'signN': '-N, by the stack check at a function\'s start: what it calls is the library\'s routine for it',
     'signk': '-k-, by a function that sets up no frame, not even after it saves registers',

@@ -100,9 +100,9 @@ P('alltext', 'near', two(PUTS + 'int more(void); int main(void) { return puts("f
 P('pool', 'acts', {'MAIN': (GO, 'extern int memcmp(void *, void *, int), puts(char *); char b[9]; int main(void) { if (!memcmp(b, "\\037\\213", 2)) puts("packed"); if (!memcmp(b, "\\001\\002\\003", 3)) puts("other"); return puts("end"); }\n')})
 P('pool', 'near', {'MAIN': (GO, 'extern int memcmp(void *, void *, int), puts(char *); char sign[3] = "\\037\\213"; char b[9]; int main(void) { if (!memcmp(b, sign, 2)) puts("packed"); return puts("end"); }\n')})
 LIST = PUTS + 'char *names[] = { %s }; int main(void) { int i; for (i = 0; i < %d; i++) puts(names[i]); return 0; }\n'
-P('empty', 'acts', alone=('flow', 'threes'), files={'MAIN': (GO, LIST % ('"one", "", "three", "", "five"', 5))})
+P('empty', 'acts', alone=('flow',), files={'MAIN': (GO, LIST % ('"one", "", "three", "", "five"', 5))})
 P('empty', 'near', {'MAIN': (GO, PUTS + 'struct s { char *a; int n; char *b; } v[2] = { { "one", 3, "two" }, { "six", 4, "ten" } }; int main(void) { puts(v[0].a); return v[1].n; }\n')})
-P('tail', 'acts', alone=('flow', 'threes'), files={'MAIN': (GO, LIST % ('"one", "two", "three", ""', 4))})
+P('tail', 'acts', alone=('flow',), files={'MAIN': (GO, LIST % ('"one", "two", "three", ""', 4))})
 P('tail', 'near', {'MAIN': (GO, PUTS + 'char *names[] = { "one", "two", "three", 0 }; int k = 60; int main(void) { int i; for (i = 0; names[i]; i++) puts(names[i]); return k; }\n')})
 P('listed', 'acts', two('extern char *names[]; double more(void); int first(char **p) { return **p; } int main(void) { more(); return first(names); }\n', 'char *names[] = { "one", "two", "three" }; double x; double more(void) { return x * 2.7; }\n'), libs=EMU)
 P('listed', 'near', two('extern char *names[]; double more(void); int main(void) { more(); return names[1][0]; }\n', 'char *names[] = { "one", "two", "three" }; double x, k = 2.7; double more(void) { return x * k; }\n'), libs=EMU)
@@ -263,7 +263,7 @@ P('signO', 'acts', {'MAIN': ('-G', 'int k; int main(void) { spin(k); }\nint spin
 P('signO', 'near', {'MAIN': (GO, 'int k; int main(int n) { if (n > 3) spin(n); return k; }\nint spin(int n) { for (;;) switch (n) { case 1: k = 4; case 2: k++; case 3: k--; case 4: n++; case 5: n = k; } }\n')}, name='forever')
 P('signO', 'near', {'MAIN': (GO, '#include <dos.h>\nint k; void main(void) { k = 3; __emit__(0xEB, 2, 0x90, 0x90); k = 4; }\n')}, name='over')
 
-# With no `acts` here: rules that see nothing another does not see first (alltext, threes, logic, before, fardx, inside, stack,
+# With no `acts` here: rules that see nothing another does not see first (alltext, logic, before, fardx, inside, stack,
 # argv), and those that need the decompiler's trials or a whole program (Bumpy's RULES.tsv has the measures)
 
 # ================================================================ what no condition can decide
