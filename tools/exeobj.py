@@ -831,6 +831,9 @@ class Program(FarCode):
             v = w16(s.ds, o)
             if not s.far_code and v in s.at and v >= N['low']: cand[o] = 'code'
             elif not s.far_data and s.user_data(v) and v > o and s.text(v) > 1 and (s.ds[v - 1] == 0 or v in used): cand[o] = 'data'
+        # nothing is aligned without -a (cdecl.c): an array of pointers can stand at an odd place. There only what is not
+        # chance is taken for one: strings end to end, or what code shows
+        odd = {o for o in range(s.c0_data + 1 - (s.c0_data & 1), s.lib_data - 1, 2) if not {o, o + 1} & taken and s.user_data(w16(s.ds, o)) and w16(s.ds, o) > o and s.text(w16(s.ds, o)) > 1 and (s.ds[w16(s.ds, o) - 1] == 0 or w16(s.ds, o) in used)} if not s.far_data else set()
         # a function's start, but the text there begins where the one the word before points to ends, and ends
         # where the one of the word after begins: one of an array of strings, laid end to end
         if 'between' in s.rules and not s.far_data:
@@ -863,8 +866,8 @@ class Program(FarCode):
         # words side by side that are all such addresses, or one an instruction reads as a pointer
         # members of structures side by side: the strings of one initialiser are in the pool in the
         # order it has them, so one pointer is the one before it plus the length of its string
-        chained = set(); D = [o for o in sorted(set(cand) - taken) if cand[o] == 'data' and not any(a <= o < a + n for a, n in texts.items())]
-        for k, o in enumerate(D):
+        chained = set(); within = lambda o: any(a <= o < a + n for a, n in texts.items()); D = [o for o in sorted(set(cand) - taken) if cand[o] == 'data' and not within(o)]; E = [o for o in sorted(odd - taken) if not within(o)]
+        for D, k, o in [(D, *x) for D in (D, E) for x in enumerate(D)]:
             v = w16(s.ds, o); q = next((x for x in D[k + 1:k + 1 + N['chain_words']] if x - o <= N['chain_bytes'] and w16(s.ds, x) == v + s.text(v)), None)
             if q is not None: chained |= {o, q}
             # an empty string between two of an array: its pointer is as far from theirs, and it is one byte long
@@ -877,7 +880,8 @@ class Program(FarCode):
             for o in sorted(chained):
                 e = w16(s.ds, o) + s.text(w16(s.ds, o))
                 if o + 2 not in chained and o + 2 not in taken and w16(s.ds, o + 2) == e and s.text(e) == 1: chained.add(o + 2)
-        for o in sorted(chained): s.dref.append(Ref(s.dg + o, w16(s.ds, o), 'data', 'pointer', True, 'strings end to end')); taken |= {o, o + 1}
+        for o in sorted(chained, key=lambda o: (o & 1, o)):
+            if not o & 1 or not {o, o + 1} & taken: s.dref.append(Ref(s.dg + o, w16(s.ds, o), 'data', 'pointer', True, 'strings end to end')); taken |= {o, o + 1}
         runs = []
         for o in sorted(set(cand) - taken):
             if runs and o - runs[-1][-1] == 2 and cand[o] == cand[runs[-1][-1]]: runs[-1].append(o)
