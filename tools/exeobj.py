@@ -1101,12 +1101,13 @@ class Program(FarCode):
                 if (p.memory_base, p.memory_index) != (q.memory_base, q.memory_index): continue
                 reg = lambda i, k: i.op_register(k) if i.op_kind(k) == OpKind.REGISTER else None
                 m = {p.mnemonic, q.mnemonic}
+                # a long compared with 0 is its low word ORed with its high one, for the jump alone (cgoper.c); an int's OR is kept
                 long = m in ({M.ADD, M.ADC}, {M.SUB, M.SBB}) \
                     or m == {M.MOV} and (reg(p, 0), reg(q, 0)) == (R.AX, R.DX) or m == {M.MOV} and p.op0_kind == q.op0_kind == OpKind.MEMORY and (reg(p, 1), reg(q, 1)) in ((R.AX, R.DX), (R.DX, R.AX)) \
                     or m == {M.MOV} and (reg(p, 0), reg(q, 0)) in ((R.DX, R.AX), (R.BX, R.CX)) \
                     or m == {M.MOV} and q.op0_kind == OpKind.MEMORY and q.op1_kind == OpKind.REGISTER and q.op1_register == R.DS \
                     or m == {M.PUSH} and (lo.ip > hi.ip) and s.far_data and lo.val in four \
-                    or m == {M.MOV, M.OR} \
+                    or p.mnemonic == M.MOV and q.mnemonic == M.OR and q.ip == p.next_ip and reg(p, 0) is not None and reg(p, 0) == reg(q, 0) and pos[hi.ip] + 1 < len(I) and I[pos[hi.ip] + 1].mnemonic in (M.JE, M.JNE) \
                     or 'dxbx' in s.rules and s.far_data and m == {M.MOV} and pos[y.ip] - pos[x.ip] == 1 and (x is hi and (reg(p, 0), reg(q, 0)) == (R.BX, R.DX) or x is lo and (reg(p, 1), reg(q, 1)) == (R.BX, R.DX))
                 if long: s.halves.add(hi.val)
         s.halves |= {v + 2 for v in four}

@@ -177,8 +177,11 @@ P('dxbx', 'near', {'MAIN': (GO, '#include <dos.h>\nint a = 1, b = 2, c; int main
   wrong='two words side by side loaded into DX and BX need not be one far pointer')
 P('inside', 'near', {'MAIN': (GO, 'char *names[2] = { "one", "two" }; int after[3] = { 1, 2, 3 }; int main(void) { int i = 1; return *names[i] + after[i]; }\n')}, model='c')
 P('pairs', 'acts', {'MAIN': (GO, 'long a = 5, b; int n; int main(void) { a += n; b = a; if (a == 7) n = 2; return n; }\n')})
-P('pairs', 'near', {'MAIN': (GO, 'int a = 5, b = 6, c = 7, d; int main(void) { d = a; c = b; a = d | b; b = c; return a + b; }\n')},
-  wrong='one int ORed with the next in place is taken for a long compared with 0: two variables become one')
+P('pairs', 'near', {'MAIN': (GO, 'int a = 5, b = 6, c = 7, d; int main(void) { d = a; c = b; a = d | b; b = c; return a + b; }\n')})
+# cgoper.c: a long is compared with 0 by `mov r,lo; or r,hi` and a jump at once; an int's OR leaves its value
+P('pairs', 'acts', {'MAIN': (GO, 'long a = 5, b = 6; int n; int main(void) { if (a) n = 2; while (!b) n++; return a && b; }\n')}, name='tests')
+P('pairs', 'acts', {'MAIN': (GO, 'long a = 5; int n; int main(void) { int k = 3; if (a) n = 2; n = a ? k : 4; return n; }\n')}, model='c', name='far')
+P('pairs', 'near', {'MAIN': (GO, 'int a = 5, b = 6, k; int main(void) { k = !(a | b); a = k; b = a; return a; }\n')}, name='kept')
 P('records', 'acts', {'MAIN': (GO, 'struct s { int a, b, c; } v[9]; int main(void) { int i = 3; v[i].b = 4; return v[i].c + v[i].a; }\n')})
 P('records', 'near', {'MAIN': (GO, 'int a[2], b[2], c[2]; int main(void) { int i = 1; a[i] = 4; b[i] = 2; return c[i]; }\n')})
 P('records', 'near', {'MAIN': (GO, 'struct s { int x, y, z; }; struct s one[1]; struct s many[5]; char k[4]; int main(void) { int i = k[1]; one[i].x = 4; many[i].x = 2; return one[i].z; }\n')}, name='one')
