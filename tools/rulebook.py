@@ -28,7 +28,6 @@ MORE = {
     'indexed': 'the displacement of an index whose base nothing shows is taken for an address',
     'begins': 'a constant loaded or pushed that equals the start of a text or of a variable is its address',
     'nextstring': 'a constant nothing tells about, equal to the end of a string where a text begins, is the next string',
-    'made': 'a number of which the decompiler makes a pointer is an address',
     # typeflow.py
     'elements': 'the words after a place an index reaches are of its type',
     'signedcmp': 'the operands of a signed comparison are numbers',

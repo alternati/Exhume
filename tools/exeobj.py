@@ -1374,16 +1374,6 @@ class Program(FarCode):
         with open(stem + '.strings', 'w') as o: o.write(''.join(f'{v}\n' for v in s.sure_strings(m)))
         with open(stem + '.constants', 'w') as o: o.write(''.join(f'{v - m.data[0]} {n}\n' for v, n in sorted(s.consts.items()) if m.data[0] <= v < m.data[1]))
 
-    def is_address(s, a, values):
-        """function a uses these numbers as pointers: the doubts about them settled; were there any?"""
-        n = 0
-        for d in s.doubts:
-            if d['fn'] != a or d['kind'] != 'address or number' or d['taken'] != 'number' or d['val'] not in values: continue
-            f = s.at[a]; i = next(i for i, c in f.code if i.ip <= d['at'] < i.ip + i.len)
-            d['taken'], d['why'] = 'address', 'the decompiler makes a pointer of it'; n += 1
-            s.refs.append(Ref(d['at'], d['val'], 'data', 'imm', False, d['why'], a, i.ip))
-        return n
-
     # ---- the control: faults planted in the object of one function's module
     FAULTS = ('missing', 'invented', 'elsewhere')
 
