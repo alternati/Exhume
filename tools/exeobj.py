@@ -1419,6 +1419,12 @@ class Program(FarCode):
         n = s.nfix; b = s.module_object(m, refs, [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]]); s.nfix = n
         return b, what
 
+    def aligned(s, m):
+        """1 when the last byte of m's _DATA is the linker's: _DATA is word-aligned (initpool.c), and behind a pool that ends
+        at an odd address a zero that nothing refers to aligns what follows. The file does not have it"""
+        e = m.data[1] - 1
+        return int('parts' in s.rules and e & 1 and m.data[0] < e and s.ds[e] == 0 and any(v + n == e for d in (s.strings, s.consts) for v, n in d.items()) and not filecuts.pointed(s, e))
+
     def module_object(s, m, refs, drefs, new={}, order=None, rows=()):
         """rows: its rows of the start-up's tables, [(segment's name, its bytes, {place: a fixup with a name})]"""
         ext = []; fx = {1: {}, 2: {}}
@@ -1426,7 +1432,7 @@ class Program(FarCode):
         def E(n):
             if n not in num: ext.append(new.get(n, n)); num[n] = len(ext)
             return num[n]
-        text = bytearray(s.image[m.start:m.end]); dat = bytearray(s.ds[m.data[0]:m.data[1]])
+        text = bytearray(s.image[m.start:m.end]); dat = bytearray(s.ds[m.data[0]:m.data[1] - s.aligned(m)])
         DS, CS = (1, 1), (5, None)
         def target(r):
             """(frame, (method, index), the value the bytes hold) for an address"""

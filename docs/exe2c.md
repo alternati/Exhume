@@ -31,7 +31,7 @@ In `[exe2c] out`, default `<build>/exe2c`:
 
 | file | what |
 |---|---|
-| `objects/M<start>.OBJ` | one object for each file found |
+| `objects/M<start>.OBJ` | one object for each file found. A zero byte with which the linker aligned the next `_DATA`, behind a pool that ends at an odd address, is not in it |
 | `objects/M<start>.strings` | the offsets in its `_DATA` where a string surely begins, in decimal, one per line; empty when there is none |
 | `objects/M<start>.constants` | its floating constants, `offset size` in decimal, one per line; only those `doubts.tsv` has nothing about |
 | `modules.tsv`, `switches.tsv` | where each file begins and why, between which functions the limit could also lie, its switches, and the ones the code does not settle |

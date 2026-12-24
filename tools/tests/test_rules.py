@@ -25,7 +25,7 @@ import concurrent.futures as cf, os, shutil, subprocess, sys, tempfile, unittest
 from collections import Counter
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ruleprogs import PROGS, TWINS
+from ruleprogs import EMU, GO, PROGS, PUTS, TWINS
 from test_exeobj import EXHUME, TC, missing
 TASM = os.environ.get('EXHUME_TASM') or os.path.join(EXHUME, 'toolchain', 'borland-tc101', 'TASM')
 
@@ -127,6 +127,20 @@ def exe(p):
     finally: shutil.rmtree(d, True)
 
 
+def one_file(src, **more): return PROGS['cuts_near']._replace(files={'MAIN': (GO, PUTS + src + ' int main(void) { return f(); }\n'), **more}, libs=EMU)
+
+
+def ends(p):
+    """([the bytes of each file's _DATA in our objects], the same in the compiler's, is the EXE linked again from ours the same)"""
+    import exeobj, omf, relink
+    d = tempfile.mkdtemp(prefix='rule')
+    try:
+        make(d, p); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse(); Q.write(); size = lambda f: next(n for s, _, n in omf.module(open(f, 'rb').read())[1] if s == '_DATA')
+        r = relink.link(Q, [dict(name=m.name, exe='differs') for m in Q.mods], os.path.join(d, 'o', 'link'))[0]
+        return [size(os.path.join(d, 'o', 'objects', m.name + '.OBJ')) for m in Q.mods], [size(os.path.join(d, n + '.OBJ')) for n in p.files], bool(r and r['equal'])
+    finally: shutil.rmtree(d, True)
+
+
 @unittest.skipIf(missing(), missing())
 class Twins(unittest.TestCase):
     def test_same_exe(self):
@@ -134,6 +148,26 @@ class Twins(unittest.TestCase):
         with cf.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex: got = list(ex.map(exe, [p for n in TWINS for p in (PROGS[n], PROGS[n]._replace(files=TWINS[n]))]))
         for k, n in enumerate(TWINS):
             with self.subTest(n): self.assertTrue(PROGS[n].wrong); self.assertEqual(got[2 * k], got[2 * k + 1])
+
+
+# the last bytes of a file's _DATA, where the library or another file follows: {name: the program}
+ENDS = {n: one_file(x) for n, x in {
+    'empty': 'int f(void) { return puts(""); }', 'four': 'int f(void) { return puts("four"); }', 'last_empty': 'int f(void) { return puts("four4") + puts(""); }',
+    # nothing to take away: an even pool, one that ends in a zero of its own, variables alone
+    'even': 'int f(void) { return puts("odd"); }', 'even_empty': 'int f(void) { return puts("four") + puts(""); }',
+    'two_chars': 'char c = 5, e = 0; int f(void) { return c + e; }', 'array': 'char t[6] = "four"; int f(void) { return puts(t) + t[5]; }'}.items()}
+ENDS['float'] = one_file('double x; int more(void); int f(void) { puts("four"); x = x * 2.7; return more(); }', MORE=('-G -O -N', PUTS + 'int k = 2; int more(void) { return puts("last") + k; }\n'))
+ENDS['inner'] = one_file('int more(void); int f(void) { return puts("four") + more(); }', MORE=('-G -O -N', PUTS + 'int k = 2; int more(void) { return puts("last") + k; }\n'))
+
+
+@unittest.skipIf(missing(), missing())
+class Ends(unittest.TestCase):
+    """the zero byte with which the linker aligns the next _DATA is not the file's: each file's _DATA is as long as in the compiler's object.
+    (Not looked at: the emulator's _DATA begins at a paragraph, and up to 15 such bytes stay with the last file before it)"""
+    def test_ends(self):
+        with cf.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex: got = dict(zip(ENDS, ex.map(ends, ENDS.values())))
+        for n, (ours, true, equal) in got.items():
+            with self.subTest(n): self.assertEqual(ours, true); self.assertTrue(equal, 'the EXE linked again is another')
 
 
 if __name__ == '__main__':
