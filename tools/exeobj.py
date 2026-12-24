@@ -134,12 +134,13 @@ class Program(FarCode):
     def map(s):
         """mapsmall.py's functions and library modules, from the EXE as the compiler wrote its code:
         what the emulator's interrupts leave of an instruction reads as another"""
-        if not s.fp: s.r.tool('mapsmall.py'); return
+        how = () if 'switchcalls' in s.rules else ('--no-switches',)
+        if not s.fp: s.r.tool('mapsmall.py', *how); return
         e = s.cfg.exe; old = s.r.dcfg_path; exe = os.path.join(s.out, 'map', 'WAIT.EXE'); toml = os.path.join(s.out, 'map', 'exhume.toml')
         open(exe, 'wb').write(e[:s.r.hdr] + s.image + e[s.r.hdr + len(s.image):])
         c = open(old).read(); was = 'exe = ' + json.dumps(json.loads(re.search(r'^exe = (.*)$', c, re.M).group(1)))
         open(toml, 'w').write(c.replace(was, 'exe = ' + json.dumps(exe))); s.r.dcfg_path = toml
-        try: s.r.tool('mapsmall.py')
+        try: s.r.tool('mapsmall.py', *how)
         finally: s.r.dcfg_path = old
 
     def find_dgroup(s):

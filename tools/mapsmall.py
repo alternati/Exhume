@@ -1,13 +1,14 @@
 """Map a small- or compact-model Borland C program without an IDA listing.
 
-    python3 tools/mapsmall.py [--config PATH] [--model s|c]
+    python3 tools/mapsmall.py [--config PATH] [--model s|c] [--no-switches]
                                        writes <map>/functions.tsv and <map>/library.tsv
 
 In the small model every C file shares one _TEXT segment, so files are not segments and
 there is no listing to read them from. This finds:
 
 - functions: a recursive descent from the entry point, every near and far call target, and
-  every standard frame (push bp; mov bp,sp) as a seed, each followed to its last return;
+  every standard frame (push bp; mov bp,sp) as a seed, each followed to its last return, and
+  through the cases of the compiler's switches (compiled.cases; --no-switches: not through them);
 - Borland's runtime library: the start-up module (C0S.OBJ) and every code block of the
   toolchain's CS.LIB and MATHS.LIB modules found byte for byte (fixups as wildcards; the
   memory model's letter from --model or the config's c_opts, -ms by default)
@@ -29,12 +30,14 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import config  # noqa: E402
 import omf     # noqa: E402
+import compiled  # noqa: E402
 from iced_x86 import Decoder, FlowControl, OpKind, Register  # noqa: E402
 
 
 def main(argv):
     path, a = config.pop_config(argv)
     cfg = config.load(path)
+    follow = "--no-switches" not in a
     model = a[a.index("--model") + 1] if "--model" in a else \
         (re.search(r"-m([tsmclh])", cfg.c_opts).group(1) if re.search(r"-m([tsmclh])", cfg.c_opts) else "s")
     M = model.upper()
@@ -79,7 +82,11 @@ def main(argv):
         if start in funcs or not 0 <= start < len(text):
             continue
         seen, work, calls, data_refs, end = set(), [start], set(), set(), start
-        while work:
+        read, jumps = {}, []
+        while work or jumps:
+            if not work:                            # all that leads to a switch's jump has been read
+                work += compiled.cases(text, read, jumps.pop(), start) or ()
+                continue
             pc = work.pop()
             if pc in seen or not 0 <= pc < len(text):
                 continue
@@ -88,12 +95,15 @@ def main(argv):
                 if ins.ip in seen:
                     break
                 seen.add(ins.ip)
+                read[ins.ip] = ins
                 end = max(end, ins.ip + ins.len)
                 for k in range(ins.op_count):
                     if ins.op_kind(k) == OpKind.MEMORY and ins.memory_base == Register.NONE \
                             and ins.memory_index == Register.NONE and ins.memory_segment in (Register.DS, Register.NONE):
                         data_refs.add(ins.memory_displacement)
                 fc = ins.flow_control
+                if fc == FlowControl.INDIRECT_BRANCH and follow:
+                    jumps.append(ins)
                 if fc == FlowControl.CALL and ins.op0_kind == OpKind.NEAR_BRANCH16:
                     calls.add(ins.near_branch16)
                     if ins.near_branch16 not in funcs:

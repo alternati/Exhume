@@ -19,7 +19,7 @@ not collide. What the EXE says exactly, and small and compact do not:
 The emulator of the 8087 has code segments too (EMU_PROG, E87_PROG): found in its library, and no
 file's."""
 import bisect, os, re, struct
-import omf
+import compiled, omf
 from rulebook import N
 from iced_x86 import Decoder, FlowControl as FC, Mnemonic as M, OpKind, Register as R, Code
 
@@ -97,19 +97,22 @@ class FarCode:
         return out
 
     def seeds(s):
-        """the functions of the C files: what is called, what has a frame, what a relocated address names"""
+        """the functions of the C files: what is called, in the cases of a switch too (compiled.cases), what has a frame, what a
+        relocated address names"""
         lo = s.segments[1][0] if len(s.segments) > 1 else s.text_end; img = s.image
         todo = {m.start() for m in re.finditer(b'\x55\x8b\xec', img[:s.text_end])} | {p * 16 + o for _, p, o in s.sites()}
         out = set(); seen = set(); todo = [a for a in todo if lo <= a < s.text_end]
         while todo:
             a = todo.pop()
             if a in out or not lo <= a < s.text_end: continue
-            out.add(a); work = [a]
-            while work:
+            out.add(a); work = [a]; ins = {}; jumps = []
+            while work or jumps:
+                if not work: work += compiled.cases(img, ins, jumps.pop(), a, s.origin(a)) or (); continue
                 p = work.pop()
                 while lo <= p < s.text_end and p not in seen:
-                    seen.add(p); i = Decoder(16, img[p:p + 16], ip=p).decode(); fc = i.flow_control
+                    seen.add(p); i = ins[p] = Decoder(16, img[p:p + 16], ip=p).decode(); fc = i.flow_control
                     if i.code == Code.INVALID: break
+                    if fc == FC.INDIRECT_BRANCH and 'switchcalls' in s.rules: jumps.append(i)
                     if fc == FC.CONDITIONAL_BRANCH: work.append(s.near(i))
                     elif fc == FC.CALL and s.callee(i) is not None: todo.append(s.callee(i))
                     elif fc == FC.UNCONDITIONAL_BRANCH: p = s.near(i); continue

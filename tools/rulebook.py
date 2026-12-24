@@ -16,6 +16,7 @@ MORE = {
     'gload': 'a module with only data that ends where the library\'s data begin is the first of them',
     'ownfpu': 'most 8087 instructions with no emulator interrupt: linked with FP87.LIB',
     # the functions
+    'switchcalls': 'what the cases of a switch call is a function: the search follows the compiler\'s table (compiled.cases)',
     'labels': 'a start with no frame that the function before it runs or jumps into is a label of that one',
     'frameless': 'a function with no frame is the compiler\'s unless its own code does what the compiler never writes (compiled.py)',
     # addresses

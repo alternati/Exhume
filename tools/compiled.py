@@ -21,6 +21,7 @@ instructions  those that the code generator makes an op of (INSNS). It has a num
 What C can still do, and is taken for assembler: read a register it did not set, by its name (_BX, or _FLAGS after a call of
 the program's own) or as a variable never set that has one; load _DS; and __emit__ any byte. The other way,
 assembler code that does nothing of this cannot be told from the compiler's."""
+import cfunc
 from iced_x86 import FlowControl as FC, InstructionInfoFactory, Mnemonic as M, OpAccess, OpKind, Register as R
 
 HALVES = {R.AX: ('AL', 'AH'), R.BX: ('BL', 'BH'), R.CX: ('CL', 'CH'), R.DX: ('DL', 'DH'), R.ES: ('ES',), R.AL: ('AL',), R.AH: ('AH',), R.BL: ('BL',), R.BH: ('BH',),
@@ -106,3 +107,34 @@ def search(ctx, ins, i):
     """is the LOOP i the step of LOWER_SWITCH_TABLE_SCAN (switch.c:106): `add bx,2` before it, and back to what takes a value of CS:[BX]?"""
     t = ins.get(ctx.near(i)); b = next((x for x in ins.values() if x.next_ip == i.ip), None)
     return bool(t and b and t.mnemonic in (M.MOV, M.CMP) and t.memory_base == R.BX and t.memory_segment == R.CS and b.op_count and is_reg(b, 0, R.BX) and b.mnemonic in (M.ADD, M.INC))
+
+
+def cases(img, ins, i, start, org=0):
+    """where the indirect jump i goes, when it is of a switch the compiler made, or None. ins: the instructions
+    read so far of the function that begins at start; org: where its code segment begins. A switch has a table only in
+    two forms (switch.c: LOWER_SWITCH), and compares alone in the others:
+
+        dense   cmp bx,N; ja DEFAULT; shl bx,1; jmp cs:[bx+T]       N + 1 words at T (switch.c:266; the shift and the jump: emitfunc.c:70)
+        search  mov cx,N; mov bx,T; L: ... cs:[bx] ...; je J; add bx,2; loop L; jmp DEFAULT; J: jmp cs:[bx+2N]
+                N values at T and N words behind them (switch.c:106); of a long, N high words between, and [bx+4N]
+
+    The tables come behind the function's code (cgdriver.c:66), and each word is a label of its own function"""
+    before = {x.next_ip: x for x in ins.values()}; b = lambda x: before.get(x.ip) if x else None
+    def imm(x, r): return x is not None and x.mnemonic == M.MOV and is_reg(x, 0, r) and x.op1_kind == OpKind.IMMEDIATE16
+    got = cfunc.switch_table(img, ins, i, org)
+    if not got: return None
+    T, to, find = got
+    if find is None:
+        s = b(i); j = b(s)
+        if not (s and s.mnemonic == M.SHL and is_reg(s, 0, R.BX) and s.op1_kind == OpKind.IMMEDIATE8 and s.immediate(1) == 1): return None
+        if j and j.mnemonic == M.JMP and j.op0_kind == OpKind.NEAR_BRANCH16: j = b(j); far = True                     # the default too far for a short jump
+        else: far = False
+        c = b(j)
+        if not (j and c and j.mnemonic == (M.JBE if far else M.JA) and c.mnemonic == M.CMP and is_reg(c, 0, R.BX) and len(to) == c.immediate(1) + 1): return None
+        first = T
+    else:
+        x = ins[find[0]]; c = b(x); first = find[1]; n = len(to)
+        if not (imm(x, R.BX) and imm(c, R.CX) and i.memory_displacement in (2 * n, 4 * n)): return None
+        L = ins.get(x.next_ip)
+        if not (L and L.mnemonic in (M.MOV, M.CMP) and L.memory_base == R.BX and L.memory_segment == R.CS): return None
+    return to if i.next_ip <= first and all(start <= t < first for t in to) else None

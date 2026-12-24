@@ -212,6 +212,28 @@ P('frameless', 'acts', {'MAIN': (GO, 'extern int cdecl half(int); int more(int);
                       'HALF': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _half\n_half proc near\n mov bx,sp\n mov ax,ss:[bx+2]\n shr ax,1\n ret\n_half endp\n db 0,0,0\n_TEXT ends\n end\n"), 'MORE': (GO, 'int more(int n) { return n; }\n')},
   wrong='a limit of the rule: assembler code that does nothing the compiler does not is taken for the compiler\'s')
 P('frameless', 'near', {'MAIN': ('-G -O -k-', 'int k; int main(void) { return one() + two(); }\nint one(void) { return k; }\nint two(void) { return one() + 1; }\n')})
+# switch.c: a switch has a table in two forms, a dense one (LOWER_SWITCH_JUMP_TABLE) and a search with LOOP
+# (LOWER_SWITCH_TABLE_SCAN, of words and of longs); compares alone in the others. What only its cases call has no frame here,
+# and nothing else shows it. In l a call to a function behind has a relocated segment, and one to a function before has not
+DENSE, SPARSE = (0, 1, 2, 3, 4), (4, 10, 200, 500, 3000)
+ARMS = 'int k; long l; char c; int t[9];\n'
+
+
+def armed(n): return ARMS + ''.join(f'int arm{x}(void) {{ return k + {x}; }}\n' for x in range(n))
+def arms(on, values, pad=''): return f'switch ({on}) {{ ' + ' '.join(f'case {v}: t[{n}] = arm{n}(); {pad}break;' for n, v in enumerate(values)) + ' default: k = 9; } return k;'
+
+
+for m in 'scl':
+    for n, src in {'dense': arms('k', DENSE), 'above': arms('c', (65, 66, 67, 69, 70)), 'far': arms('k', DENSE, 't[k] = k * 3 + t[1] * t[2] + t[3]; ' * 4), 'search': arms('k', SPARSE),
+                   'register': 'register int r = k * 2; ' + arms('r', SPARSE), 'long': arms('l', SPARSE), 'compares': arms('k', (1, 90, 3000)),
+                   'inside': 'switch (k) { case 0: k = 2; break; case 1: k = 5; break; case 2: { ' + arms('l', SPARSE) + ' } case 3: k = 7; break; case 4: k = 1; break; } return 0;'}.items():
+        for sw in ('-G -O -k-', '-O -a -k- -Z') if n in ('dense', 'long') else ('-O -k-' if n in ('search', 'register') else '-G -O -k-',):       # -G: no search for a word
+            P('switchcalls', 'near' if n == 'compares' else 'acts', {'MAIN': (sw, armed(3 if n == 'compares' else 5) + 'int main(void) { ' + src + ' }\n')}, model=m, name=f'{n}_{m}' + ('_a' if '-a' in sw else ''), alone=('gaps',))
+# an indirect jump that is not a switch of the compiler's: a compare before it that is no bound, and behind its table data
+# that reads as a call, and what it would call as a function of C
+P('switchcalls', 'near', {'MAIN': (GO, 'extern int cdecl pick(int); int more(int); int main(void) { return pick(1) + more(3); }\n'),
+                          'PICK': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _pick\n_pick proc near\n push cx\n mov bx,sp\n mov bx,ss:[bx+4]\n cmp bx,3\n je out1\n shl bx,1\n jmp word ptr cs:tab[bx]\none1: mov ax,5\nout1: pop cx\n ret\ntab dw one1, out1, trap, trap\ntrap: call near ptr data1\n ret\ndata1 db 0B8h,5,0,0C3h\n_pick endp\n_TEXT ends\n end\n"),
+                          'MORE': (GO, 'int k; int more(int n) { return n + k; }\n')}, name='other', alone=('gaps',))
 # Programs that are all C (right since the rule asks a function's code and not its place):
 # under -k- (frame.c:180) only parameters, locals in
 # memory and floating arguments make a frame. SHAPES has functions of both sorts, BARE only of the sort without a frame
