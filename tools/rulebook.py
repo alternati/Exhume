@@ -53,7 +53,6 @@ MORE = {
     'switchcut': 'two functions that show different -N, -k- or -G are of two files',
     'crossing': 'between equal ways to cut, the one that parts the fewest variables\' users',
     # the C (exe2c.py)
-    'nearname': 'where data is far, a data name the decompiler declares as a function is a near variable',
     'fill': 'between a function\'s initial values and its strings lies data of the rest of the file',
     'pieces': 'a place inside a char array that is where a string begins is the string',
     # the link (relink.py, linkparts.py)

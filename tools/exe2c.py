@@ -275,10 +275,6 @@ class Stage:
         # where each file has a code segment, the two calls differ: judged() takes the function out
         if not s.P.far_code: text = re.sub(r'^([^\n{};/#]*?\b(\w+)\s*\([^{};]*\))\s*\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}[^\n]*$', decl, text, flags=re.M)
         text = s.literals(text, e)
-        # an offset pushed without a segment is a function's or, where data is far, a near variable's:
-        # the decompiler takes a name of the objects' data for a function
-        if s.P.far_data and 'nearname' in s.P.rules:
-            was = text; text = re.sub(r'^extern [\w ]+?\b(g_[0-9A-F]{4})\(\);', r'extern char near \1[];', text, flags=re.M); e['tables'] = text != was
         head = f"/* target: {e['stem']} */\n/* opts: {e['opts']} */\n/* {e['name']}: recovered by tools/exe2c.py */\n"
         p = os.path.join(s.out, src, e['stem'] + '.C'); os.makedirs(os.path.dirname(p), exist_ok=True)
         open(p, 'w', encoding='latin1').write(head + text)
@@ -382,7 +378,7 @@ class Stage:
         return (end, P.ds[end:min(S)]) if S and min(S) > end else None
 
     def step_judge(s):
-        s.need(); fns = s.load(); src = {f['stem']: os.path.join(s.out, 'src', f['stem'] + '.C') for f in fns if f['verdict'] == 'EXACT' or f['verdict'] == 'NEAR' and f.get('tables')}
+        s.need(); fns = s.load(); src = {f['stem']: os.path.join(s.out, 'src', f['stem'] + '.C') for f in fns if f['verdict'] == 'EXACT'}
         res = s.judge(list(src.values()))
         # alone in its file, a function has its locals' initial values right before its strings; in
         # the original the rest of the file's data stands between. verify.py refuses that: judged
