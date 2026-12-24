@@ -266,7 +266,7 @@ class Stage:
         def decl(m): return m.group(0) if m.group(2).lower() == mine else m.group(1).rstrip() + ';'
         # where each file has a code segment, the two calls differ: judged() takes the function out
         if not s.P.far_code: text = re.sub(r'^([^\n{};/#]*?\b(\w+)\s*\([^{};]*\))\s*\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}[^\n]*$', decl, text, flags=re.M)
-        text = s.literals(text, e)
+        text = s.numerals(e, s.literals(text, e))
         head = f"/* target: {e['stem']} */\n/* opts: {e['opts']} */\n/* {e['name']}: recovered by tools/exe2c.py */\n"
         p = os.path.join(s.out, src, e['stem'] + '.C'); os.makedirs(os.path.dirname(p), exist_ok=True)
         open(p, 'w', encoding='latin1').write(head + text)
@@ -302,6 +302,16 @@ class Stage:
         b = s.P.ds[v:v + n]; f = struct.unpack('<f' if n == 4 else '<d', b)[0]
         q = repr(f) if n == 8 else next(f'{f:.{k}g}' for k in range(1, 18) if struct.pack('<f', float(f'{f:.{k}g}')) == b)
         return (q if '.' in q or 'e' in q else q + '.0') + ('f' if n == 4 else '')
+
+    def numerals(s, e, text):
+        """a floating constant the decompiler left as a place of the file's data (`data_82`), as the number"""
+        lo = s.P.at[e['start']].module.data[0]
+        for x in re.finditer(r'^extern (?:float|double) data_([0-9a-f]+);\n', text, re.M):
+            v = lo + int(x.group(1), 16); n = s.P.consts.get(v)
+            if n not in (4, 8) or 'numerals' not in s.P.rules: continue
+            q = s.numeral(v, n)
+            text = re.sub(rf'\bdata_{x.group(1)}\b', lambda m: q if q[0] != '-' else f'({q})', text.replace(x.group(0), ''))
+        return text
 
     def symbols(s):
         """every name of the objects with its address: from exeobj.py, not from the C"""

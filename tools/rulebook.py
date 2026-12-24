@@ -54,6 +54,7 @@ MORE = {
     # the C (exe2c.py)
     'fill': 'between a function\'s initial values and its strings lies data of the rest of the file',
     'pieces': 'a place inside a char array that is where a string begins is the string',
+    'numerals': 'a place the decompiler names data_N that holds a floating constant is written as the number',
     # the link (relink.py, linkparts.py)
     'restyle': 'an EXE equal but for its header was packed: its header is laid out as the original\'s',
     'slashi': 'an image as long as its uninitialised data was linked with /i',
