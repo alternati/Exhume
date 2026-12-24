@@ -26,7 +26,6 @@ MORE = {
     'copies': 'what SCOPY@ copies from is the values of a local array or structure',
     'logic': 'an operand of AND, OR, XOR, TEST, IMUL, ADC or SBB is a number',
     'indexed': 'the displacement of an index whose base nothing shows is taken for an address',
-    'scaled': 'a constant added to a scaled index is an address',
     'begins': 'a constant loaded or pushed that equals the start of a text or of a variable is its address',
     'twice': 'an argument nothing tells about, equal to an address seen twice, is that address',
     'nextstring': 'a constant nothing tells about, equal to the end of a string where a text begins, is the next string',

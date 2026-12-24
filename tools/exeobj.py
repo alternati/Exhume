@@ -733,7 +733,6 @@ class Program(FarCode):
             doubt('number', 'the sum is a pointer: which of the two is the address is not seen'); return
         if ks: doubt('number', 'used as a number' if 'num' in ks else 'used as a ' + '/'.join(sorted(ks))); return
         t = s.text(v) if data else 0
-        if data and not s.far_data and i.mnemonic == M.ADD and o == 'idx' and 'scaled' in s.rules: add('data', False, 'added to a scaled index'); doubt('address', 'added to a scaled index'); return
         if data and not s.far_data and i.mnemonic in (M.MOV, M.PUSH) and 'begins' in s.rules:
             if t > N['text_begins'] and not s.printable(s.ds[v - 1]): add('data', False, 'a text begins there'); doubt('address', 'a text begins there'); return
             if v in s.sure: add('data', False, 'a variable begins there'); doubt('address', 'a variable begins there'); return
