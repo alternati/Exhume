@@ -227,11 +227,12 @@ class Flow:
         """is there evidence that n is of kind k, and none that it is of the other?"""
         w = s.shown(n) if isinstance(n, Node) else {}; return k in w and not {'ptr', 'num'} - {k} & set(w)
 
-    def shown(s, n):
+    def shown(s, n, weak=True):
         """the evidence of what n is. A cast, or a `void *`, can link a pointer with a number: where
         the evidence is contradictory, what its own function shows of it goes first"""
-        w = s.why(n)
-        return top(n).own if 'ptr' in w and 'num' in w and top(n).own else w
+        w = s.why(n); w = top(n).own if 'ptr' in w and 'num' in w and top(n).own else w
+        # one taken for an address by a guess (a variable begins there) is an address as long as nothing shows another kind
+        return {**w, 'ptr': w['like']} if weak and 'like' in w and not {'ptr', 'num', 'fn'} & set(w) else w
 
     def arithmetic(s):
         """of a sum that is a pointer one part is the pointer and the other a number; a pointer less a
@@ -364,7 +365,7 @@ class Flow:
         """a node of the constant at `at`, a new one for each use: the compiler takes a register that
         holds the number already for another thing of the same value"""
         n = Node(); n.kind.consts.append((at, v)); s.consts.setdefault(at, []).append(n); n.here = at, v
-        if at in s.data: n.spots.add((s.dgroup, v)); n.kind.why['ptr'] = n.own['ptr'] = at
+        if at in s.data: k = 'ptr' if s.data[at].sure else 'like'; n.spots.add((s.dgroup, v)); n.kind.why[k] = n.own[k] = at
         return n
 
     def again(s, n): return s.constant(*n.here) if isinstance(n, Node) and n.here else n
@@ -618,7 +619,9 @@ class Flow:
         """'ptr', 'fn', 'num' or None for the constant at `at`, and where that is seen"""
         if at not in s.consts: return None, None
         if at in s.sum: return s.sum[at]
-        w = {k: ip for n in reversed(s.consts[at]) for k, ip in s.shown(n).items()}; k = [x for x in ('ptr', 'fn', 'num') if x in w]
+        for weak in (False, True):
+            w = {k: ip for n in reversed(s.consts[at]) for k, ip in s.shown(n, weak).items()}; k = [x for x in ('ptr', 'fn', 'num') if x in w]
+            if k: break
         return (k[0], w[k[0]]) if len(k) == 1 else (None, None)
 
     def mixed(s, at): return at not in s.sum and any({'ptr', 'num'} <= set(s.why(n)) for n in s.consts[at])
@@ -634,7 +637,7 @@ class Flow:
         for off, n in sorted(top(s.dgroup).at.items()):
             k = [x for x in ('ptr', 'fn') if s.is_(n, x)]
             if len(k) != 1 or P.far_data and k[0] == 'ptr' and 'near' not in s.why(n) or not P.user_data(off) or not P.user_data(off + 1) or not good(off, k[0]): continue
-            why = k[0], s.why(n)[k[0]]; out.setdefault(off, why); S = s.scale.get(off, 0); o = off + S
+            why = k[0], s.shown(n)[k[0]]; out.setdefault(off, why); S = s.scale.get(off, 0); o = off + S
             end = next((x for x in starts if x >= off + S), P.lib_data) if S > 1 else off
             while o + 1 < end and (good(o, k[0]) or P.word(o) == 0):
                 if P.word(o): out.setdefault(o, why)
@@ -686,6 +689,11 @@ def settle(P):
         if F.is_(F.bases[at], 'ptr'): P.refs.remove(r); P.doubts.append(dict(at=at, fn=r.fn, val=r.val, kind='address or number', taken='number', why='a member of what a pointer points to'))
     for _ in range(N['settles']):
         F = P.flow = flow(P); more = 0
+        # a guess that something shows to be a number is taken back before anything is concluded from it
+        at = {d['at']: d for d in P.doubts}; bad = [(r, F.what(r.at)) for r in P.refs if r.space == 'data' and r.form == 'imm' and not r.sure and r.why != MIXED and r.at in at]
+        bad = [(r, ip) for r, (k, ip) in bad if k == 'num']
+        for r, ip in bad: P.refs.remove(r); at[r.at].update(taken='number', why=f'the same value is used as a number at {ip:04X}', num=True)
+        if bad: continue
         for d in P.doubts:
             if d['kind'] != 'address or number' or d['fn'] is None or d['taken'] != 'number': continue
             k, ip = F.what(d['at'])
