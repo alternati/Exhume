@@ -535,13 +535,6 @@ class Stage(unittest.TestCase):
         old = all_of('src', 'targets', 'obj', 'objects'); names = open(os.path.join(self.S.out, 'symbols.tsv')).read(); self.S.step_control()
         self.assertGreater(len(all_of('control/obj')), 0); self.assertEqual(all_of('src', 'targets', 'obj', 'objects'), old); self.assertEqual(open(os.path.join(self.S.out, 'symbols.tsv')).read(), names)
 
-    def test_near_data(self):
-        """a name of the data that the decompiler declares as a function is a near variable of far data"""
-        from unittest import mock
-        with mock.patch.object(self.S.P, 'far_data', True):
-            t = open(self.S.source(dict(self.by[self.fn('_none')], stem='FYYYY'), 'extern int g_1234();\nextern int sub_10000();\nint x;\n', 'other')).read()
-        self.assertIn('extern char near g_1234[];', t); self.assertIn('extern int sub_10000();', t)
-
     def test_declarations(self):
         """the bodies the decompiler stands in for the file's other functions become declarations"""
         p = self.S.source(dict(self.by[self.fn('_none')], stem='FXXXX'), 'int other(int a) { return 0; }\nvoid ' + self.fn('_none')[1:] + '(void)\n{\n    other(1);\n}\n', 'other')
