@@ -27,7 +27,6 @@ MORE = {
     'logic': 'an operand of AND, OR, XOR, TEST, IMUL, ADC or SBB is a number',
     'indexed': 'the displacement of an index whose base nothing shows is taken for an address',
     'begins': 'a constant loaded or pushed that equals the start of a text or of a variable is its address',
-    'twice': 'an argument nothing tells about, equal to an address seen twice, is that address',
     'nextstring': 'a constant nothing tells about, equal to the end of a string where a text begins, is the next string',
     'made': 'a number of which the decompiler makes a pointer is an address',
     # typeflow.py
@@ -76,7 +75,7 @@ N = {
     # texts
     'text_long': 4, 'text_share': 0.75, 'text_begins': 2, 'short_text': 2,
     # witnesses
-    'again': 2, 'low': 0x100, 'lonely_times': 2, 'lonely_near': 8, 'side_by_side': 3, 'chain_words': 32, 'chain_bytes': 64, 'early_steps': 8,
+    'low': 0x100, 'lonely_times': 2, 'lonely_near': 8, 'side_by_side': 3, 'chain_words': 32, 'chain_bytes': 64, 'early_steps': 8,
     'fpu_share': 2,
     # typeflow.py; the first three are its own DEEP, ROUNDS and MANY, which sieve.py sets
     'deep': 7, 'rounds': 40, 'many': 100000, 'settles': 6,

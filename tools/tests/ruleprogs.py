@@ -176,7 +176,7 @@ P('scaled', 'still', {'MAIN': (GO, 'struct s { int a, b, c; } v[9]; extern int u
 P('scaled', 'still', known={'variables': 1}, files={'MAIN': (GO, 'int a[90]; int n; int main(void) { int i = a[3]; n = i * 6 + 0xAC; return keep(i * 12 + 0xB0); }\nint kept; int keep(int v) { kept = v; return 0; }\n')})
 P('begins', 'acts', {'MAIN': (GO, 'int kept; void keep(int); int main(void) { keep((int)"a text"); return kept; }\nvoid keep(int p) { kept = p; }\n')})
 P('begins', 'near', {'MAIN': (GO, 'int a[90]; int b; int kept; void keep(int); int main(void) { a[0] = b = 3; keep(0xA8); keep(0x15C); keep(0xAA); return kept; }\nvoid keep(int p) { kept = p; }\n')})
-P('twice', 'near', {'MAIN': (GO, 'int kept; char a[300], b[9]; void keep(int); int see(char *p) { return *p; } int main(void) { b[1] = 2; see(a); see(a + 1); see(a); keep(200); keep(300); keep(400); return a[3]; }\nvoid keep(int p) { kept = p; }\n')})
+P('twice', 'still', known={'variables': 3}, files={'MAIN': (GO, 'int kept; char a[300], b[9]; void keep(int); int see(char *p) { return *p; } int main(void) { b[1] = 2; see(a); see(a + 1); see(a); keep(200); keep(300); keep(400); return a[3]; }\nvoid keep(int p) { kept = p; }\n')})
 
 # ================================================================ addresses in far data
 P('before', 'near', {'MAIN': (GO, 'int tab[5] = { 1, 2, 3 }; int main(void) { int i = 3; long n = 4L * i; return tab[i] + (int)(n >> 2); }\nint big(int n) { return n + 7; }\n')}, model='c')

@@ -775,14 +775,8 @@ class Program(FarCode):
         return None
 
     def chain(s):
-        """a constant that nothing tells about: the same as one that is an address in two other places, or
-        just where a known string ends, with a string (an empty one, too) there: the next string"""
-        times = Counter(r.val for r in s.refs if r.space == 'data' and r.sure); known = {v for v, n in times.items() if n >= N['again'] and v >= N['low'] and 'twice' in s.rules}
-        for d in s.doubts:
-            if d['taken'] == 'number' and 'nothing shows' in d['why'] and d['val'] in known and d['val'] & (d['val'] - 1):
-                f = s.at[d['fn']]; n = next(n for n, (i, c) in enumerate(f.code) if i.ip <= d['at'] < i.ip + i.len); i = f.code[n][0]
-                # only an argument, and no power of two: those are sizes and flags
-                if i.mnemonic == M.MOV and n + 1 < len(f.code) and f.code[n + 1][0].mnemonic == M.PUSH and f.code[n + 1][0].op_register(0) == i.op_register(0): d['taken'], d['why'] = 'address', 'the same value is an address elsewhere'; s.refs.append(Ref(d['at'], d['val'], 'data', 'imm', False, d['why'], f.start, i.ip))
+        """a constant that nothing tells about, just where a known string ends, with a string (an empty one, too)
+        there: the next string"""
         ends = {r.val + s.text(r.val) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val) > 1}
         go = 'nextstring' in s.rules
         while go:
