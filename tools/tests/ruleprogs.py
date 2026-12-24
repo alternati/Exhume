@@ -5,7 +5,9 @@ close and where it has to leave things alone. test_rules.py builds them, and mea
 P(rule, kind, files, ...): files {name: (switches, C)}, or ('asm', source). model: s, c or l. libs, objs, first: what
 else TLINK is given; link: its switches; equal: is the EXE to be linked again, all copied, and compared? wrong: why
 the rule gives a wrong result here (an expected failure: the rule's condition is wrong, and nobody has corrected it). alone: other
-rules that see the same, off in both measurements: with them on the rule changes nothing here."""
+rules that see the same, off in both measurements: with them on the rule changes nothing here.
+
+TWINS: programs whose EXE another source gives too, with another truth: there the condition can not be corrected."""
 from collections import namedtuple
 
 Prog = namedtuple('Prog', 'rule kind files model libs objs first link equal wrong alone')
@@ -33,7 +35,7 @@ P('cuts', 'acts', two(PUTS + 'int a = 3; int more(void); int main(void) { puts("
 P('cuts', 'near', {'MAIN': (GO, PUTS + 'char one[] = "first"; char two[] = "second"; int n = 5; int f(void) { return puts(one); } int g(void) { return puts(two); } int h(void) { return n++; } int main(void) { return f() + g() + h() + puts("last"); }\n')})
 # cdecl.c:1573: with -d a static array of characters goes into the pool, among the strings
 P('cuts', 'near', {'MAIN': ('-G -O -d', PUTS + 'int k = 2; int f(void) { return puts("a string") + puts("one more"); } static const char name[] = "an array"; int g(int n) { return name[n]; } int main(void) { return f() + g(k); }\n')}, name='merged',
-  wrong='with -d the compiler puts a static char array into the pool: a variable between strings, and one file')
+  wrong='with -d the compiler puts a static char array into the pool: a variable between strings, and one file (TWINS: another source gives this EXE)')
 # storage of a function's own statics is of the file's variables, before the pool, wherever the function is
 P('cuts', 'near', {'MAIN': (GO, PUTS + 'int f(void) { return puts("a string") + puts("two"); } int g(void) { static int n = 4; return ++n; } int main(void) { puts("three"); return f() + g(); }\n')}, name='static')
 
@@ -42,16 +44,16 @@ P('pads', 'acts', two(PUTS + 'int more(void); int f(void) { return puts("four");
                       PUTS + 'int more(void) { puts("another"); return puts("last"); }\n'))
 # an empty string that nothing refers to (`while (0) puts("")`) is a zero byte between two strings too
 P('pads', 'near', {'MAIN': (GO, PUTS + 'int f(void) { return puts("four"); } int g(void) { while (0) puts(""); return puts("last"); } int main(void) { return f() + g(); }\n')},
-  wrong='an empty string in code the compiler leaves out is a zero byte between two strings, as the alignment is')
+  wrong='an empty string in code the compiler leaves out is a zero byte between two strings, as the alignment is (TWINS: another source gives this EXE)')
 # an array of characters longer than its text ends in zeros, before the pool
 P('pads', 'near', {'MAIN': (GO, PUTS + 'char head[6] = "abcd"; int f(void) { return puts(head); } int g(void) { return puts("last"); } int main(void) { return f() + g(); }\n')}, name='array',
-  wrong='a char array one byte longer than its text, before the pool, ends as a pool and its alignment do')
+  wrong='a char array one byte longer than its text, before the pool, ends as a pool and its alignment do (TWINS: another source gives this EXE)')
 # saveregs.c:307: under -a a floating constant is aligned inside the pool
 P('pads', 'near', {'MAIN': ('-G -O -a', '#include <stdio.h>\ndouble x; int f(void) { return puts("four"); } double g(void) { return x * 2.7; } int main(void) { f(); g(); return puts("last"); }\n')}, libs=EMU, name='float')
 # the text before the zero byte can be an array longer than its text when nothing shows it is a string: likely, and not shown
 P('pads', 'acts', two(PUTS + 'int k = 2; int more(void); int main(void) { return puts("four") + more() + k; }\n', PUTS + 'int more(void) { return puts("last"); }\n'), name='doubted')
 P('pads', 'near', {'MAIN': (GO, PUTS + 'int k = 2; char head[6] = "abcd"; int f(void) { return puts(head) + k; } int g(void) { return puts("last"); } int main(void) { return f() + g(); }\n')}, name='longer',
-  wrong='a char array longer than its text, before the pool, ends as a pool and its alignment do')
+  wrong='a char array longer than its text, before the pool, ends as a pool and its alignment do (TWINS: another source gives this EXE)')
 
 # strings that meet at an odd address are of one file: a file's part begins at an even one
 P('joined', 'acts', {'MAIN': (GO, PUTS + 'int f(void) { return puts("four"); } int g(void) { return puts("two"); } int h(int n) { return n; } int main(void) { return f() + g() + h(3); }\n'),
@@ -64,7 +66,7 @@ P('joined', 'near', {'MAIN': (GO, PUTS + 'extern int cdecl tell(void); int main(
 # a switch is a file's; #pragma option changes it inside one
 P('switchcut', 'acts', two('int more(int), last(int); int main(void) { return more(2) + last(3); }\n', 'int main(void); int more(int n) { return n + 1; } int last(int n) { more(n); return n; }\n', GO, '-O -N'))
 P('switchcut', 'near', {'MAIN': (GO, 'int more(int); int main(void) { return more(2); }\n#pragma option -N\nint more(int n) { return n + 1; }\nint last(int n) { return more(n); }\n')},
-  wrong='#pragma option changes a switch inside a file: two functions that show different ones are of one')
+  wrong='#pragma option changes a switch inside a file: two functions that show different ones are of one (TWINS: another source gives this EXE)')
 P('othercode', 'acts', {'MAIN': (GO, 'extern int cdecl twice(int); extern int more(int); int main(void) { return twice(4) + more(2); }\n'),
                         'TWICE': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _twice\nplace dw 1,2,3,4\n db 90h,90h,0ffh,0ffh\n_twice proc near\n mov bx,sp\n mov ax,ss:[bx+2]\n shl ax,1\n xor cx,cx\n int 3\n ret\n_twice endp\ntail db 0ffh,0ffh,0ffh,0,1,0ffh,0ffh\n_TEXT ends\n end\n"),
                         'MORE': (GO, 'int more(int n) { return n + 1; }\n')})
@@ -88,10 +90,10 @@ P('reach', 'near', two('double x; double more(void); double f(void) { return x *
 # the pool is in the order of the source (strlit.c), and without -d each string is written again
 P('ordered', 'acts', {'MAIN': (GO, PUTS + 'char late[] = "a later one"; int f(void) { return puts("first"); } int g(void) { return puts("second"); } int h(void) { return puts(late); } int main(void) { return f() + g() + h(); }\n')})
 P('ordered', 'near', {'MAIN': ('-G -O -d', PUTS + 'int k = 1; char *p = "the same"; int f(void) { return puts("first"); } int g(void) { return puts("second"); } int h(void) { return puts("the same"); } int main(void) { return f() + g() + h() + k + puts(p); }\n')},
-  wrong='with -d a later function has the string of an earlier one: it is out of order, or of two functions, and still a string')
+  wrong='with -d a later function has the string of an earlier one: it is out of order, or of two functions, and still a string (TWINS: another source gives this EXE)')
 P('oneuser', 'acts', {'MAIN': (GO, PUTS + 'char both[] = "used twice"; int f(void) { return puts(both); } int g(void) { return puts(both); } int main(void) { return f() + g(); }\n')})
 P('oneuser', 'near', {'MAIN': ('-G -O -d', PUTS + 'int k = 1; int f(void) { return puts("first") + puts("the same"); } int g(void) { return puts("the same"); } int main(void) { return f() + g() + k; }\n')},
-  wrong='with -d (strlit.c:31) equal strings of a file are one: a text that two functions use is still a string')
+  wrong='with -d (strlit.c:31) equal strings of a file are one: a text that two functions use is still a string (TWINS: another source gives this EXE)')
 P('alltext', 'near', two(PUTS + 'int more(void); int main(void) { return puts("first") + more(); }\n', PUTS + 'int gone[3] = { 700, 800, 900 }; int more(void) { return puts("third"); }\n'))
 P('pool', 'acts', {'MAIN': (GO, 'extern int memcmp(void *, void *, int), puts(char *); char b[9]; int main(void) { if (!memcmp(b, "\\037\\213", 2)) puts("packed"); if (!memcmp(b, "\\001\\002\\003", 3)) puts("other"); return puts("end"); }\n')})
 P('pool', 'near', {'MAIN': (GO, 'extern int memcmp(void *, void *, int), puts(char *); char sign[3] = "\\037\\213"; char b[9]; int main(void) { if (!memcmp(b, sign, 2)) puts("packed"); return puts("end"); }\n')})
@@ -143,7 +145,7 @@ P('flow', 'acts', {'MAIN': (GO, 'struct s { int n; int *p; } v; int a[4] = { 1, 
 P('flow', 'near', {'MAIN': (GO, 'struct s { int n; int w; } v; int a[4] = { 1, 2, 3 }; extern int use(struct s *); void set(struct s *q, int k) { q->w = k ? 0xA8 : 0xAA; } int main(void) { a[0]++; set(&v, 1); return use(&v); }\n'), 'MORE': (O, 'struct s { int n; int w; }; int use(struct s *q) { return q->w / 3; }\n')})
 # a union has two types in one place, and a cast makes a number of a pointer
 P('flow', 'near', {'MAIN': (GO, 'union u { int n; int *p; } v; int a[4] = { 1, 2, 3 }; int one(union u *q) { return *q->p; } int two(union u *q) { return q->n * 3; } int main(void) { a[0]++; v.n = 0xAC; return two(&v) + (v.p = a, one(&v)); }\n')}, name='union',
-  wrong='a place that holds a pointer at one time and a number at another (a union) makes the number an address')
+  wrong='a place that holds a pointer at one time and a number at another (a union) makes the number an address (TWINS: another source gives this EXE)')
 # the start of a variable is a guess until a use shows what the number is
 P('flow', 'acts', {'MAIN': (GO, 'int a[4] = { 1, 2, 3 }, b[4]; int *p; void set(int k) { p = k ? a : b; } int main(void) { a[0]++; set(1); return 0; }\n')}, name='guess')
 P('words', 'acts', {'MAIN': (GO, 'int b[5]; char c[8]; int *t[] = { b, b + 1, b + 3 }; struct { int k; char *p; } v = { 5, c }; int main(void) { int i, n = 0; for (i = 0; i < 3; i++) n += *t[i]; return n + *v.p; }\n')})
@@ -244,7 +246,7 @@ P('signk', 'near', {'MAIN': (GO, 'int k; int main(void) { return more(2); }\nvoi
 P('bare', 'acts', two('int k, many(void); int main(void) { register int i; for (i = 0; i < 5; i++) k += i; return many(); }\n', 'extern int k; int many(void) { return k; } int two(void) { register int i; for (i = 0; i < 5; i++) k += i; return many(); }\n', GO, '-G -O -k-'))
 P('bare', 'near', {'MAIN': ('-G -O -k-', '#include <stdio.h>\ndouble x; void show(void) { printf("%f", x); } int main(void) { show(); return 0; }\nint more(int n) { return n; }\n')}, libs=EMU)
 P('signk', 'near', {'MAIN': ('-G -O -k-', 'int k; void given(int n) { k = 3; } int main(void) { return k; }\nint more(int n) { return n; }\n')}, name='uncalled',
-  wrong='a function with a parameter it does not use, that nothing calls directly, has a frame under -k- too (frame.c:180)')
+  wrong='a function with a parameter it does not use, that nothing calls directly, has a frame under -k- too (frame.c:180) (TWINS: another source gives this EXE)')
 # frame.c: an interrupt function, or one that saves the registers, pushes them before its `mov bp,sp`
 P('signk', 'acts', two('int k; int more(int); int main(void) { bare(); return more(2); }\nint bare(void) { k = 3; }\n', 'extern int k; int one(void) { return k; } int more(int n) { return n + one(); }\n', GO, '-G -O -k-'), name='bare')
 P('signk', 'acts', two('extern int k; int more(int); int main(void) { bare(); return more(2); }\nint bare(void) { k = 3; }\n', 'int k; void interrupt tick(void) { k++; } int more(int n) { return n; }\n', GO, '-G -O -k-'), name='tick')
@@ -261,3 +263,18 @@ P('signO', 'near', {'MAIN': (GO, '#include <dos.h>\nint k; void main(void) { k =
 
 # With no `acts` here: rules that see nothing another does not see first (reach, alltext, threes, logic, before, fardx, inside, stack,
 # argv), and those that need the decompiler's trials or a whole program (Bumpy's RULES.tsv has the measures)
+
+# ================================================================ what no condition can decide
+# another source, with another truth, that gives the same EXE to the byte: what is right for one is wrong for the other,
+# so the rule follows the likelier of the two. The names are of programs above (their `wrong` says what is taken)
+TWINS = {
+    'cuts_near_merged': {'MAIN': (GO, PUTS + 'int k = 2; int f(void) { return puts("a string") + puts("one more"); }\n'), 'MORE': (GO, 'extern int k; int f(void); char name[] = "an array"; int g(int n) { return name[n]; } int main(void) { return f() + g(k); }\n')},
+    'pads_near': {'MAIN': (GO, PUTS + 'int f(void) { return puts("four"); }\n'), 'MORE': (GO, PUTS + 'int f(void); int g(void) { return puts("last"); } int main(void) { return f() + g(); }\n')},
+    'pads_near_array': {'MAIN': (GO, PUTS + 'int f(void) { return puts("abcd"); }\n'), 'MORE': (GO, PUTS + 'int f(void); int g(void) { return puts("last"); } int main(void) { return f() + g(); }\n')},
+    'pads_near_longer': {'MAIN': (GO, PUTS + 'int k = 2; int f(void) { return puts("abcd") + k; }\n'), 'MORE': (GO, PUTS + 'int f(void); int g(void) { return puts("last"); } int main(void) { return f() + g(); }\n')},
+    'switchcut_near': {'MAIN': (GO, 'int more(int); int main(void) { return more(2); }\n'), 'MORE': ('-G -O -N', 'int more(int n) { return n + 1; }\nint last(int n) { return more(n); }\n')},
+    'ordered_near': {'MAIN': (GO, PUTS + 'extern char same[]; int k = 1; char *p = same; char same[] = "the same"; int f(void) { return puts("first"); } int g(void) { return puts("second"); } int h(void) { return puts(same); } int main(void) { return f() + g() + h() + k + puts(p); }\n')},
+    'oneuser_near': {'MAIN': (GO, PUTS + 'int k = 1; char first[] = "first"; char same[] = "the same"; int f(void) { return puts(first) + puts(same); } int g(void) { return puts(same); } int main(void) { return f() + g() + k; }\n')},
+    'signk_near_uncalled': {'MAIN': (GO, 'int k; void given(void) { k = 3; }\n'), 'MORE': ('-G -O -k-', 'extern int k; int main(void) { return k; }\nint more(int n) { return n; }\n')},
+    'flow_near_union': {'MAIN': (GO, 'union u { int n; int *p; } v; int a[4] = { 1, 2, 3 }; int one(union u *q) { return *q->p; } int two(union u *q) { return q->n * 3; } int main(void) { a[0]++; v.p = a + 2; return two(&v) + (v.p = a, one(&v)); }\n')},
+}

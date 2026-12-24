@@ -25,7 +25,7 @@ import concurrent.futures as cf, os, shutil, subprocess, sys, tempfile, unittest
 from collections import Counter
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ruleprogs import PROGS
+from ruleprogs import PROGS, TWINS
 from test_exeobj import EXHUME, TC, missing
 TASM = os.environ.get('EXHUME_TASM') or os.path.join(EXHUME, 'toolchain', 'borland-tc101', 'TASM')
 
@@ -120,6 +120,21 @@ def test(name):
 
 
 for _n in PROGS: setattr(Rules, 'test_' + _n, test(_n))
+
+def exe(p):
+    d = tempfile.mkdtemp(prefix='rule')
+    try: make(d, p); return open(os.path.join(d, 'P.EXE'), 'rb').read()
+    finally: shutil.rmtree(d, True)
+
+
+@unittest.skipIf(missing(), missing())
+class Twins(unittest.TestCase):
+    def test_same_exe(self):
+        """what no condition can decide: two sources with two truths, and one EXE"""
+        with cf.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex: got = list(ex.map(exe, [p for n in TWINS for p in (PROGS[n], PROGS[n]._replace(files=TWINS[n]))]))
+        for k, n in enumerate(TWINS):
+            with self.subTest(n): self.assertTrue(PROGS[n].wrong); self.assertEqual(got[2 * k], got[2 * k + 1])
+
 
 if __name__ == '__main__':
     a = sys.argv[1:]; tsv = '--tsv' in a; names = [n for n in PROGS if not [x for x in a if x[0] != '-'] or any(n.startswith(x) for x in a)]
