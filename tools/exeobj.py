@@ -1135,6 +1135,16 @@ class Program(FarCode):
         compare a variable of its own with _SP, and call a function of its own"""
         o = f.fn.order; return (s.lib.get(s.callee(f.fn.ins[o[o.index(f.fn.entry) - 1]])) or '').endswith('OVERFLOW@')
 
+    @staticmethod
+    def exit(I):
+        """where the function's exit code begins: what it pops, and its return"""
+        a = None
+        for n, i in enumerate(reversed(I)):
+            r = i.op0_register if i.op_count and i.op0_kind == OpKind.REGISTER else None
+            if i.flow_control == FC.RETURN if not n else i.mnemonic == M.LEAVE or i.mnemonic == M.POP and r in (R.SI, R.DI, R.BP, R.DS) or i.mnemonic == M.MOV and r == R.SP and i.op1_kind == OpKind.REGISTER and i.op1_register == R.BP: a = i.ip
+            else: break
+        return a
+
     def signs(s):
         """what each function's code shows of its file's switches: f.sw[x] True or False when one of
         the two settings cannot give this code, f.signs[x] how many times it is seen"""
@@ -1152,7 +1162,7 @@ class Program(FarCode):
                 elif not f.fn.frame and ('bare' in s.rules or not f.fn.saved) and not any(i.memory_base == R.BP for i in I):
                     if f.start in given: s.unused.add(f.start)
                     else: seen('k', False)
-            targets = {s.near(i) for i in I if i.flow_control in BRANCH} | {x for t in (f.fn.tables.values() if f.fn else ()) for x in t}
+            targets = Counter([s.near(i) for i in I if i.flow_control in BRANCH] + [x for t in (f.fn.tables.values() if f.fn else ()) for x in t]); leaves = s.exit(I)
             for n, i in enumerate(I):
                 j = I[n + 1] if n + 1 < len(I) else None; k = I[n + 2] if n + 2 < len(I) else None
                 if i.flow_control in (FC.CALL, FC.INDIRECT_CALL) and j is not None:
@@ -1161,8 +1171,11 @@ class Program(FarCode):
                     elif j.mnemonic == M.INC and reg(j, 0) == R.SP and k is not None and k.mnemonic == M.INC and reg(k, 0) == R.SP: seen('G', True)
                     elif j.mnemonic == M.ADD and reg(j, 0) == R.SP and j.immediate(1) == 4: seen('G', True)
                 # a jump to the next instruction, or code that nothing reaches: -O takes both out (it
-                # can leave a jump that nothing reaches)
-                if i.flow_control == FC.UNCONDITIONAL_BRANCH and (s.near(i) == i.next_ip or j is not None and j.ip not in targets and j.flow_control != FC.UNCONDITIONAL_BRANCH): seen('O', False)
+                # can leave a jump that nothing reaches). The exit code stands whether reached or not (frame.c), and a jump
+                # forward to a place that nothing else goes to can be the source's own (__emit__, asm), which -O keeps:
+                # where a loop, a switch, an `if` or a `return` ends, others go too
+                if i.flow_control == FC.UNCONDITIONAL_BRANCH and (s.near(i) == i.next_ip or j is not None and j.ip not in targets and j.ip != leaves and j.flow_control != FC.UNCONDITIONAL_BRANCH) \
+                        and (s.near(i) <= i.ip or targets[s.near(i)] > 1 or s.near(i) == leaves): seen('O', False)
             for x, c in f.signs.items():
                 if len(c) == 1: f.sw[x] = next(iter(c))
                 elif x == 'O': f.sw[x] = False                  # one is enough: -O leaves none

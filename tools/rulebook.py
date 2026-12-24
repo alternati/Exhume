@@ -49,7 +49,7 @@ MORE = {
     'signN': '-N, by the stack check at a function\'s start: what it calls is the library\'s routine for it',
     'signk': '-k-, by a function that sets up no frame, not even after it saves registers',
     'signG': '-G, by how the arguments of a call are dropped',
-    'signO': 'no -O, by a jump to the next instruction or code nothing reaches',
+    'signO': 'no -O, by a jump to the next instruction or code nothing reaches, but for the exit code and a jump the source could write itself',
     'trials': '-G and -O, by the setting under which the decompiler finds a function',
     # file limits
     'othercode': 'code of another kind between two functions is between two files',

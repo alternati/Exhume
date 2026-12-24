@@ -241,8 +241,13 @@ P('signk', 'acts', two('extern int k; int more(int); int main(void) { bare(); re
 P('signG', 'acts', two('int more(int); int k; int main(void) { more(2); return more(3); }\n', 'extern int k; int more(int n) { if (n) more(n - 1); return n; } int last(int n) { more(n); return k; }\n', GO, O))
 P('signG', 'near', {'MAIN': (GO, '#include <dos.h>\nint k; int more(int n); int main(void) { more(2); __emit__(0x59); return more(k); }\nint more(int n) { return n; }\n')})
 P('signO', 'acts', two('int more(int); int main(void) { return more(2); }\n', 'int more(int n) { while (1) { if (n > 4) break; n++; } return n; }\nint last(int n) { if (n) return 3; else return 4; }\n', GO, '-G'))
-P('signO', 'near', {'MAIN': (GO, '#include <dos.h>\nint k; int main(void) { k = 3; __emit__(0xEB, 0x00); return more(k); }\nint more(int n) { return n; }\n')},
-  wrong='a jump the source writes itself (__emit__, asm) is kept under -O')
+P('signO', 'near', {'MAIN': (GO, '#include <dos.h>\nint k; int main(void) { k = 3; __emit__(0xEB, 0x00); return more(k); }\nint more(int n) { return n; }\n')})
+# jumpopt.c: without -O a jump to a jump, or over nothing, stays; one the source writes itself stays under -O too
+P('signO', 'acts', {'MAIN': ('-G', 'int k; void more(int n) { switch (n) { case 1: k = 2; break; case 5: k = 3; break; } }\nint main(void) { more(5); }\n')}, name='break')
+P('signO', 'acts', {'MAIN': ('-G', 'int k; int more(int n) { k = n; return k; }\nvoid main(void) { more(5); }\n')}, name='return')
+P('signO', 'acts', {'MAIN': ('-G', 'int k; int main(void) { spin(k); }\nint spin(int n) { if (n > k) { return n; k = 7; } k++; return k; }\n')}, name='dead')
+P('signO', 'near', {'MAIN': (GO, 'int k; int main(int n) { if (n > 3) spin(n); return k; }\nint spin(int n) { for (;;) switch (n) { case 1: k = 4; case 2: k++; case 3: k--; case 4: n++; case 5: n = k; } }\n')}, name='forever')
+P('signO', 'near', {'MAIN': (GO, '#include <dos.h>\nint k; void main(void) { k = 3; __emit__(0xEB, 2, 0x90, 0x90); k = 4; }\n')}, name='over')
 
 # With no `acts` here: rules that see nothing another does not see first (reach, alltext, threes, logic, before, fardx, inside, stack,
 # argv), and those that need the decompiler's trials or a whole program (Bumpy's RULES.tsv has the measures)
