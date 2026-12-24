@@ -63,7 +63,7 @@ The library's data begins where the first of its modules has its own, the emulat
 
 A trial has few compiles. A function exact under other switches than its file's is therefore tried under the file's with all the compiles a function may take. If it is exact there too, it shows nothing. If not, it is of another file (`firm`), even alone between two functions of the first.
 
-`--without RULE,...` leaves rules out, to measure them (`exeobj.RULES`). A rule stays only if it finds more and loses nothing.
+`--without RULE,...` leaves rules out, to measure them (`exeobj.RULES`). A rule stays only if it finds more and loses nothing. What the stage infers without a rule of its author's has a name in `tools/rulebook.py`, with the numbers in the code; `tools/sieve.py` measures a program with rules off or a number changed, and `tools/tests/ruleprogs.py` has small invented programs where a rule has to act, or must not, with the ones where it is wrong today.
 
 ## What to trust
 
