@@ -213,6 +213,34 @@ P('flanked', 'acts', {'MAIN': (GO, 'extern int cdecl half(int); int more(int); i
   wrong='assembler code with no frame right behind a function of the compiler is taken for the compiler\'s')
 P('flanked', 'near', {'MAIN': ('-G -O -k-', 'int k; int main(void) { return one() + two(); }\nint one(void) { return k; }\nint two(void) { return one() + 1; }\n')},
   wrong='a program compiled with -k- can have no function with a frame: then none is the compiler\'s')
+# What `flanked` does to programs that are all C, as a measure: under -k- (frame.c:180) only parameters, locals in
+# memory and floating arguments make a frame. SHAPES has functions of both sorts, BARE only of the sort without a frame
+SHAPES = PUTS + 'int k{n}, t{n}[5]; int leaf{n}(void) { return k{n}; }\nvoid sets{n}(void) { k{n} = 3; }\nint args{n}(int n) { return n + k{n}; }\nint here{n}(void) { int v[3]; v[k{n}] = 1; return v[0]; }\n' \
+         'int sums{n}(void) { register int i; register int s = 0; for (i = 0; i < 5; i++) s += t{n}[i]; return s; }\nint calls{n}(void) { sets{n}(); return leaf{n}() + args{n}(2) + here{n}() + sums{n}(); }\nint says{n}(void) { return puts("file {n}"); }\n'
+BARE = PUTS + 'int k{n}, t{n}[5]; int leaf{n}(void) { return k{n}; }\nvoid sets{n}(void) { k{n} = 3; }\n' \
+       'int sums{n}(void) { register int i; register int s = 0; for (i = 0; i < 5; i++) s += t{n}[i]; return s; }\nint calls{n}(void) { sets{n}(); return leaf{n}() + sums{n}(); }\nint says{n}(void) { return puts("file {n}"); }\n'
+K = '-G -O -k-'
+
+
+def three(*files):
+    """{file: (switches, C)}: ONE, TWO and THREE, each of (switches, SHAPES or BARE), with main in the last"""
+    main = 'int calls1(void), says1(void), calls2(void), says2(void); int main(void) { return calls1() + says1() + calls2() + says2() + calls3() + says3(); }\n'
+    return {name: (sw, src.replace('{n}', n) + main * (n == '3')) for name, n, (sw, src) in zip(('ONE', 'TWO', 'THREE'), '123', files)}
+
+
+for m in 'scl':
+    # the rule is wrong: no function with a frame before the program's first ones, or none at all
+    P('flanked', 'near', three((K, SHAPES), (K, SHAPES), (K, SHAPES)), model=m, name=f'all_{m}', wrong='-k- in every file: the functions before the first one with a frame are set aside')
+    P('flanked', 'near', three((K, BARE), (K, BARE), (K, BARE)), model=m, name=f'bare_{m}', wrong='-k- in every file and no function with a frame: all are set aside')
+    P('flanked', 'near', three((K, BARE), (GO, SHAPES), (GO, SHAPES)), model=m, name=f'first_{m}', wrong='-k- in the first file, with no frame in it: the whole file is set aside')
+    P('flanked', 'near', {'MAIN': (K, PUTS + 'int main(void) { return puts("alone"); }\n')}, model=m, first=('WILDARGS',), name=f'alone_{m}', wrong='one function, without a frame, between the start-up code and the library: it is set aside')
+    # the rule is right: a function with a frame lies before them
+    P('flanked', 'near', three((GO, SHAPES), (K, SHAPES), (GO, SHAPES)), model=m, name=f'some_{m}')
+    P('flanked', 'near', three((GO, SHAPES), (K, BARE), (GO, SHAPES)), model=m, name=f'middle_{m}')
+    P('flanked', 'near', three((GO, SHAPES), (GO, SHAPES), (K, BARE)), model=m, name=f'last_{m}')
+# what the rule is for: assembler code before the program's first function with a frame. It takes its value in AX
+P('flanked', 'acts', {'PORT': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _port, _twice\n_port proc near\n push cx\n mov ax,7\n mov cx,3\nmore: call _twice\n loop more\n pop cx\n ret\n_port endp\n_twice proc near\n push dx\n mov dx,ax\n add ax,dx\n pop dx\n ret\n_twice endp\n_TEXT ends\n end\n"),
+                      'MAIN': (GO, 'extern int cdecl port(void); int more(int); int main(void) { return port() + more(1); }\n'), 'MORE': (GO, 'int more(int n) { return n; }\n')}, name='front')
 P('after', 'near', {'MAIN': (GO, 'extern int atoi(char *); int more(int); int abs(int n) { return n < 0 ? -n : n; } int main(void) { return more(3) + abs(-2) + atoi("5"); }\n'), 'MORE': (O, 'int more(int n) { return n + 1; }\n')})
 P('called', 'acts', {'MAIN': (GO, '#include <math.h>\n#include <stdlib.h>\nextern unsigned _heaplen = 9000; int k; int main(void) { k = _heaplen; return (int)sqrt((double)k); }\nint matherr(struct exception *e) { return e != 0; }\n')}, libs=EMU, equal=True)
 P('called', 'near', {'MAIN': (GO, '#include <stdlib.h>\nint heaplen = 9000; int matherr2(int n) { return n; } int main(void) { return matherr2(heaplen); }\n')}, equal=True)
