@@ -184,8 +184,15 @@ P('withds', 'acts', alone=('flow',), files={'MAIN': (GO, PUTS + 'char b[9]; char
 P('withds', 'near', {'MAIN': (GO, 'char b[200]; long n; extern int two(int, int); int main(void) { b[1] = 3; n = 0xACL; return two(0xAA, 0xA8); }\nint two(int a, int b) { return a + b; }\n')}, model='c')
 P('fardx', 'near', {'MAIN': (GO, 'struct s { char pad[150]; int n; }; struct s v; int f(struct s near *p) { return p->n; } int main(void) { v.n = 3; return f((struct s near *)&v); }\n')}, model='c',
   wrong='through a near pointer a member 128 bytes on or more is a word displacement of DS too, and no address')
-P('dxbx', 'near', {'MAIN': (GO, '#include <dos.h>\nint a = 1, b = 2, c; int main(void) { _DX = b; _BX = a; c = _BX + _DX; return c; }\n')}, model='c',
-  wrong='two words side by side loaded into DX and BX need not be one far pointer')
+P('dxbx', 'near', {'MAIN': (GO, '#include <dos.h>\nint a = 1, b = 2, c; int main(void) { _DX = b; _BX = a; c = _BX + _DX; return c; }\n')}, model='c')
+# the compiler loads a far pointer into DX:BX to add to its offset (exeobj.dxbx): a sum of a far pointer, stored, passed on, compared, and with equal tails joined by -O
+TAKE = 'int take(int *p, int *q) { return *p + *q; }\n'
+P('dxbx', 'acts', {'MAIN': (GO, 'int *base; int wide = 2, n = 1; extern int take(int *, int *); int main(void) { int *p, *q; p = base + n * wide; q = p + wide; return take(p, q); }\n' + TAKE)}, model='c', name='stored')
+P('dxbx', 'acts', {'MAIN': (GO, 'struct s { int a, b, c; } *base; int n = 1; int main(void) { struct s *p = base + n; return p->a + p->c; }\n')}, model='c', name='member')
+P('dxbx', 'acts', {'MAIN': (GO, 'struct s { int a, b, c; } *base; int n = 1; extern int same(struct s *); int main(void) { struct s v; return same(&v); }\nint same(struct s *p) { return p == base + n; }\n')}, model='c', name='compared')
+P('dxbx', 'acts', {'MAIN': (GO, 'struct s { int a, b, c; } *base; int k, n = 1; int main(void) { struct s *p; int i; for (i = 0; i < 9; i++) { if (k == i) { n++; p = base + n; } else p = base + n; k += p->b; } return k; }\n')}, model='c', name='joined')
+P('dxbx', 'near', {'MAIN': (GO, '#include <dos.h>\nint a = 1, b = 2, c; int main(void) { _DX = b; _BX = a; _BX += 4; c = _BX + _DX; return c; }\n')}, model='c', name='added')
+P('dxbx', 'near', {'MAIN': (GO, '#include <dos.h>\nint a = 1, b = 2, c, d; int main(void) { _DX = b; _BX = a; c = _BX; d = _DX; return c + d; }\n')}, model='c', name='apart')
 P('inside', 'near', {'MAIN': (GO, 'char *names[2] = { "one", "two" }; int after[3] = { 1, 2, 3 }; int main(void) { int i = 1; return *names[i] + after[i]; }\n')}, model='c')
 P('pairs', 'acts', {'MAIN': (GO, 'long a = 5, b; int n; int main(void) { a += n; b = a; if (a == 7) n = 2; return n; }\n')})
 P('pairs', 'near', {'MAIN': (GO, 'int a = 5, b = 6, c = 7, d; int main(void) { d = a; c = b; a = d | b; b = c; return a + b; }\n')})

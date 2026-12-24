@@ -1084,6 +1084,31 @@ class Program(FarCode):
             else: reg.pop(d, None); val.pop(d, None)
         return out
 
+    def dxbx(s, I):
+        """the instructions that begin the loading of a far pointer into DX:BX, or its storing from there. The compiler
+        does so for a sum of a pointer: the segment, then the offset, from two words side by side; something is added to
+        the offset alone; and then the two go on as one: stored side by side, pushed, compared, or to ES. Two variables that
+        a program puts into _DX and _BX itself do not"""
+        reg = lambda i, k: i.op_register(k) if i.op_kind(k) == OpKind.REGISTER else None; pos = {i.ip: n for n, i in enumerate(I)}; out = set()
+        place = lambda i: (i.memory_segment, i.memory_base, i.memory_index, i.memory_displacement)
+        beside = lambda a, b: place(a)[:3] == place(b)[:3] and (place(b)[3] - place(a)[3]) & 0xFFFF == 2       # b is the word behind a
+        memory = lambda i, k: i.mnemonic == M.MOV and i.op_kind(k) == OpKind.MEMORY
+        for n, (h, l) in enumerate(zip(I, I[1:])):
+            if not (memory(h, 1) and memory(l, 1) and (reg(h, 0), reg(l, 0)) == (R.DX, R.BX) and beside(l, h)): continue
+            k = n + 2; been = set(); summed = False; bx = None; pushed = False
+            while k < len(I) and k not in been:
+                been.add(k); i = I[k]; r = reg(i, 0) if i.op_count else None; k += 1
+                if i.flow_control == FC.UNCONDITIONAL_BRANCH: k = pos.get(s.near(i), len(I)); continue      # -O joins equal tails
+                if i.mnemonic in (M.ADD, M.SUB) and r == R.BX and reg(i, 1) != R.DX or i.mnemonic in (M.INC, M.DEC) and r == R.BX: summed = True; continue
+                if summed and memory(i, 0) and reg(i, 1) == R.BX: bx = k - 1; continue
+                if bx is not None and memory(i, 0) and reg(i, 1) == R.DX and beside(I[bx], i):
+                    out |= {n, bx} if k - 1 == bx + 1 else {n}; break
+                if summed and i.mnemonic == M.PUSH and r == R.DX: pushed = True; continue
+                if pushed and i.mnemonic == M.PUSH and r == R.BX or summed and i.mnemonic == M.MOV and (r, reg(i, 1)) == (R.ES, R.DX): out.add(n); break
+                if summed and i.mnemonic == M.CMP and r == R.DX and i.op1_kind == OpKind.MEMORY and k + 1 < len(I) and I[k + 1].mnemonic == M.CMP and reg(I[k + 1], 0) == R.BX and I[k + 1].op1_kind == OpKind.MEMORY and beside(I[k + 1], i): out.add(n); break
+                if i.flow_control != FC.NEXT or i.mnemonic in (M.CWD, M.MUL, M.IMUL, M.DIV, M.IDIV, M.XCHG) or r in (R.DX, R.DL, R.DH, R.BX, R.BL, R.BH) and i.mnemonic not in (M.CMP, M.TEST, M.PUSH): break
+        return out
+
     def pairs(s):
         four = {r.val for r in s.refs if r.space == 'data' and r.size == 4}
         byfn = defaultdict(list)
@@ -1091,7 +1116,7 @@ class Program(FarCode):
             if r.space == 'data' and r.form in ('direct', 'indexed') and r.size == 2: byfn[r.fn].append(r)
         for a, rs in byfn.items():
             f = s.at[a]; pos = {i.ip: n for n, (i, c) in enumerate(f.code)}; I = [i for i, c in f.code]
-            rs.sort(key=lambda r: r.ip)
+            rs.sort(key=lambda r: r.ip); far = s.dxbx(I) if s.far_data and 'dxbx' in s.rules else ()
             for x, y in zip(rs, rs[1:]):
                 if abs(x.val - y.val) != 2 or pos[y.ip] - pos[x.ip] > 2: continue
                 lo, hi = (x, y) if x.val < y.val else (y, x); p, q = I[pos[lo.ip]], I[pos[hi.ip]]
@@ -1105,7 +1130,7 @@ class Program(FarCode):
                     or m == {M.MOV} and q.op0_kind == OpKind.MEMORY and q.op1_kind == OpKind.REGISTER and q.op1_register == R.DS \
                     or m == {M.PUSH} and (lo.ip > hi.ip) and s.far_data and lo.val in four \
                     or p.mnemonic == M.MOV and q.mnemonic == M.OR and q.ip == p.next_ip and reg(p, 0) is not None and reg(p, 0) == reg(q, 0) and pos[hi.ip] + 1 < len(I) and I[pos[hi.ip] + 1].mnemonic in (M.JE, M.JNE) \
-                    or 'dxbx' in s.rules and s.far_data and m == {M.MOV} and pos[y.ip] - pos[x.ip] == 1 and (x is hi and (reg(p, 0), reg(q, 0)) == (R.BX, R.DX) or x is lo and (reg(p, 1), reg(q, 1)) == (R.BX, R.DX))
+                    or pos[y.ip] - pos[x.ip] == 1 and pos[x.ip] in far
                 if long: s.halves.add(hi.val)
         s.halves |= {v + 2 for v in four}
         if 'inside' in s.rules:                           # a relocated far pointer is one: its two words can be pushed as any two
