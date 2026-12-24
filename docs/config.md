@@ -40,7 +40,8 @@ For `tools/exe2c.py`, C from a stripped Turbo C++ 1.01 EXE ([exe2c.md](exe2c.md)
 
 - `decompiler`: the checkout of the decompiler, a path relative to the project's root. The environment's `EXHUME_DECOMPILER` wins over it. One of the two is required.
 - `out`: where everything goes (default `<build>/exe2c`). The `objects` step deletes it first.
-- `budget`, `switches_budget`: compiles a function may take when it is decompiled (400) and while switches are tried (40).
+- `budget`, `switches_budget`: compiles a function may take when it is decompiled (400) and while switches are tried (20).
+- `switches_budget_of`: the second for single functions, by address: `{ "2104" = 40 }`. For a function whose switches 20 compiles do not show.
 - `faults`: matching functions in which `control` plants faults, evenly spread (60; 0 is all).
 
 ## [watcom]

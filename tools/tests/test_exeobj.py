@@ -466,6 +466,17 @@ class Stage(unittest.TestCase):
 
     def test_no_answer(self): self.assertEqual(self.by['_main']['verdict'], 'INCOMPLETE')
 
+    def test_trial_limit(self):
+        """a trial has the project's few compiles, and one function its own number of them where the configuration says so"""
+        from unittest import mock
+        S = self.S; f, g = S.P.fns[:2]; seen = {}; was = S.P.trial; opt = dict(S.opt); t = os.path.join(S.out, 'trial.json'); kept = open(t).read()
+        def pool(jobs, run=None): seen.update({j[0][0]: j[4] for j in jobs}); return {j[0]: dict(verdict='NEAR', score=1) for j in jobs}
+        try:
+            with mock.patch.object(S, 'pool', pool), mock.patch.object(S.P, 'modules'), mock.patch.object(S.P, 'write'):
+                S.opt['switches_budget_of'] = {f'{f.start:04X}': 40}; S.step_switches(); self.assertEqual((seen[f.start], seen[g.start]), (40, 20))
+                S.opt['switches_budget_of'] = {f'{f.start + 1:04X}': 40}; self.assertRaisesRegex(SystemExit, 'no function begins', S.step_switches)
+        finally: S.P.trial = was; S.opt.clear(); S.opt.update(opt); open(t, 'w').write(kept)
+
     def test_string_by_its_place(self):
         """a name of the place where a string stands becomes the string; one of a variable does not"""
         P = self.S.P; v, n = next((v, n) for v, n in sorted(P.strings.items()) if n > 4); m = next(m for m in P.mods if m.data[0] <= v < m.data[1]); e = dict(start=m.fns[0].start)

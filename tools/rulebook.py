@@ -62,7 +62,7 @@ MORE = {
 
 N = {
     # exe2c.py: compiles
-    'trial': 40,                 # that a trial of switches may take ([exe2c] switches_budget wins)
+    'trial': 20,                 # that a trial of switches may take ([exe2c] switches_budget wins, and switches_budget_of for one function)
     'budget': 400,               # that a function may take ([exe2c] budget wins)
     # exeobj.miss, modules: the price of a function against its file, in cuts
     'w_seen': 1.0, 'w_proof': 1.5, 'w_firm': 2.5, 'w_near': 0.5, 'w_cut': 1.0, 'w_cross': 0.01, 'w_lean': 0.01,

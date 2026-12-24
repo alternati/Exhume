@@ -38,7 +38,8 @@ project's own (C sources, target tables, symbols.tsv). Everything goes to [exe2c
     decompiler = "PATH"     the decompiler's checkout (tools/decompile.py and tools/objview.py in it);
                             the environment's EXHUME_DECOMPILER wins. It is not part of Exhume
     out = "build/exe2c"
-    budget = 400            compiles a function may take; switches_budget = 40 while trying switches
+    budget = 400            compiles a function may take; switches_budget = 20 while trying switches
+    switches_budget_of = { "1A2B" = 40 }    the same for one function, by the address it has in files/ and functions.tsv
     faults = 60             matching functions the control plants faults in, evenly spread; 0: all
 The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.md has the rest."""
 import inspect, json, os, pickle, re, shutil, struct, sys, time
@@ -186,9 +187,10 @@ class Stage:
         return len(done)
 
     def step_switches(s):
-        s.need(); P = s.P; P.trial = {}; n = 0; t0 = time.time()
+        s.need(); P = s.P; P.trial = {}; n = 0; t0 = time.time(); of = {int(a, 16): v for a, v in s.opt.get('switches_budget_of', {}).items()}
+        if of.keys() - P.at.keys(): sys.exit('exe2c: switches_budget_of: no function begins at ' + ' '.join(f'{a:04X}' for a in sorted(of.keys() - P.at.keys())))
         def tried(want):
-            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'))), s.opt['switches_budget']) for f, c in want]
+            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'))), of.get(f.start, s.opt['switches_budget'])) for f, c in want]
             jobs.sort(key=lambda j: -(P.at[j[0][0]].end - j[0][0]))
             for (a, c), r in s.pool(jobs).items(): P.trial.setdefault(a, {})[c] = 0 if r['verdict'] == 'EXACT' else r['score']
             return len(jobs)
