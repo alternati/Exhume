@@ -52,7 +52,7 @@ strings and no variable between them are taken for one: limits.tsv says where th
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook
+import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook, compiled
 from rulebook import N
 from farcode import FarCode
 from cfunc import Fn, NotRead, WORD
@@ -350,18 +350,9 @@ class Program(FarCode):
                 p = f.end; bisect.insort(bounds, p); f, nxt = add(p); new += 1
         s.found_by['gaps'] = new
         order = [got[a] for a in sorted(got)]; s.others = []
-        # the compiler's: a frame, or a place between two that have one
+        # the compiler's: a frame, or code that shows nothing it does not write (compiled.py)
         keep = []
-        for k, f in enumerate(order):
-            p, n = (order[k - 1] if k else None), (order[k + 1] if k + 1 < len(order) else None)
-            j = k + 1
-            while j < len(order) and not order[j].framed and order[j].start <= order[j - 1].end + 1: j += 1
-            i = k - 1
-            while i > 0 and not order[i].framed and order[i + 1].start <= order[i].end + 1: i -= 1
-            side = lambda a, b: a is not None and b.start - a.end <= 1
-            ok = f.framed or (p and n and side(p, f) and side(f, n) and i >= 0 and order[i].framed and j < len(order) and order[j].framed) \
-                or (f.fn and p and side(p, f) and order[i].framed and i >= 0)
-            (keep if ok or 'flanked' not in s.rules and f.fn else s.others).append(f)
+        for f in order: (keep if f.framed or f.fn and ('frameless' not in s.rules or not compiled.why_not(s, f.fn, got)) else s.others).append(f)
         if 'after' in s.rules and not s.far_code:
             # the linker lays the program's files first and what they need of the libraries behind them: a
             # function among the library's modules is a library's, though no module was found there

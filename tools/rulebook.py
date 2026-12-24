@@ -17,7 +17,7 @@ MORE = {
     'ownfpu': 'most 8087 instructions with no emulator interrupt: linked with FP87.LIB',
     # the functions
     'labels': 'a start with no frame that the function before it runs or jumps into is a label of that one',
-    'flanked': 'a function with no frame is the compiler\'s only beside, or between, functions that have one',
+    'frameless': 'a function with no frame is the compiler\'s unless its own code does what the compiler never writes (compiled.py)',
     # addresses
     'checked': 'the word compared with SP in a function\'s first instructions is __brklvl or __stklen',
     'wide': 'a constant or displacement written as a word though it fits in a byte is an address',

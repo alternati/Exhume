@@ -208,12 +208,12 @@ P('records', 'near', {'MAIN': (GO, 'struct s { int x, y, z; }; struct s one[1]; 
 P('gaps', 'acts', {'MAIN': ('-G -O -k-', 'int k; int main(void) { int v[2]; v[1] = k; return v[1]; }\nint none(void) { return k; }\nint more(int n) { return n; }\n')})
 P('gaps', 'near', {'MAIN': (GO, 'int k; int main(void) { return more(k); }\nint more(int n) { switch (n) { case 1: return 4; case 2: return 9; case 3: return 1; case 4: return 7; case 5: return 2; } return 0; }\nint last(int n) { return n; }\n')})
 P('labels', 'near', {'MAIN': ('-G -O -k-', 'int k; int main(void) { int v[2]; v[1] = one() + two(); return v[1]; }\nint one(void) { return k; }\nint two(void) { return one() + 1; }\nint more(int n) { return n + one(); }\n')})
-P('flanked', 'acts', {'MAIN': (GO, 'extern int cdecl half(int); int more(int); int main(void) { return half(4) + more(1); }\n'),
+P('frameless', 'acts', {'MAIN': (GO, 'extern int cdecl half(int); int more(int); int main(void) { return half(4) + more(1); }\n'),
                       'HALF': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _half\n_half proc near\n mov bx,sp\n mov ax,ss:[bx+2]\n shr ax,1\n ret\n_half endp\n db 0,0,0\n_TEXT ends\n end\n"), 'MORE': (GO, 'int more(int n) { return n; }\n')},
-  wrong='assembler code with no frame right behind a function of the compiler is taken for the compiler\'s')
-P('flanked', 'near', {'MAIN': ('-G -O -k-', 'int k; int main(void) { return one() + two(); }\nint one(void) { return k; }\nint two(void) { return one() + 1; }\n')},
-  wrong='a program compiled with -k- can have no function with a frame: then none is the compiler\'s')
-# What `flanked` does to programs that are all C, as a measure: under -k- (frame.c:180) only parameters, locals in
+  wrong='a limit of the rule: assembler code that does nothing the compiler does not is taken for the compiler\'s')
+P('frameless', 'near', {'MAIN': ('-G -O -k-', 'int k; int main(void) { return one() + two(); }\nint one(void) { return k; }\nint two(void) { return one() + 1; }\n')})
+# Programs that are all C (right since the rule asks a function's code and not its place):
+# under -k- (frame.c:180) only parameters, locals in
 # memory and floating arguments make a frame. SHAPES has functions of both sorts, BARE only of the sort without a frame
 SHAPES = PUTS + 'int k{n}, t{n}[5]; int leaf{n}(void) { return k{n}; }\nvoid sets{n}(void) { k{n} = 3; }\nint args{n}(int n) { return n + k{n}; }\nint here{n}(void) { int v[3]; v[k{n}] = 1; return v[0]; }\n' \
          'int sums{n}(void) { register int i; register int s = 0; for (i = 0; i < 5; i++) s += t{n}[i]; return s; }\nint calls{n}(void) { sets{n}(); return leaf{n}() + args{n}(2) + here{n}() + sums{n}(); }\nint says{n}(void) { return puts("file {n}"); }\n'
@@ -229,18 +229,39 @@ def three(*files):
 
 
 for m in 'scl':
-    # the rule is wrong: no function with a frame before the program's first ones, or none at all
-    P('flanked', 'near', three((K, SHAPES), (K, SHAPES), (K, SHAPES)), model=m, name=f'all_{m}', wrong='-k- in every file: the functions before the first one with a frame are set aside')
-    P('flanked', 'near', three((K, BARE), (K, BARE), (K, BARE)), model=m, name=f'bare_{m}', wrong='-k- in every file and no function with a frame: all are set aside')
-    P('flanked', 'near', three((K, BARE), (GO, SHAPES), (GO, SHAPES)), model=m, name=f'first_{m}', wrong='-k- in the first file, with no frame in it: the whole file is set aside')
-    P('flanked', 'near', {'MAIN': (K, PUTS + 'int main(void) { return puts("alone"); }\n')}, model=m, first=('WILDARGS',), name=f'alone_{m}', wrong='one function, without a frame, between the start-up code and the library: it is set aside')
-    # the rule is right: a function with a frame lies before them
-    P('flanked', 'near', three((GO, SHAPES), (K, SHAPES), (GO, SHAPES)), model=m, name=f'some_{m}')
-    P('flanked', 'near', three((GO, SHAPES), (K, BARE), (GO, SHAPES)), model=m, name=f'middle_{m}')
-    P('flanked', 'near', three((GO, SHAPES), (GO, SHAPES), (K, BARE)), model=m, name=f'last_{m}')
-# what the rule is for: assembler code before the program's first function with a frame. It takes its value in AX
-P('flanked', 'acts', {'PORT': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _port, _twice\n_port proc near\n push cx\n mov ax,7\n mov cx,3\nmore: call _twice\n loop more\n pop cx\n ret\n_port endp\n_twice proc near\n push dx\n mov dx,ax\n add ax,dx\n pop dx\n ret\n_twice endp\n_TEXT ends\n end\n"),
+    # no function with a frame before the program's first ones, or none at all
+    P('frameless', 'near', three((K, SHAPES), (K, SHAPES), (K, SHAPES)), model=m, name=f'all_{m}')
+    P('frameless', 'near', three((K, BARE), (K, BARE), (K, BARE)), model=m, name=f'bare_{m}')
+    P('frameless', 'near', three((K, BARE), (GO, SHAPES), (GO, SHAPES)), model=m, name=f'first_{m}')
+    P('frameless', 'near', {'MAIN': (K, PUTS + 'int main(void) { return puts("alone"); }\n')}, model=m, first=('WILDARGS',), name=f'alone_{m}')
+    # a function with a frame lies before them
+    P('frameless', 'near', three((GO, SHAPES), (K, SHAPES), (GO, SHAPES)), model=m, name=f'some_{m}')
+    P('frameless', 'near', three((GO, SHAPES), (K, BARE), (GO, SHAPES)), model=m, name=f'middle_{m}')
+    P('frameless', 'near', three((GO, SHAPES), (GO, SHAPES), (K, BARE)), model=m, name=f'last_{m}')
+# what the rule is for: assembler code. It takes its value in AX, saves what the compiler does not and has a loop of its own
+P('frameless', 'acts', {'PORT': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _port, _twice\n_port proc near\n push cx\n mov ax,7\n mov cx,3\nmore: call _twice\n loop more\n pop cx\n ret\n_port endp\n_twice proc near\n push dx\n mov dx,ax\n add ax,dx\n pop dx\n ret\n_twice endp\n_TEXT ends\n end\n"),
                       'MAIN': (GO, 'extern int cdecl port(void); int more(int); int main(void) { return port() + more(1); }\n'), 'MORE': (GO, 'int more(int n) { return n; }\n')}, name='front')
+# the same behind the compiler's code, where a place could not tell it
+P('frameless', 'acts', {'MAIN': (GO, 'extern int cdecl port(void); int more(int); int main(void) { return port() + more(1); }\n'),
+                        'PORT': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _port\n_port proc near\n push si\n push cx\n mov ax,7\n mov cx,3\nmore: add ax,cx\n loop more\n pop cx\n pop si\n ret\n_port endp\n_TEXT ends\n end\n"), 'MORE': (GO, 'int more(int n) { return n; }\n')}, name='behind')
+# what the compiler does write without a frame though it looks like assembler code: a byte pushed as a word, a variable in SI
+# set on one condition and read on another, a switch that is searched with LOOP, DS loaded at the entry, an interrupt
+# function, the flags an interrupt leaves, port and interrupt instructions, helpers that take registers, a value never set in SI
+for m in 'scl':
+    P('frameless', 'near', {'MAIN': (K, '#include <dos.h>\n' + PUTS + r"""int k, w, t[4]; long a = 5, b = 7; char h; struct s { int v[6]; } u, z; int far *fp; int (*fn)(void);
+int put(char c) { return c; } int bytes(void) { return put(h); } int some(void) { register int n; if (k) n = 3; if (w) return n + n; return 0; }
+int find(void) { switch (k) { case 10: return 4; case 200: return 9; case 3000: return 1; case 4: return 7; case 500: return 2; } return 0; }
+int held(void) { register int n = k + 1; switch (n) { case 10: return n; case 200: return 9; case 3000: return 1; case 4: return 7; case 500: return 2; } return 0; }
+int _loadds loads(void) { return k; } void interrupt timer(void) { k++; } int key(void) { _AH = 1; geninterrupt(0x16); if (_FLAGS & 0x40) return 1; return 0; }
+void ports(void) { outportb(0x61, inportb(0x61) & 0xfc); disable(); k++; enable(); } void longs(void) { a = a * b; b = b / a; a <<= k; } int order(void) { return a < b; }
+void copy(void) { u = z; fp[k]++; } int none(void) { register int n; return n + k; } int both(void) { fn = bytes; return fn() + (*fn)(); }
+int main(void) { timer(); longs(); copy(); ports(); return bytes() + some() + find() + held() + loads() + key() + order() + none() + both(); }
+""")}, model=m, name=f'looks_{m}')
+# what the rule cannot know (compiled.py): these are its limits
+P('frameless', 'near', {'MAIN': (K, 'int k; int named(void) { return _BX; } int main(void) { k = 2; return named(); }\n')}, name='named', wrong='a limit of the rule: C that reads a register it did not set, by its name, is taken for assembler code')
+P('frameless', 'acts', {'COUNT': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT,ds:DGROUP\n public _count\n_count proc near\n mov ax,word ptr DGROUP:_k\n add ax,3\n mov word ptr DGROUP:_k,ax\n ret\n_count endp\n_TEXT ends\n_DATA segment word public 'DATA'\n extrn _k:word\n_DATA ends\nDGROUP group _DATA\n end\n"),
+                        'MAIN': (GO, 'int k = 2; extern int cdecl count(void); int main(void) { return count(); }\n')}, name='written', wrong='a limit of the rule: assembler code written as the compiler writes is taken for the compiler\'s')
+
 P('after', 'near', {'MAIN': (GO, 'extern int atoi(char *); int more(int); int abs(int n) { return n < 0 ? -n : n; } int main(void) { return more(3) + abs(-2) + atoi("5"); }\n'), 'MORE': (O, 'int more(int n) { return n + 1; }\n')})
 P('called', 'acts', {'MAIN': (GO, '#include <math.h>\n#include <stdlib.h>\nextern unsigned _heaplen = 9000; int k; int main(void) { k = _heaplen; return (int)sqrt((double)k); }\nint matherr(struct exception *e) { return e != 0; }\n')}, libs=EMU, equal=True)
 P('called', 'near', {'MAIN': (GO, '#include <stdlib.h>\nint heaplen = 9000; int matherr2(int n) { return n; } int main(void) { return matherr2(heaplen); }\n')}, equal=True)

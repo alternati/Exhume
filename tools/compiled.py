@@ -1,0 +1,108 @@
+"""Can Turbo C++ 1.01 have made this function? Asked of a function without a frame (exeobj.py, the rule `frameless`),
+from its own code alone: what is said here is what the compiler's code generator cannot write from C, wherever the
+function lies. FILE.C:LINE is the compiler's own source (tcc/src/codegen; the lines are the port's).
+
+registers   of AX, BX, CX, DX and ES an operation takes what an earlier one of the function left there (regalloc.c), and
+            nothing comes in a register: parameters are on the stack (frame.c:369), and the convention that passes them
+            in registers has no keyword and no option. What a call or an interrupt leaves counts as set
+            (cgcall.c:327: a call loses AX, DX, BX, CX and ES), and so does what only some way here sets: C can
+            read a variable that it set on another condition. A byte is pushed as a word with its other half as it was
+SI and DI   any use of one has the function save it at its entry, SI before DI (regvars.c:109, cgoper.c:105, frame.c:196)
+BP          is never handed out (codepass.c:56): it is used only behind a frame
+DS          is loaded at the entry of a _loadds, an interrupt or a huge function (frame.c:158-217), and nowhere else
+flags       a condition is a comparison and its jump, or a carry and its second half, side by side (cgexpr.c). An interrupt
+            leaves flags for C (_FLAGS, cgexpr.c:760), and a helper of the library that compares does (cgexpr.c:740):
+            a function of the program does not
+instructions  those that the code generator makes an op of (INSNS). It has a number for more (codeop.h: movs, cmps, scas, stos,
+            rep, std, cld, lahf, rol, ror), and nothing in it uses them; LOOP is only the search of a switch
+            (switch.c:166), PUSHF only for _FLAGS and for calling an interrupt (emitblk.c:184, cgcall.c:206, intrins.c:258),
+            XCHG only of two registers (emithist.c:37)
+
+What C can still do, and is taken for assembler: read a register it did not set, by its name (_BX, or _FLAGS after a call of
+the program's own) or as a variable never set that has one; load _DS; and __emit__ any byte. The other way,
+assembler code that does nothing of this cannot be told from the compiler's."""
+from iced_x86 import FlowControl as FC, InstructionInfoFactory, Mnemonic as M, OpAccess, OpKind, Register as R
+
+HALVES = {R.AX: ('AL', 'AH'), R.BX: ('BL', 'BH'), R.CX: ('CL', 'CH'), R.DX: ('DL', 'DH'), R.ES: ('ES',), R.AL: ('AL',), R.AH: ('AH',), R.BL: ('BL',), R.BH: ('BH',),
+          R.CL: ('CL',), R.CH: ('CH',), R.DL: ('DL',), R.DH: ('DH',), R.EAX: ('AL', 'AH'), R.EBX: ('BL', 'BH'), R.ECX: ('CL', 'CH'), R.EDX: ('DL', 'DH')}
+SCRATCH = {h for t in HALVES.values() for h in t}
+KEPT = {R.SI: 'SI', R.DI: 'DI', R.BP: 'BP'}
+READ = (OpAccess.READ, OpAccess.READ_WRITE, OpAccess.COND_READ, OpAccess.READ_COND_WRITE)
+WRITE = (OpAccess.WRITE, OpAccess.READ_WRITE, OpAccess.COND_WRITE, OpAccess.READ_COND_WRITE)
+JUMPS = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH, FC.INDIRECT_BRANCH)
+CARRY = (M.ADC, M.SBB, M.RCL, M.RCR)
+# codeop.h, those of its ops that something in the code generator makes; CLI and STI are dos.h's disable() and enable() too
+INSNS = {M.NOP, M.ADD, M.ADC, M.SUB, M.SBB, M.IMUL, M.IDIV, M.DIV, M.SHL, M.SHR, M.SAR, M.AND, M.OR, M.XOR, M.NEG, M.NOT, M.RCR, M.RCL, M.INC, M.DEC, M.OUT, M.IN, M.INT, M.INT3,
+         M.PUSHF, M.CALL, M.LEAVE, M.POP, M.CMP, M.TEST, M.ENTER, M.PUSH, M.LEA, M.LES, M.XCHG, M.MOV, M.RET, M.RETF, M.IRET, M.CLI, M.STI, M.CBW, M.CWD, M.SAHF, M.LOOP, M.JMP, M.WAIT}
+_info = InstructionInfoFactory()
+
+
+def is_reg(i, op, r): return i.op_count > op and i.op_kind(op) == OpKind.REGISTER and i.op_register(op) == r
+
+
+def entry(I):
+    """(how many of the instructions I, in order, are the entry code of a function without a frame, the registers saved
+    there), as EMIT_PROLOGUE writes it (frame.c:148)"""
+    def pushes(k, regs): return len(I) >= k + len(regs) and all(I[k + n].mnemonic == M.PUSH and is_reg(I[k + n], 0, r) for n, r in enumerate(regs))
+    def loads(k, r): return len(I) > k + 1 and I[k].mnemonic == M.MOV and is_reg(I[k], 0, r) and I[k].op1_kind == OpKind.IMMEDIATE16 and I[k + 1].mnemonic == M.MOV and is_reg(I[k + 1], 0, R.DS) and is_reg(I[k + 1], 1, r)
+    every = {'SI', 'DI', 'DS', 'BP'}
+    if pushes(0, (R.AX, R.BX, R.CX, R.DX, R.ES, R.DS, R.SI, R.DI, R.BP)): return (11 if loads(9, R.BP) else 9), every         # interrupt
+    if pushes(0, (R.AX, R.CX, R.DX, R.BX, R.SP, R.BP, R.SI, R.DI, R.DS, R.ES)): return (12 if loads(10, R.BP) else 10), every  # _saveregs
+    if len(I) > 1 and I[0].mnemonic == M.INC and is_reg(I[0], 0, R.BP) and pushes(1, (R.BP,)): return 2, every                  # overlays: a frame
+    k = 0; saved = set()
+    for r in (R.SI, R.DI):
+        if pushes(k, (r,)): k += 1; saved.add(KEPT[r])
+    if pushes(k, (R.DS,)):
+        if loads(k + 1, R.AX): return k + 3, saved | {'DS'}
+        if pushes(k + 1, (R.AX,)) and loads(k + 2, R.AX) and len(I) > k + 4 and I[k + 4].mnemonic == M.POP and is_reg(I[k + 4], 0, R.AX): return k + 5, saved | {'DS'}
+    return k, saved
+
+
+def why_not(ctx, fn, own, start=None):
+    """what the function fn (cfunc.py's) does that the compiler does not, or None. own: the starts of the program's
+    functions; start: (instructions of the entry, registers saved there), when it is not entry()'s"""
+    order = fn.order; ins = fn.ins; nxt = dict(zip(order, order[1:])); k, saved = start or entry([ins[p] for p in order[:12]])
+    def used(i):
+        """({what it reads}, {what it writes}) of the registers and the flags, a word read as the pair of its halves"""
+        rd = set(); wr = set()
+        for u in _info.info(i).used_registers():
+            h = HALVES.get(u.register) or ((KEPT[u.register],) if u.register in KEPT else ('DS',) if u.register == R.DS and u.access in WRITE else ())
+            if h and u.access in READ: rd.add(h)
+            if h and u.access in WRITE: wr |= set(h)
+        if i.mnemonic in (M.XOR, M.SUB, M.SBB) and i.op1_kind == OpKind.REGISTER and is_reg(i, 0, i.op1_register): rd.discard(HALVES.get(i.op1_register))
+        if i.is_jcc_short_or_near or i.mnemonic in CARRY: rd.add(('flags',))
+        if i.rflags_modified: wr.add('flags')
+        return rd, wr
+    known = {}; todo = []
+    def reach(p, have):
+        if p in ins and (p not in known or have - known[p]): known[p] = known.get(p, frozenset()) | have; todo.append(p)
+    if k >= len(order): return None
+    reach(order[k], frozenset()); uses = {p: used(ins[p]) for p in order}
+    while todo:
+        p = todo.pop(); i = ins[p]; fc = i.flow_control; have = known[p] | uses[p][1]
+        if fc in (FC.CALL, FC.INDIRECT_CALL): have = have | SCRATCH; have = have - {'flags'} if fc == FC.INDIRECT_CALL or ctx.callee(i) in own else have | {'flags'}
+        elif fc == FC.INTERRUPT: have = have | SCRATCH | {'flags'}
+        if fc in (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH): reach(ctx.near(i), have)
+        for t in fn.tables.get(p, ()): reach(t, have)
+        if fc not in (FC.UNCONDITIONAL_BRANCH, FC.INDIRECT_BRANCH, FC.RETURN): reach(i.next_ip, have)
+    for p in order[k:]:
+        i = ins[p]; m = i.mnemonic; rd, wr = uses[p]; n = ins.get(i.next_ip)
+        if m not in INSNS and not i.is_jcc_short_or_near and not 0xD8 <= i.op_code().op_code >> (8 if i.op_code().op_code > 0xFF else 0) <= 0xDF: return f'{i}: no instruction of the compiler\'s'
+        if m == M.LOOP and not search(ctx, ins, i): return f'{i}: not the search of a switch'
+        if m == M.PUSHF and not (n and (n.mnemonic in (M.CALL, M.CLI) or n.mnemonic == M.POP and HALVES.get(n.op0_register) or n.mnemonic == M.PUSH and is_reg(n, 0, R.CS))): return f'{i}: not for _FLAGS, nor to call an interrupt'
+        if m == M.XCHG and i.op0_kind == OpKind.MEMORY: return f'{i}: with memory'
+        for r in ('SI', 'DI', 'BP', 'DS'):
+            if r not in saved and (r in wr or (r,) in rd): return f'{i}: {r}, not saved at the entry'
+        if 'DS' in wr and m != M.POP: return f'{i}: DS, behind the entry'
+        have = known.get(p)
+        if have is None: continue
+        for h in rd:
+            if h[0] in KEPT.values(): continue
+            if not set(h) & have: return f'{i}: {"flags" if h[0] == "flags" else h[0] if len(h) == 1 else h[0][0] + "X"} not set'
+    return None
+
+
+def search(ctx, ins, i):
+    """is the LOOP i the step of LOWER_SWITCH_TABLE_SCAN (switch.c:106): `add bx,2` before it, and back to what takes a value of CS:[BX]?"""
+    t = ins.get(ctx.near(i)); b = next((x for x in ins.values() if x.next_ip == i.ip), None)
+    return bool(t and b and t.mnemonic in (M.MOV, M.CMP) and t.memory_base == R.BX and t.memory_segment == R.CS and b.op_count and is_reg(b, 0, R.BX) and b.mnemonic in (M.ADD, M.INC))
