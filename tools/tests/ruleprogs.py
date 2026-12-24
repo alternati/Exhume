@@ -48,6 +48,10 @@ P('pads', 'near', {'MAIN': (GO, PUTS + 'char head[6] = "abcd"; int f(void) { ret
   wrong='a char array one byte longer than its text, before the pool, ends as a pool and its alignment do')
 # saveregs.c:307: under -a a floating constant is aligned inside the pool
 P('pads', 'near', {'MAIN': ('-G -O -a', '#include <stdio.h>\ndouble x; int f(void) { return puts("four"); } double g(void) { return x * 2.7; } int main(void) { f(); g(); return puts("last"); }\n')}, libs=EMU, name='float')
+# the text before the zero byte can be an array longer than its text when nothing shows it is a string: likely, and not shown
+P('pads', 'acts', two(PUTS + 'int k = 2; int more(void); int main(void) { return puts("four") + more() + k; }\n', PUTS + 'int more(void) { return puts("last"); }\n'), name='doubted')
+P('pads', 'near', {'MAIN': (GO, PUTS + 'int k = 2; char head[6] = "abcd"; int f(void) { return puts(head) + k; } int g(void) { return puts("last"); } int main(void) { return f() + g(); }\n')}, name='longer',
+  wrong='a char array longer than its text, before the pool, ends as a pool and its alignment do')
 
 # strings that meet at an odd address are of one file: a file's part begins at an even one
 P('joined', 'acts', {'MAIN': (GO, PUTS + 'int f(void) { return puts("four"); } int g(void) { return puts("two"); } int h(int n) { return n; } int main(void) { return f() + g() + h(3); }\n'),

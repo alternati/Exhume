@@ -72,7 +72,7 @@ def read(P):
                 begin(x.at, VARIABLE, sound and not x.doubt)
         else:
             if pool is not None:
-                if x.kind == 'string' and pool.end & 1 and x.at == pool.end + 1 and P.ds[pool.end] == 0 and 'pads' in P.rules and not pointed(P, pool.end): begin(x.at, PAD, True)
+                if x.kind == 'string' and pool.end & 1 and x.at == pool.end + 1 and P.ds[pool.end] == 0 and 'pads' in P.rules and not pointed(P, pool.end): begin(x.at, PAD, sound)      # an array longer than its text ends in zeros too
                 elif x.at == pool.end and x.at & 1 and None not in (pool.last, x.first) and x.first > pool.last: same.append((pool.last, x.first))
             if x.kind == 'number' and x.first is not None and x.last > x.first: same.append((x.first, x.last))
             sound |= pool is not None or not x.doubt; pool = x
