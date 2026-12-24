@@ -6,19 +6,21 @@ P(rule, kind, files, ...): files {name: (switches, C)}, or ('asm', source). mode
 else TLINK is given; link: its switches; equal: is the EXE to be linked again, all copied, and compared? wrong: why
 the rule gives a wrong result here (an expected failure: the rule's condition is wrong, and nobody has corrected it). alone: other
 rules that see the same, off in both measurements: with them on the rule changes nothing here.
+kind `still`: the program of a rule that was removed, which the stage has to get as right without it; rule: that one's
+name; known: what is wrong there for other reasons, as test_rules.judged counts it.
 
 TWINS: programs whose EXE another source gives too, with another truth: there the condition can not be corrected."""
 from collections import namedtuple
 
-Prog = namedtuple('Prog', 'rule kind files model libs objs first link equal wrong alone')
+Prog = namedtuple('Prog', 'rule kind files model libs objs first link equal wrong alone known')
 PROGS = {}
 GO, O = '-G -O', '-O'
 EMU = ('EMU.LIB', 'MATH{M}.LIB'); FP87 = ('FP87.LIB', 'MATH{M}.LIB')
 
 
-def P(rule, kind, files, model='s', libs=(), objs=(), first=(), link='/c /m /s', equal=False, wrong=None, name=None, alone=()):
+def P(rule, kind, files, model='s', libs=(), objs=(), first=(), link='/c /m /s', equal=False, wrong=None, name=None, alone=(), known={}):
     n = f'{rule}_{kind}' + (f'_{name}' if name else ''); assert n not in PROGS, n
-    PROGS[n] = Prog(rule, kind, files, model, libs, objs, first, link, equal, wrong, alone)
+    PROGS[n] = Prog(rule, kind, files, model, libs, objs, first, link, equal, wrong, alone, known)
 
 
 def two(a, b, x=GO, y=GO): return {'MAIN': (x, a), 'MORE': (y, b)}
@@ -83,7 +85,7 @@ P('relocs', 'near', {'MAIN': (GO, PUTS + 'extern char *big[]; int more(int); int
 P('parts', 'acts', two(PUTS + 'int more(void); int main(void) { return puts("first") + more(); }\n', PUTS + 'int gone = 4; int b = 7; int more(void) { b++; return puts("third"); }\n'))
 P('parts', 'near', two('int a = 5; int b = 6; int more(void); int main(void) { return a + b + more(); }\n', 'extern int b; int c = 7; int more(void) { return b + c++; }\n', GO, '-O -N'))
 # one copy of a constant serves its whole file (saveregs.c:315)
-P('reach', 'near', two('double x; double more(void); double f(void) { return x * 2.7; } double g(void) { return x + 1.3; } int main(void) { f(); g(); more(); return 0; }\n',
+P('reach', 'still', known={'limits': 1, 'constants': 3}, files=two('double x; double more(void); double f(void) { return x * 2.7; } double g(void) { return x + 1.3; } int main(void) { f(); g(); more(); return 0; }\n',
                        'extern double x; double more(void) { return x * 2.7; }\n'), libs=EMU)
 
 # ================================================================ strings
@@ -261,7 +263,7 @@ P('signO', 'acts', {'MAIN': ('-G', 'int k; int main(void) { spin(k); }\nint spin
 P('signO', 'near', {'MAIN': (GO, 'int k; int main(int n) { if (n > 3) spin(n); return k; }\nint spin(int n) { for (;;) switch (n) { case 1: k = 4; case 2: k++; case 3: k--; case 4: n++; case 5: n = k; } }\n')}, name='forever')
 P('signO', 'near', {'MAIN': (GO, '#include <dos.h>\nint k; void main(void) { k = 3; __emit__(0xEB, 2, 0x90, 0x90); k = 4; }\n')}, name='over')
 
-# With no `acts` here: rules that see nothing another does not see first (reach, alltext, threes, logic, before, fardx, inside, stack,
+# With no `acts` here: rules that see nothing another does not see first (alltext, threes, logic, before, fardx, inside, stack,
 # argv), and those that need the decompiler's trials or a whole program (Bumpy's RULES.tsv has the measures)
 
 # ================================================================ what no condition can decide

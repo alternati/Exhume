@@ -63,7 +63,7 @@ FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
 SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
-RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'reach', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv', 'relocs', 'between', *rulebook.MORE)
+RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv', 'relocs', 'between', *rulebook.MORE)
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
@@ -1209,13 +1209,10 @@ class Program(FarCode):
             more, s.joined = filecuts.read(s); s.shown += more
             return [tuple(l[:3]) for l in s.shown]
         V = sorted(v for v in s.vars - s.maybe if s.user_data(v)); S = sorted((v, o) for v, o in s.owner.items() if o is not None)
-        # one copy of a constant serves its whole file: the file holds the last function that reads it too
-        far = -1
         for (a, f), (b, g) in zip(S, S[1:]):
-            far = max(far, s.shared.get(a, -1), f); q = bisect.bisect_right(V, a)
+            q = bisect.bisect_right(V, a)
             if q < len(V) and V[q] < b:
-                if g > f: out.append(((far if far < g and 'reach' in s.rules else f) + 1, g, 'a variable between two strings'))
-                far = -1
+                if g > f: out.append((f + 1, g, 'a variable between two strings'))
         return out
 
     def settings(s, f):

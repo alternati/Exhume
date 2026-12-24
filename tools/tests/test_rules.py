@@ -15,6 +15,7 @@ without. What is wrong in each analysis is counted against the compiler's own ob
     stops      the analysis or the link stops with an error
 
 A program where the rule `acts` has to have less wrong with it, or no more wrong and less unsure. In one that comes `near`, the rule must do no harm.
+One of a rule that is no more (`still`) must have no more wrong with it than what it names.
 A program with `wrong` shows that the rule's condition is not right: an expected failure, with the reason beside it.
 
     python3 -m unittest tools.tests.test_rules              the tests
@@ -100,6 +101,9 @@ def verdict(p, on, off):
     """None when the rule does there what it has to, else what is wrong"""
     total = lambda x: (sum(x.values()) - x.get('unsure', 0) - x.get('variables', 0), x.get('variables', 0), x.get('unsure', 0)); worse = {k: (off.get(k, 0), n) for k, n in on.items() if n > off.get(k, 0) and k != 'unsure' and not (k == 'variables' and on.get('addresses', 0) < off.get('addresses', 0))}
     if worse: return 'the rule makes wrong: ' + ', '.join(f'{k} {a} -> {b}' for k, (a, b) in worse.items())
+    if p.kind == 'still':
+        more = {k: (p.known.get(k, 0), n) for k, n in on.items() if k != 'unsure' and n > p.known.get(k, 0)}
+        return 'wrong without a rule that was removed: ' + ', '.join(f'{k} {a} -> {b}' for k, (a, b) in more.items()) if more else None
     if p.kind == 'acts' and not total(on) < total(off): return f'the rule corrects nothing: {on or "nothing wrong"} with it, {off or "nothing wrong"} without'
 
 
