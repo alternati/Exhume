@@ -46,7 +46,7 @@ MORE = {
     'smallest': 'a floating constant is never 0 or 1, nor eight bytes that four could hold',
     'threes': 'three words side by side that equal starts of texts, or of functions, are pointers',
     # switches
-    'signN': '-N, by the stack check at a function\'s start',
+    'signN': '-N, by the stack check at a function\'s start: what it calls is the library\'s routine for it',
     'signk': '-k-, by a function with no frame',
     'signG': '-G, by how the arguments of a call are dropped',
     'signO': 'no -O, by a jump to the next instruction or code nothing reaches',

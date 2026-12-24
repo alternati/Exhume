@@ -1130,6 +1130,11 @@ class Program(FarCode):
                 if i.ip in calls[g.start] and (j.mnemonic == M.POP and j.op0_register == R.CX or j.mnemonic in (M.INC, M.ADD) and j.op0_register == R.SP): out.add(calls[g.start][i.ip])
         return out
 
+    def overflows(s, f):
+        """does what looks like a stack check call the library's routine for it (cgexpr.c EMIT_STACK_CHECK)? A program can
+        compare a variable of its own with _SP, and call a function of its own"""
+        o = f.fn.order; return (s.lib.get(s.callee(f.fn.ins[o[o.index(f.fn.entry) - 1]])) or '').endswith('OVERFLOW@')
+
     def signs(s):
         """what each function's code shows of its file's switches: f.sw[x] True or False when one of
         the two settings cannot give this code, f.signs[x] how many times it is seen"""
@@ -1140,7 +1145,7 @@ class Program(FarCode):
                 if 'sign' + x in s.rules: f.signs.setdefault(x, Counter())[v] += 1
             I = [i for i, c in f.code]; reg = lambda i, k: i.op_register(k) if k < i.op_count and i.op_kind(k) == OpKind.REGISTER else None
             if f.fn:
-                if f.framed: seen('N', f.fn.stkchk)
+                if f.framed: seen('N', f.fn.stkchk and s.overflows(f))
                 if not f.framed: seen('k', True)
                 # a frame that nothing uses: -k- leaves it out, but for a function with parameters it does not use
                 elif not f.fn.frame and ('bare' in s.rules or not f.fn.saved) and not any(i.memory_base == R.BP for i in I):
