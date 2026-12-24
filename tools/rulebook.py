@@ -47,7 +47,7 @@ MORE = {
     'threes': 'three words side by side that equal starts of texts, or of functions, are pointers',
     # switches
     'signN': '-N, by the stack check at a function\'s start: what it calls is the library\'s routine for it',
-    'signk': '-k-, by a function with no frame',
+    'signk': '-k-, by a function that sets up no frame, not even after it saves registers',
     'signG': '-G, by how the arguments of a call are dropped',
     'signO': 'no -O, by a jump to the next instruction or code nothing reaches',
     'trials': '-G and -O, by the setting under which the decompiler finds a function',

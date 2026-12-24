@@ -1146,7 +1146,8 @@ class Program(FarCode):
             I = [i for i, c in f.code]; reg = lambda i, k: i.op_register(k) if k < i.op_count and i.op_kind(k) == OpKind.REGISTER else None
             if f.fn:
                 if f.framed: seen('N', f.fn.stkchk and s.overflows(f))
-                if not f.framed: seen('k', True)
+                # an interrupt function, or one that saves all registers, pushes them before its `mov bp,sp` (frame.c)
+                if not f.framed: seen('k', True) if not any(i.mnemonic == M.MOV and reg(i, 0) == R.BP and reg(i, 1) == R.SP for i in I) else None
                 # a frame that nothing uses: -k- leaves it out, but for a function with parameters it does not use
                 elif not f.fn.frame and ('bare' in s.rules or not f.fn.saved) and not any(i.memory_base == R.BP for i in I):
                     if f.start in given: s.unused.add(f.start)

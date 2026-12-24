@@ -230,12 +230,14 @@ P('signN', 'acts', two('int more(int); int main(void) { return more(2); }\n', 'i
 P('signN', 'acts', two('unsigned low; int more(int); void over(void) { low = 1; } int main(void) { if (low >= _SP) over(); return more(2); }\n', 'int more(int n) { return n + 1; }\n', GO, '-O -N'), name='both')
 # frame.c:180: a frame for locals, parameters, asm, floating arguments, or without -k-
 P('signk', 'acts', two('int more(int); int k; int main(void) { return more(2); }\n', 'extern int k; int more(int n) { return n + one(); } int one(void) { return k; } int two(int n) { return n; }\n', GO, '-G -O -k-'))
-P('signk', 'near', {'MAIN': (GO, 'int k; int main(void) { return more(2); }\nvoid interrupt tick(void) { k++; }\nint more(int n) { return n; }\n')},
-  wrong='an interrupt function has no frame of the usual kind and says nothing of -k-')
+P('signk', 'near', {'MAIN': (GO, 'int k; int main(void) { return more(2); }\nvoid interrupt tick(void) { k++; }\nint more(int n) { return n; }\n')})
 P('bare', 'acts', two('int k, many(void); int main(void) { register int i; for (i = 0; i < 5; i++) k += i; return many(); }\n', 'extern int k; int many(void) { return k; } int two(void) { register int i; for (i = 0; i < 5; i++) k += i; return many(); }\n', GO, '-G -O -k-'))
 P('bare', 'near', {'MAIN': ('-G -O -k-', '#include <stdio.h>\ndouble x; void show(void) { printf("%f", x); } int main(void) { show(); return 0; }\nint more(int n) { return n; }\n')}, libs=EMU)
 P('signk', 'near', {'MAIN': ('-G -O -k-', 'int k; void given(int n) { k = 3; } int main(void) { return k; }\nint more(int n) { return n; }\n')}, name='uncalled',
   wrong='a function with a parameter it does not use, that nothing calls directly, has a frame under -k- too (frame.c:180)')
+# frame.c: an interrupt function, or one that saves the registers, pushes them before its `mov bp,sp`
+P('signk', 'acts', two('int k; int more(int); int main(void) { bare(); return more(2); }\nint bare(void) { k = 3; }\n', 'extern int k; int one(void) { return k; } int more(int n) { return n + one(); }\n', GO, '-G -O -k-'), name='bare')
+P('signk', 'acts', two('extern int k; int more(int); int main(void) { bare(); return more(2); }\nint bare(void) { k = 3; }\n', 'int k; void interrupt tick(void) { k++; } int more(int n) { return n; }\n', GO, '-G -O -k-'), name='tick')
 P('signG', 'acts', two('int more(int); int k; int main(void) { more(2); return more(3); }\n', 'extern int k; int more(int n) { if (n) more(n - 1); return n; } int last(int n) { more(n); return k; }\n', GO, O))
 P('signG', 'near', {'MAIN': (GO, '#include <dos.h>\nint k; int more(int n); int main(void) { more(2); __emit__(0x59); return more(k); }\nint more(int n) { return n; }\n')})
 P('signO', 'acts', two('int more(int); int main(void) { return more(2); }\n', 'int more(int n) { while (1) { if (n > 4) break; n++; } return n; }\nint last(int n) { if (n) return 3; else return 4; }\n', GO, '-G'))
