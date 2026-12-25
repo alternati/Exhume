@@ -257,9 +257,10 @@ class Program(FarCode):
         s.lib_bss = min((x for x in b if s.bss_start <= x < s.bss_end), default=s.bss_end)
         s.data_end = min(s.bss_start, img_end)
         # the linker lays the common variables (COMDEF) that are near in a segment of its own, _COMDEF_, of class BSS and so behind
-        # every module's _BSS, word-aligned, and _BSSEND follows it: what the library's last _BSS leaves before _BSSEND is theirs
-        ends = [x + n for _, v in lib for g, (x, n) in v[2].items() if g == '_BSS' and s.bss_start <= x < s.bss_end] + [y for x, y in s.ranges if s.bss_start <= x and y <= s.bss_end]
-        lo = max(ends) + 1 & ~1 if ends else s.bss_end; s.common = (lo, s.bss_end) if 'common' in s.rules and lo < s.bss_end < 0x10000 else (s.bss_end, s.bss_end)
+        # every module's _BSS, word-aligned, and _BSSEND follows it: what the library's _BSS leave before _BSSEND is theirs
+        # (a module's _BSS is word-aligned too, so the library's end where its first _BSS is plus each one's length made even; a
+        # module with no code, that the link pulls by a name, has its _BSS there as well: SIGDATA's)
+        lo = s.lib_bss + sum(n + 1 & ~1 for n in libplace.bss_lengths(s)); s.common = (lo, s.bss_end) if 'common' in s.rules and lo < s.bss_end < 0x10000 else (s.bss_end, s.bss_end)
         # a module that has only data can be the first of the library's (GLOAD): one of its variables, which another
         # module names, says where it is, and its bytes that it is the module's and not the program's own
         for v, n in sorted(s.libdata.items(), reverse=True) if 'gload' in s.rules else ():

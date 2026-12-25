@@ -26,6 +26,27 @@ def others(P):
     return sorted(f.upper() for f in os.listdir(d) if re.fullmatch(rf'GRAPHICS|OLDSTRM{P.model}', f[:-4], re.I) and f[-4:].upper() == '.LIB')
 
 
+def bss_lengths(P):
+    """the length of _BSS in each module of the library that the link has, but the start-up's: those found by their code, and
+    those the linker pulls because one of them asks for a name (as TLINK does: the first library that has it)"""
+    idx = {}; libs = list(dict.fromkeys(v[1].split(':')[0] for a, v in sorted(P.libmods.items()) if ':' in v[1])); c = f'C{P.model.upper()}.LIB'
+    for lib in [x for x in libs if x != c] + [c]:
+        d = open(P.r.lib_file(lib), 'rb').read(); page = struct.unpack_from('<H', d, 1)[0] + 3; p = page
+        while p < len(d) and d[p] == 0x80:
+            e = p
+            while d[e] != 0x8A: e += 3 + struct.unpack_from('<H', d, e + 1)[0]
+            e += 3 + struct.unpack_from('<H', d, e + 1)[0]; o = omffix.fixups(d[p:e]); what = f"{lib}:{d[p + 4:p + 4 + d[p + 3]].decode('latin1')}"; p = ((e + page - 1) // page) * page
+            for q in o['pubs']: idx.setdefault(q, (what, o))
+    have = {v[1] for v in P.libmods.values()}; defined = {q for v in P.libmods.values() for q in v[3]['pubs']}; todo = [q for v in P.libmods.values() for q in v[3]['ext'] if q]
+    bss = lambda o: sum(g[2] for g in o['segs'] if g and g[0] == '_BSS'); out = [bss(v[3]) for a, v in P.libmods.items() if a]
+    while todo:
+        q = todo.pop()
+        if q in defined or q not in idx: continue
+        what, o = idx[q]; defined |= set(o['pubs'])
+        if what not in have: have.add(what); out.append(bss(o)); todo += [x for x in o['ext'] if x]
+    return out
+
+
 def same(b, data, mask):
     """are the bytes b the module's, but for its fixups?"""
     return len(b) == len(data) and all(m or x == y for x, y, m in zip(b, data, mask))
