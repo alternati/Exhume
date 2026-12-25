@@ -23,7 +23,7 @@ A program with `wrong` shows that the rule's condition is not right: an expected
     python3 tools/tests/test_rules.py [--tsv] [NAME ...]    what is wrong with the rule and without, for each program
 
 Needs what test_exeobj.py needs, and TASM (EXHUME_TASM) for the programs with assembler."""
-import concurrent.futures as cf, os, shutil, subprocess, sys, tempfile, unittest
+import concurrent.futures as cf, os, re, shutil, subprocess, sys, tempfile, unittest
 from collections import Counter
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -43,7 +43,11 @@ def make(d, p):
             r = C.compile([kind, '-w-', '-IC:\\INCLUDE', '-m' + p.model, *sw.split(), n + '.C'], files={n + '.C': src.encode()}, root=root); b = r.outputs.get(n + ext)
             if not b: raise AssertionError(f'{n} does not compile: {r.console[-300:]}')
             open(os.path.join(d, n + ext), 'wb').write(b)
-    L = [f'C0{M}', *p.first, *p.files, *p.objs]; libs = [x.format(M=M) for x in p.libs] + [f'C{M}.LIB']
+    # a file compiled as an overlay (-Yo) is linked as one: /o before the first of them, /o- before what follows the last
+    ovl = ['-Yo' in sw.split() for sw, _ in p.files.values()]; mark = lambda k: '/o ' if ovl[k] and not (k and ovl[k - 1]) else '/o- ' if k and ovl[k - 1] and not ovl[k] else ''
+    names = [mark(k) + n for k, n in enumerate(p.files)]
+    if ovl and ovl[-1]: names[-1] += ' /o-'
+    L = [f'C0{M}', *p.first, *names, *p.objs]; libs = [x.format(M=M) for x in p.libs] + [f'C{M}.LIB']
     open(os.path.join(d, 'L.RSP'), 'w', newline='').write(p.link + ' ' + '+\r\n'.join(L) + '\r\nP.EXE\r\nP.MAP\r\n' + ' '.join(libs) + '\r\n')
     cmd = ['node', os.path.join(TOOLS, 'dosrun.mjs'), d, '-t', '60', '--stage', TC] + (['--stage', os.path.join(TASM, 'TASM.EXE')] if asm else [])
     for n in p.files: cmd += ['-f', os.path.join(d, n + ('.ASM' if n in asm else '.OBJ'))]
@@ -108,6 +112,7 @@ def verdict(p, on, off):
     if p.kind == 'still':
         more = {k: (p.known.get(k, 0), n) for k, n in on.items() if k != 'unsure' and n > p.known.get(k, 0)}
         return 'wrong without a rule that was removed: ' + ', '.join(f'{k} {a} -> {b}' for k, (a, b) in more.items()) if more else None
+    if p.kind == 'acts' and on.get('stops'): return 'the stage stops there'
     if p.kind == 'acts' and not total(on) < total(off): return f'the rule corrects nothing: {on or "nothing wrong"} with it, {off or "nothing wrong"} without'
 
 
@@ -147,6 +152,28 @@ def ends(p):
         r = relink.link(Q, [dict(name=m.name, exe='differs') for m in Q.mods], os.path.join(d, 'o', 'link'))[0]
         return [size(os.path.join(d, 'o', 'objects', m.name + '.OBJ')) for m in Q.mods], [size(os.path.join(d, n + '.OBJ')) for n in p.files], bool(r and r['equal'])
     finally: shutil.rmtree(d, True)
+
+
+@unittest.skipIf(missing(), missing())
+class Overlays(unittest.TestCase):
+    def test_says(self):
+        """an EXE with overlays: the stage says so with what the linker's map says of them, and without the rule it goes on"""
+        import exeobj
+        for n in ('overlays_acts_two', 'overlays_acts_one'):
+            d = tempfile.mkdtemp(prefix='rule')
+            try:
+                make(d, PROGS[n]); M = open(os.path.join(d, 'P.MAP'), encoding='latin1').read(); toml = os.path.join(d, 'exhume.toml')
+                stubs = [int(x, 16) for x in re.findall(r'^ ([0-9A-F]{4}):0000 [0-9A-F]{4} C=STUBSEG S=(?!_1STUB_)', M, re.M)]; sizes = [int(x, 16) for x in re.findall(r'^ [0-9A-F]{4}:0000 ([0-9A-F]{4}) C=:OVY', M, re.M)]
+                at = {(int(p, 16), int(o, 16)) for p, o in re.findall(r'^ ([0-9A-F]{4}):([0-9A-F]{4})       _\w+$', M, re.M)}
+                Q = exeobj.Program(toml, os.path.join(d, 'o')); got = Q.overlays()
+                with self.subTest(n):
+                    self.assertTrue(stubs); self.assertEqual([v[0] for v in got], stubs); self.assertEqual([v[2] for v in got], sizes)
+                    self.assertEqual({(v[0], o) for v in got for o in v[4]}, {x for x in at if x[0] in stubs})       # the map has a public of an overlay at its stub's paragraph and its own offset
+                    for v in got: self.assertEqual(Q.cfg.exe[v[1]:v[1] + 3], b'\x55\x8B\xEC')
+                    with self.assertRaises(SystemExit) as x: Q.analyse()
+                    self.assertIn('has overlays', str(x.exception)); self.assertIn(f'{len(stubs)} segments of code', str(x.exception))
+                    exeobj.Program(toml, os.path.join(d, 'p'), rules=tuple(r for r in exeobj.RULES if r != 'overlays')).analyse()
+            finally: shutil.rmtree(d, True)
 
 
 @unittest.skipIf(missing(), missing())

@@ -57,6 +57,7 @@ MORE = {
     'switchcut': 'two functions that show different -N, -k- or -G are of two files',
     'crossing': 'between equal ways to cut, the one that parts the fewest variables\' users',
     'common': 'what lies in DGROUP between the library\'s last _BSS and _BSSEND, and in paragraphs of its own between DGROUP and the stack, is common variables (a class\'s static members): the linker places them, no file has them',
+    'overlays': 'an EXE with the linker\'s FBOV block behind its image has overlays: code that is not in the image, and stubs in its place. The stage says so and stops (exeobj.overlays)',
     'paragraph': 'the zeros between the last file\'s pool and a library\'s _DATA that begins at a paragraph (the emulator\'s) are the linker\'s',
     # the C (exe2c.py)
     'fill': 'between a function\'s initial values and its strings lies data of the rest of the file',

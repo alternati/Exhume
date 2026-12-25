@@ -438,8 +438,31 @@ for m in 'scl':
     P('common', 'near', members(S3, 'S::n = a + b;', 'S::buf[x] = c; S::w += d[1]; c = S::n;') | {'LAST': (CPP, S3 + 'int S::n; char S::buf[40]; long S::w = 4;\n')}, model=m, equal=True, name='defined_' + m)
 # a member that is far in a model of near data: a segment of its own there too
 P('common', 'acts', members('struct S { static int n; static int far f[30]; static long far w; };\n', 'S::n = a + b; S::f[a] = b;', 'S::w += d[1]; c = S::n + S::f[x];'), equal=True, name='far')
+# the assembler's COMM writes the same record
+P('common', 'acts', {'MAIN': (GO, 'extern int cv; extern char cb[]; int getcv(void); int a; int main(void) { cv = a + 2; cb[a] = 3; return getcv(); }\n'),
+    'COMM': ('asm', "DGROUP group _DATA\n_DATA segment word public 'DATA'\n_DATA ends\n comm near _cv:word, near _cb:byte:10\n_TEXT segment byte public 'CODE'\n assume cs:_TEXT, ds:DGROUP\n public _getcv\n_getcv proc near\n mov ax, _cv\n add al, _cb+3\n ret\n_getcv endp\n_TEXT ends\nend\n")}, equal=True, name='asm')
 # the library's modules declare common variables too (iostream's): the link must not lay them a second time
 for m in 'sl': P('common', 'acts', {'MAIN': ('-P -O', '#include <iostream.h>\nstruct S { static int n; static long w; };\nint a; int main(void) { S::n = a; S::w += a; cout << S::n << "one"; return 0; }\n')}, model=m, equal=True, name='library_' + m)
+
+# ================================================================ overlays
+# TLINK /o with OVERLAY.LIB (profiles/borland-tc101/linker.md, docs/link.md): an overlaid file's code is behind the image, in
+# the FBOV block; in the image it has a stub of class STUBSEG between the code and DGROUP, with an entry (`int 3Fh`, offset) for
+# each public function, and far calls go to the entry. The code of an overlay names other segments by their place in the
+# linker's table of segments, and not by a paragraph. The stage sees the block and says that it does not handle it
+OVL = {'MAIN': ('-O -Y', PUTS + 'int k = 2; int more(int); int other(int); int last(int); int main(void) { puts("root"); return more(k) + last(k) + other(1); }\n'),
+       'MORE': ('-O -Yo', PUTS + 'extern int k; int last(int); static int own(int n) { return n * k; } int more(int n) { puts("first overlay"); return own(n) + last(n + 1); } int other(int n) { return more(n) + k; }\n'),
+       'LAST': ('-O -Yo', PUTS + 'extern int k; int (*p)(int); int more(int); int last(int n) { puts("second overlay"); p = more; return n > 5 ? n : p(n + 3) + k; }\n')}
+STOPS = 'the stage says that the EXE has overlays and stops: the overlaid files, their stubs, the manager and the link with /o are not handled'
+# two overlays that call each other and the root, a function's address kept in a variable
+P('overlays', 'acts', OVL, model='l', libs=('OVERLAY.LIB',), equal=True, name='two', wrong=STOPS)
+# one overlay, and the root's file behind it in the link
+P('overlays', 'acts', {'MORE': ('-O -Yo', PUTS + 'extern int k; int more(int n) { puts("overlay"); return n * k; }\n'), 'MAIN': ('-O -Y', PUTS + 'int k = 2; int more(int); int main(void) { puts("root"); return more(k); }\n')}, model='l', libs=('OVERLAY.LIB',), equal=True, name='one', wrong=STOPS)
+# the same files with no /o for any of them: the manager is not linked, and there is no block
+P('overlays', 'near', {n: ('-O -Y', c) for n, (_, c) in OVL.items()}, model='l', equal=True, name='none')
+# something else behind the image: the linker's debugging information (/v)
+P('overlays', 'near', {n: ('-O -Y -v', c) for n, (_, c) in OVL.items()}, model='l', link='/c /m /s /v', name='debug')
+# the block's four letters, and the stub's first bytes, in the program's own data
+P('overlays', 'near', {'MAIN': (O, PUTS + 'char sign[] = "FBOV"; unsigned char stub[8] = { 0xCD, 0x3F, 0, 0, 0, 0, 0, 0 }; int k; int main(void) { puts(sign); return stub[k]; }\n')}, model='l', equal=True, name='letters')
 
 # With no `acts` here: rules that see nothing another does not see first (alltext, logic, before, fardx, inside, stack,
 # argv), and those that need the decompiler's trials or a whole program (Bumpy's RULES.tsv has the measures)

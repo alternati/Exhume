@@ -1577,7 +1577,24 @@ class Program(FarCode):
                          doubts={f'{k}, taken for a {t}': n for (k, t), n in sorted(c.items())}, listing=s.use_listing)
         json.dump(s.summary, W('summary.json'), indent=1)
 
+    def overlays(s):
+        """[(the stub's paragraph, where its code is in the file, bytes of code, bytes of its fixups, [where each entry is in that
+        code])] of an EXE linked with /o. TLINK writes `FBOV`, the size of what follows, and where its table of segments is and
+        how many it has, right behind the image; a segment with flags 3 there is the stub of an overlaid one: `int 3Fh`, the
+        place of its code from the end of that header, the sizes, the number of entries, and from 20h on an entry of five bytes
+        for each public function (`int 3Fh`, its offset, 0), which is what a far call to it reaches (config.segtable,
+        profiles/borland-tc101/linker.md)"""
+        t = s.cfg.segtable(); e = s.cfg.exe; m = s.cfg.mz(); out = []
+        for p, _, flags, _ in t[1] if t else ():
+            a = m['hdr'] + p * 16
+            if flags != 3 or e[a:a + 2] != b'\xCD\x3F': continue
+            code, fix, n = struct.unpack_from('<3H', e, a + 8); out.append((p, m['end'] + 16 + struct.unpack_from('<I', e, a + 4)[0], code, fix, [w16(e, a + 0x20 + 5 * k + 2) for k in range(n)]))
+        return out
+
     def analyse(s, fresh=True):
+        ov = s.overlays() if 'overlays' in s.rules else []
+        if ov: sys.exit(f'exeobj: the EXE has overlays, and they are not handled: {len(ov)} segments of code, {sum(v[2] for v in ov)} bytes with {sum(len(v[4]) for v in ov)} functions that are called from outside, lie behind the image, '
+                        f'and the image has their stubs at ' + ' '.join(f'{v[0]:04X}' for v in ov[:8]) + (' ...' if len(ov) > 8 else '') + ' and the overlay manager (OVERLAY.LIB)')
         s.load(fresh); s.find(); s.pending = []; s.decided = []
         s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
         return s
