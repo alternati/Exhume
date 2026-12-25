@@ -91,6 +91,12 @@ class Fn:
         """where the function ends: past its code and its switch tables"""
         return max([p + i.len for p, i in s.ins.items()] + [s.tabat[j] + 2 * len(t) for j, t in s.tables.items()])
 
+    def whole(s):
+        """where the instructions of the function begin, one behind the other, the ones nothing reaches too"""
+        end = min([s.search[j][1] if j in s.search else t for j, t in s.tabat.items()] + [s.last()]); p = s.start; out = set()
+        while p < end: out.add(p); p += Decoder(16, s.ctx.image[p:min(p + 16, end)], ip=p).decode().len or 1
+        return out
+
     # -------- the standard frame
     def prologue(s):
         o = s.order; k = 0; I = s.ins

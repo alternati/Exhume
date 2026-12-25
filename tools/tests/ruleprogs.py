@@ -351,10 +351,8 @@ P('dataonly', 'acts', {'MAIN': (GO, '#include <ctype.h>\nint main(void) { int c 
 P('dataonly', 'near', {'MAIN': (GO, 'extern int _fmode = 0x4000; int k = 4; int main(void) { return _fmode + k; }\n')}, equal=True)
 P('looseobj', 'acts', {'MAIN': (GO, PUTS + 'int main(int argc, char **argv) { int i; for (i = 1; i < argc; i++) puts(argv[i]); return argc; }\n')}, objs=('WILDARGS',), equal=True)
 P('looseobj', 'near', {'MAIN': (GO, PUTS + 'int k; void set(void) { k = 3; }\n#pragma startup set 64\nint main(int argc, char **argv) { puts(argv[1]); return argc + k; }\n')}, equal=True)
-# WILD's last instruction is `jmp [02C8h]`: the byte C8 in it, two before the file's first function and in the same paragraph, is
-# read as an `enter`. The file then begins two bytes early (farcode.find_segments), so WILD does not end before it and is no
-# module of the library's, and WILDARGS.OBJ, which asks for it, is not given to the linker
-P('looseobj', 'acts', {'MAIN': ('-G -O -k-', PUTS + 'int main(void) { return puts("alone"); }\n')}, model='l', first=('WILDARGS',), equal=True, name='stray', wrong='in large a byte C8 in the last bytes of the library is taken for the first file\'s first instruction (described, not corrected)')
+# the last bytes of WILD (`jmp [02C8h]`) are not the file's first instruction (the rule within), and WILDARGS.OBJ, which asks for WILD, is named
+P('looseobj', 'acts', {'MAIN': ('-G -O -k-', PUTS + 'int main(void) { return puts("alone"); }\n')}, model='l', first=('WILDARGS',), equal=True, name='stray')
 P('otherlibs', 'acts', {'MAIN': (GO, '#include <graphics.h>\nint main(void) { int d = 0, m; initgraph(&d, &m, "x"); line(1, 2, 3, 4); closegraph(); return 0; }\n')}, libs=('GRAPHICS.LIB',), equal=True)
 P('otherlibs', 'near', {'MAIN': (GO, 'int line(int a, int b) { return a * b; } int main(void) { return line(2, 3); }\n')}, equal=True)
 P('gload', 'near', {'MAIN': (GO, '#include <stdlib.h>\nint k = 3; int main(void) { char *p = malloc(9); *p = k; free(p); return abs(k); }\n')}, equal=True)
@@ -368,7 +366,7 @@ P('copies', 'near', {'MAIN': (GO, 'struct s { int a[6]; } one = { { 1, 2, 3 } },
 P('signN', 'acts', two('int more(int); int main(void) { return more(2); }\n', 'int more(int n) { return n + 1; }\n', GO, '-O -N'))
 P('signN', 'near', {'MAIN': (GO, 'unsigned low; void over(void); int main(void) { if (low >= _SP) over(); return 4; }\nvoid over(void) { low = 1; }\n')})
 # cgexpr.c, EMIT_STACK_CHECK: the call behind the comparison is to the library's own routine, N_ or F_OVERFLOW@
-P('signN', 'acts', two('int more(int); int main(void) { return more(2); }\n', 'int more(int n) { return n + 1; }\n', GO, '-O -N'), model='l', name='far')
+P('signN', 'acts', two('int more(int); int main(void) { return more(2); }\n', 'int more(int n) { return n + 1; }\n', GO, '-O -N'), model='l', name='far', wrong='in large a far variable whose first 16 bytes hold those of an entry is taken for a segment of code: data, and no code in front of a function (not corrected)')
 P('signN', 'acts', two('unsigned low; int more(int); void over(void) { low = 1; } int main(void) { if (low >= _SP) over(); return more(2); }\n', 'int more(int n) { return n + 1; }\n', GO, '-O -N'), name='both')
 # frame.c:180: a frame for locals, parameters, asm, floating arguments, or without -k-
 P('signk', 'acts', two('int more(int); int k; int main(void) { return more(2); }\n', 'extern int k; int more(int n) { return n + one(); } int one(void) { return k; } int two(int n) { return n; }\n', GO, '-G -O -k-'))
@@ -391,6 +389,34 @@ P('signO', 'acts', {'MAIN': ('-G', 'int k; int main(void) { spin(k); }\nint spin
 P('signO', 'near', {'MAIN': (GO, 'int k; int main(int n) { if (n > 3) spin(n); return k; }\nint spin(int n) { for (;;) switch (n) { case 1: k = 4; case 2: k++; case 3: k--; case 4: n++; case 5: n = k; } }\n')}, name='forever')
 P('signO', 'near', {'MAIN': (GO, '#include <dos.h>\nint k; void main(void) { k = 3; __emit__(0xEB, 2, 0x90, 0x90); k = 4; }\n')}, name='over')
 
+# TLINK lays the modules end to end, and the compiler writes a function in one piece, its tables behind its code (cgdriver.c:62-66): the bytes of
+# an entry inside one of them begin nothing. They are in a port, in a value of a switch's table, in `return 200` (large looks for `enter` too)
+def front(src, call='last(k)', sw=GO, head='', n=0):
+    pad = '__emit__(' + ', '.join(['0x90'] * n) + '); ' if n else ''
+    return {'MAIN': (sw, '#include <dos.h>\nint k; int more(int); ' + head + 'int main(void) { ' + pad + 'return more(' + call + '); }\n' + src + '\n'),
+            'MORE': (GO, 'extern int k; int none(int n) { return n + k; } int more(int n) { return n + none(k); }\n')}
+
+
+CASES = ' '.join(f'case {c}: k = {i}; break;' for i, c in enumerate(('(int)0x8B55', '(int)0x90EC', '5', '0x55', '0x300', '0x700', '0x5500', '0x6C8B')))
+for m in 'scl':
+    P('within', 'acts', front('int last(int n) { return inportb(0x8B55) + n; }'), model=m, name='port_' + m)
+    P('within', 'acts', front('int idle(void) { return inportb(0x8B55); } int last(int n) { return n; }', sw='-G -O -k-'), model=m, name='uncalled_' + m)
+    P('within', 'acts', front('int last(int n) { return n; k = inportb(0x8B55); }', sw='-G'), model=m, name='dead_' + m)
+    P('within', 'acts', front('int last(int n) { switch (n) { ' + CASES + ' } return k; }', sw='-O'), model=m, name='values_' + m)
+for n in (0, 5, 10): P('within', 'acts', front('int last(void) { return 200; }', 'last()', '-G -O -k-', n=n), model='l', name=f'enter_{n}')
+# where a function does begin: right behind those bytes, called or only pointed to, with `enter` or without
+for n in (0, 5, 10):
+    P('within', 'near', {**front('int last(void) { return 200; }', 'last()', '-O -k- -1', n=n), 'MORE': ('-O -1', 'extern int k; int none(int n) { int v[3]; v[k] = n; return v[n]; } int more(int n) { int v[4]; v[k] = none(n); return v[n]; }\n')}, model='l', name=f'enter_{n}')
+    P('within', 'near', {'MAIN': front('int last(void) { return 200; }', 'last()', '-G -O -k-', 'extern int (*p)(int); ', n)['MAIN'][:1] + (front('int last(void) { return 200; }', 'last()', '-G -O -k-', 'extern int (*p)(int); ', n)['MAIN'][1].replace('more(last', 'p(last'),),
+        'MORE': (GO, 'extern int k; int more(int n) { return n + k; } int (*p)(int) = more;\n')}, model='l', name=f'pointer_{n}')
+# assembler that never comes back, and bytes behind it that make a port of the next function's entry
+QUIT = "{t} segment byte public 'CODE'\n assume cs:{t}\n public _quit\n_quit proc {d}\n push bp\n mov bp,sp\n mov ax,4C00h\n int 21h\n db 0B8h\n_quit endp\n{t} ends\nend\n"
+for m in 'scl':
+    P('within', 'near', {'MAIN': (GO, 'int k; extern int (*p)(int); void quit(void); int main(void) { if (k) quit(); return p(k); }\n'), 'QUIT': ('asm', QUIT.format(t='QUIT_TEXT' if m == 'l' else '_TEXT', d='far' if m == 'l' else 'near')),
+        'MORE': (GO, 'extern int k; int more(int n) { return n + k; } int (*p)(int) = more;\n')}, model=m, name='quit_' + m, wrong=None if m == 'l' else 'assembler that never comes back, and a byte that makes a constant of the entry behind it: one function of C has those bytes too (TWINS)')
+# the same bytes in a far variable: its paragraph is taken for a segment of code
+P('within', 'acts', {'MAIN': (GO, 'int far tab[40] = { 0x8B55, 0xEC, 7 }; int k; int main(void) { return tab[k]; }\n')}, model='l', name='far', wrong='in large a far variable whose first 16 bytes hold those of an entry is taken for a segment of code: data, and no code in front of a function (not corrected)')
+
 # With no `acts` here: rules that see nothing another does not see first (alltext, logic, before, fardx, inside, stack,
 # argv), and those that need the decompiler's trials or a whole program (Bumpy's RULES.tsv has the measures)
 
@@ -408,4 +434,5 @@ TWINS = {
     'signk_near_uncalled': {'MAIN': (GO, 'int k; void given(void) { k = 3; }\n'), 'MORE': ('-G -O -k-', 'extern int k; int main(void) { return k; }\nint more(int n) { return n; }\n')},
     'flow_near_union': {'MAIN': (GO, 'union u { int n; int *p; } v; int a[4] = { 1, 2, 3 }; int one(union u *q) { return *q->p; } int two(union u *q) { return q->n * 3; } int main(void) { a[0]++; v.p = a + 2; return two(&v) + (v.p = a, one(&v)); }\n')},
 }
+for m in 'sc': TWINS['within_near_quit_' + m] = {'MAIN': PROGS['within_near_quit_' + m].files['MAIN'], 'MORE': (GO, '#include <dos.h>\nextern int k; int quit(int n) { _AX = 0x4C00; geninterrupt(0x21); _AX = 0x8B55; __emit__(0xEC); return n + k; } char near *p = (char near *)quit + 9;\n')}
 TWINS['uncalled_near_edge'] = edge('', 'int none(void) { return 7; }\n')

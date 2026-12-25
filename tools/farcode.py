@@ -66,13 +66,20 @@ class FarCode:
         for _, p, o in s.sites(): called.setdefault(p, set()).add(p * 16 + o)
         frames = lambda p: [a for a in range(p * 16, p * 16 + 16) if s.frame(a)]
         code = [p for p in paras if p in called or frames(p)]; end = min([p * 16 for p in paras if p not in code] + [s.dg] + s.emulator())
-        s.segments = [(0, 0)]; code = [p for p in code if p * 16 < end]; s.unseen = set()              # the segments whose first function nothing shows
+        s.segments = [(0, 0)]; code = [p for p in code if p * 16 < end]; s.unseen = set(); s.shown = {}              # the segments whose first function nothing shows; what shows the others'
         for p in code:
             # its first byte is in its first paragraph, and so can be the last bytes of the file before
             other = {a for q in called for a in called[q] if q != p}
-            shown = [a for a in list(called.get(p, ())) + frames(p) if a not in other and a < p * 16 + 16]; first = min(shown or [p * 16]); s.segments.append((first, p))
+            shown = [a for a in list(called.get(p, ())) + frames(p) if a not in other and a < p * 16 + 16]; first = min(shown or [p * 16]); s.segments.append((first, p)); s.shown[p] = sorted(shown)
             if not shown: s.unseen.add(p)
-        s.text_end = end; s.others_of = {p: {a for q in called for a in called[q] if q < p} for p in code}
+        s.text_end = end; s.called = {a for q in called.values() for a in q}
+        s.pointed = {v * 16 + struct.unpack_from('<H', s.image, a - 2)[0] for a, v in s.rel.items() if a > 1}              # what a relocated far pointer names
+        s.others_of = {p: {a for q in called for a in called[q] if q < p} for p in code}
+
+    def begins_behind(s, k, end):
+        """the k-th segment begins at end or behind it, in its first paragraph: what lies before is of the module in front, and
+        what showed the segment's first function there was a byte inside that one"""
+        p = s.segments[k][1]; s.shown[p] = [a for a in s.shown[p] if a >= end]; s.segments[k] = min(s.shown[p], default=end), p
 
     def first_bytes(s):
         """the segments' first bytes again, once all functions are known: one that nothing calls from
@@ -115,7 +122,7 @@ class FarCode:
                     if i.code == Code.INVALID: break
                     if fc == FC.INDIRECT_BRANCH and 'switchcalls' in s.rules: jumps.append(i)
                     if fc == FC.CONDITIONAL_BRANCH: work.append(s.near(i))
-                    elif fc == FC.CALL and s.callee(i) is not None: todo.append(s.callee(i))
+                    elif fc == FC.CALL and s.callee(i) is not None: todo.append(s.callee(i)); s.called.add(s.callee(i))
                     elif fc == FC.UNCONDITIONAL_BRANCH: p = s.near(i); continue
                     elif fc in (FC.RETURN, FC.INDIRECT_BRANCH): break
                     p = i.next_ip

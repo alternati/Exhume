@@ -187,6 +187,10 @@ class Program(FarCode):
         s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set(); s.loose = []; s.only_data = []
         end = s.segments[1][0] if s.far_code and len(s.segments) > 1 else s.text_end
         found = libplace.found(s); s.more_libs = [x for x in dict.fromkeys(m[2].split(':')[0] for m in found) if x in libplace.others(s)]
+        if 'within' in s.rules and s.far_code and len(s.segments) > 1 and s.segments[1][1] not in s.unseen:
+            # a module of the library is there whole: what looks like the first file's first instruction inside the last one is its
+            last = next((a + n for a, n, _, _ in found if a < end < a + n), 0)
+            if last and last <= s.segments[1][1] * 16 + 16 and not any(end <= a < last for a in s.called): s.begins_behind(1, last); end = s.segments[1][0]
         for off, size, what, objb in found:
             if off + size <= end or not s.far_code: s.place(off, what, objb)
             elif 'uncalled' in s.rules and len(s.segments) > 1 and s.segments[1][1] in s.unseen and off + size < end + 16:
@@ -330,6 +334,26 @@ class Program(FarCode):
         rows = [l.split('\t') for l in open(os.path.join(s.out, 'map', 'functions.tsv')) if l.strip() and l[0] != '#']
         starts = sorted(a for a in ({int(f[0], 16) for f in rows} | set(s.procs) if not s.far_code else s.seeds()) if a < s.text_end and not inlib(a))
         bounds = sorted(set(starts) | s.known_starts() | {x for x, _ in s.libspans} | {s.text_end})
+        called = s.called | s.pointed if s.far_code else {int(x, 16) for f in rows for x in f[4].split()}
+        def looks(a): return a in bounds and s.frame(a) and a not in called and not inlib(a) and a < s.text_end
+        def clear(a):
+            """an entry's bytes inside an instruction or a table of the function at a begin nothing: the compiler writes a function in one piece, its
+            tables behind its code (cgdriver.c:62-66), and the linker one file behind the other"""
+            k = bisect.bisect_right(bounds, a); n = k
+            while n < len(bounds) and looks(bounds[n]): n += 1
+            if 'within' not in s.rules or n == k or n == len(bounds): return
+            f = s.read(a, bounds[n])[0]; at = [c for c in bounds[k:n] if f and c < f.last()]
+            if not at or not (s.frame(a) or not compiled.why_not(s, f, set(starts))) or any(c in f.whole() for c in at): return
+            for c in at:
+                bounds.remove(c); known.discard(c)
+                if c in starts: starts.remove(c)
+                j = next((j for j, x in enumerate(s.segments) if j and x[0] == c), None) if s.far_code else None
+                if j and f.last() < s.segments[j][1] * 16 + 16:
+                    s.begins_behind(j, f.last()); b = s.segments[j][0]
+                    if b not in bounds and s.frame(b): bisect.insort(bounds, b)
+        known = set(starts)
+        for a in list(starts):
+            if a in starts: clear(a)
         # a start without a frame that the code before it runs or jumps into is a label
         for a in list(starts):
             if a not in starts or not s.frame(a) or 'labels' not in s.rules: continue
@@ -348,7 +372,7 @@ class Program(FarCode):
         new = 0; known = set(starts)
         if 'uncalled' in s.rules and starts:
             # the first file's code follows the start-up's: what is there before the first function is one too
-            a = s.code_begins(starts[0])
+            a = s.code_begins(starts[0]); clear(a)
             if a < starts[0] and any(img[a:starts[0]]) and s.read(a, starts[0])[0]: bisect.insort(bounds, a); starts.insert(0, a); known.add(a)
         for a in starts:
             f, nxt = add(a)
@@ -356,6 +380,7 @@ class Program(FarCode):
             # call, and it has no frame): the compiler leaves no byte between two
             while 'gaps' in s.rules and f.fn and f.end < nxt and (s.frame(a) or 'uncalled' in s.rules and ours(f)):
                 if not any(img[f.end:nxt]): break
+                clear(f.end); nxt = bounds[bisect.bisect_right(bounds, f.end)]
                 g, why = s.read(f.end, nxt)
                 if not g: break
                 p = f.end; bisect.insort(bounds, p); f, nxt = add(p); new += 1
