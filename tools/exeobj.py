@@ -1433,10 +1433,14 @@ class Program(FarCode):
         return b, what
 
     def aligned(s, m):
-        """1 when the last byte of m's _DATA is the linker's: _DATA is word-aligned (initpool.c), and behind a pool that ends
-        at an odd address a zero that nothing refers to aligns what follows. The file does not have it"""
-        e = m.data[1] - 1
-        return int('parts' in s.rules and e & 1 and m.data[0] < e and s.ds[e] == 0 and any(v + n == e for d in (s.strings, s.consts) for v, n in d.items()) and not filecuts.pointed(s, e))
+        """how many of the last bytes of m's _DATA are the linker's. It begins each _DATA at the alignment its object asks for, a
+        word (initpool.c), and a paragraph in the emulator's first module (FPINIT), and fills with zeros. The file's pool is
+        the last it has: zeros behind it that nothing refers to are not the file's"""
+        if 'parts' not in s.rules: return 0
+        e = m.data[1]; n = 2
+        if e == s.lib_data and 'paragraph' in s.rules: n = max([2] + [o['align'][k] for _, _, segs, o in s.libmods.values() for k, g in enumerate(o['segs']) if g and g[0] == '_DATA' and g[2] and segs.get('_DATA', (None,))[0] == e])
+        return next((k for k in range(n - 1, 0, -1) if e % n == 0 and m.data[0] < e - k and not any(s.ds[e - k:e]) and any(v + q == e - k for d in (s.strings, s.consts) for v, q in d.items())
+                     and not any(filecuts.pointed(s, a) for a in range(e - k, e))), 0)
 
     def module_object(s, m, refs, drefs, new={}, order=None, rows=()):
         """rows: its rows of the start-up's tables, [(segment's name, its bytes, {place: a fixup with a name})]"""

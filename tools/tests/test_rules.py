@@ -11,7 +11,7 @@ without. What is wrong in each analysis is counted against the compiler's own ob
     link       the EXE linked again with everything copied is not the EXE (only where the program asks for it)
     unsure     not wrong, but not said: functions where a file could begin, a limit only tried, a part with a range,
                the switches of a file that its code does not show
-    bytes      (for the rule exitcode) of the program's code that are in no function
+    bytes      (for the rule exitcode) of the program's code that are in no function; (for paragraph) of _DATA that are not the files'
     parts      where a file's _DATA or _BSS begins is said wrong
     stops      the analysis or the link stops with an error
 
@@ -57,7 +57,7 @@ def make(d, p):
 
 def judged(d, p, out):
     """{what: how many are wrong} in the analysis without the rules `out`"""
-    import exeobj, objtruth, relink
+    import exeobj, objtruth, omf, relink
     rec = os.path.join(d, 'without' if p.rule in out else 'with'); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), rec, rules=tuple(r for r in exeobj.RULES if r not in out)).analyse(); Q.write()
     c, T, R = objtruth.compare(rec, d); asm = {n for n, (sw, _) in p.files.items() if sw == 'asm'}; w = Counter(); g = lambda *k: sum(c[x] for x in k)
     spans = [(a, b, n) for a, b, n in T['spans']]; mine = lambda a: next((n for x, y, n in spans if x <= a < y), None)
@@ -72,6 +72,8 @@ def judged(d, p, out):
     w['joined'] = sum(v in direct and v not in Q.starts for v in own); w['names'] = sum(n in Q.libpubs and Q.name_of.get(v) != n for v, n in own.items())
     fns = {a for n, a in T['publics'].items() if mine(a) and a < T['dg'] and mine(a) not in asm}; w['functions'] = len(fns ^ set(Q.at))
     if p.rule == 'exitcode': w['bytes'] = sum(b - a for a, b, n in spans if n not in asm) - sum(f.end - f.start for f in Q.fns)
+    size = lambda f: next(n for g, _, n in omf.module(open(f, 'rb').read())[1] if g == '_DATA')
+    if p.rule == 'paragraph': w['bytes'] = sum(size(os.path.join(rec, 'objects', m.name + '.OBJ')) for m in Q.mods) - sum(size(os.path.join(d, n + '.OBJ')) for n in p.files)
     for f in Q.fns:
         n = mine(f.start)
         if n is None or n in asm or '#pragma option' in p.files[n][1]: continue
@@ -169,7 +171,7 @@ ENDS['inner'] = one_file('int more(void); int f(void) { return puts("four") + mo
 @unittest.skipIf(missing(), missing())
 class Ends(unittest.TestCase):
     """the zero byte with which the linker aligns the next _DATA is not the file's: each file's _DATA is as long as in the compiler's object.
-    (Not looked at: the emulator's _DATA begins at a paragraph, and up to 15 such bytes stay with the last file before it)"""
+    (The emulator's _DATA begins at a paragraph: the programs of the rule paragraph)"""
     def test_ends(self):
         with cf.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex: got = dict(zip(ENDS, ex.map(ends, ENDS.values())))
         for n, (ours, true, equal) in got.items():

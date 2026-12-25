@@ -6,15 +6,18 @@ target/frame methods: 0 SEGDEF, 1 GRPDEF, 2 EXTDEF, 3 frame, 4 LOCATION, 5 TARGE
 import struct
 from omf import records, idx, lidata
 
+ALIGN={1:1,2:2,3:16,4:256,5:4}          # a SEGDEF's alignment, in bytes
+
+
 def fixups(d):
-    lnames=['']; segs=[None]; groups=[None]; ext=[None]; pubs={}; data={}; fx=[]
+    lnames=['']; segs=[None]; align=[None]; groups=[None]; ext=[None]; pubs={}; data={}; fx=[]
     tthr=[None]*4; fthr=[None]*4; last=None
     for t,b,p in records(d):
         if t==0x96:
             i=0
             while i<len(b): l=b[i]; lnames.append(b[i+1:i+1+l].decode('latin1')); i+=1+l
         elif t in (0x98,0x99):
-            attr=b[0]; i=1
+            attr=b[0]; i=1; align.append(ALIGN.get(attr>>5,1))
             if (attr>>5)==0: i+=3
             ln=struct.unpack_from('<H',b,i)[0]; i+=2
             sn,i=idx(b,i); cn,i=idx(b,i)
@@ -72,7 +75,7 @@ def fixups(d):
                 if not fd&0x04: disp=struct.unpack_from('<H',b,i)[0]; i+=2
                 for at in (last[2].get(off,[]) if last[2] is not None else [off]):
                     fx.append(dict(seg=last[0],off=last[1]+at,loc=loc,rel=rel,frame=frame,target=(tm,ti),disp=disp))
-    return dict(lnames=lnames,segs=segs,groups=groups,ext=ext,pubs=pubs,data=data,fixups=fx)
+    return dict(lnames=lnames,segs=segs,align=align,groups=groups,ext=ext,pubs=pubs,data=data,fixups=fx)
 
 def target_name(o,tgt):
     m,i=tgt

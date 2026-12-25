@@ -54,6 +54,7 @@ MORE = {
     'othercode': 'code of another kind between two functions is between two files',
     'switchcut': 'two functions that show different -N, -k- or -G are of two files',
     'crossing': 'between equal ways to cut, the one that parts the fewest variables\' users',
+    'paragraph': 'the zeros between the last file\'s pool and a library\'s _DATA that begins at a paragraph (the emulator\'s) are the linker\'s',
     # the C (exe2c.py)
     'fill': 'between a function\'s initial values and its strings lies data of the rest of the file',
     'pieces': 'a place inside a char array that is where a string begins is the string',

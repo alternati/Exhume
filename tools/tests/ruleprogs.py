@@ -296,6 +296,17 @@ for m in 'scl':
 P('exitcode', 'acts', {'MAIN': (K, ENDLESS % 'void spin() { for (;;) k++; } void none(void) { } void more(void) { k = 2; } void empty(void) { }')}, name='empty')
 P('exitcode', 'near', {'MAIN': (GO, ENDLESS % 'void spin(int n) { for (;;) { if (one()) break; k = n; } }')})
 
+# TLINK begins each segment at the alignment its SEGDEF asks for: the _DATA of the emulator's first module at a paragraph,
+# behind the last file's. saveregs.c: the pool is the last thing of a file's _DATA
+FLOATS = PUTS + 'double x; %s int f(void) { x = x * 2.7; %s return x > 1.3; } int main(void) { return f(); }\n'
+for m in 'scl':
+    P('paragraph', 'acts', {'MAIN': (GO, FLOATS % ('', 'puts("four");'))}, model=m, libs=EMU, name=f'even_{m}')
+    P('paragraph', 'acts', {'MAIN': (GO, FLOATS % ('', 'puts("one");'))}, model=m, libs=EMU, name=f'short_{m}')
+P('paragraph', 'near', {'MAIN': (GO, FLOATS % ('int t[2] = { 4, 0 }; int u[3] = { 0, 0, 0 };', 't[1] = 3; u[2] = t[0];'))}, libs=EMU, name='zeros')
+P('paragraph', 'near', {'MAIN': (GO, FLOATS % ('', 'puts("four"); puts("");'))}, libs=EMU, name='empty')
+P('paragraph', 'near', {'MAIN': (GO, PUTS + 'int main(void) { return puts("four"); }\n')}, name='none')
+P('paragraph', 'acts', {'MAIN': (GO, FLOATS % ('', ''))}, libs=EMU, name='alone', wrong='a limit: floating constants with no string behind them can be variables that are only read, and nothing says where the file ends')
+
 # A function that nothing calls and that has no frame. The compiler writes a file's functions one behind the other in one
 # segment (cgdriver.c:62: the body, the exit code and the tables, and nothing between), and TLINK lays the files' code so
 # too, since it is byte-aligned (objsegs.c), the first one behind the start-up's. Q: such a function, unlike its fellows
