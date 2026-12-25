@@ -366,7 +366,7 @@ P('copies', 'near', {'MAIN': (GO, 'struct s { int a[6]; } one = { { 1, 2, 3 } },
 P('signN', 'acts', two('int more(int); int main(void) { return more(2); }\n', 'int more(int n) { return n + 1; }\n', GO, '-O -N'))
 P('signN', 'near', {'MAIN': (GO, 'unsigned low; void over(void); int main(void) { if (low >= _SP) over(); return 4; }\nvoid over(void) { low = 1; }\n')})
 # cgexpr.c, EMIT_STACK_CHECK: the call behind the comparison is to the library's own routine, N_ or F_OVERFLOW@
-P('signN', 'acts', two('int more(int); int main(void) { return more(2); }\n', 'int more(int n) { return n + 1; }\n', GO, '-O -N'), model='l', name='far', wrong='in large a far variable whose first 16 bytes hold those of an entry is taken for a segment of code: data, and no code in front of a function (not corrected)')
+P('signN', 'acts', two('int more(int); int main(void) { return more(2); }\n', 'int more(int n) { return n + 1; }\n', GO, '-O -N'), model='l', name='far')
 P('signN', 'acts', two('unsigned low; int more(int); void over(void) { low = 1; } int main(void) { if (low >= _SP) over(); return more(2); }\n', 'int more(int n) { return n + 1; }\n', GO, '-O -N'), name='both')
 # frame.c:180: a frame for locals, parameters, asm, floating arguments, or without -k-
 P('signk', 'acts', two('int more(int); int k; int main(void) { return more(2); }\n', 'extern int k; int more(int n) { return n + one(); } int one(void) { return k; } int two(int n) { return n; }\n', GO, '-G -O -k-'))
