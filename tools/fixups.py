@@ -10,7 +10,7 @@ ALIGN={1:1,2:2,3:16,4:256,5:4}          # a SEGDEF's alignment, in bytes
 
 
 def fixups(d):
-    lnames=['']; segs=[None]; align=[None]; groups=[None]; ext=[None]; pubs={}; data={}; fx=[]
+    lnames=['']; segs=[None]; align=[None]; groups=[None]; ext=[None]; pubs={}; data={}; fx=[]; common=set()
     tthr=[None]*4; fthr=[None]*4; last=None
     for t,b,p in records(d):
         if t==0x96:
@@ -31,6 +31,7 @@ def fixups(d):
             while i<len(b):
                 l=b[i]; ext.append(b[i+1:i+1+l].decode('latin1')); i+=1+l; _,i=idx(b,i)
                 dt=b[i]; i+=1
+                if dt in (0x61,0x62): common.add(ext[-1])        # a common variable, far or near
                 for _n in range(2 if dt==0x61 else 1):
                     c=b[i]; i+={0x81:3,0x84:4,0x88:5}.get(c,1)
         elif t in (0x8C,0xB4):
@@ -75,7 +76,7 @@ def fixups(d):
                 if not fd&0x04: disp=struct.unpack_from('<H',b,i)[0]; i+=2
                 for at in (last[2].get(off,[]) if last[2] is not None else [off]):
                     fx.append(dict(seg=last[0],off=last[1]+at,loc=loc,rel=rel,frame=frame,target=(tm,ti),disp=disp))
-    return dict(lnames=lnames,segs=segs,align=align,groups=groups,ext=ext,pubs=pubs,data=data,fixups=fx)
+    return dict(lnames=lnames,segs=segs,align=align,groups=groups,ext=ext,pubs=pubs,data=data,fixups=fx,common=common)
 
 def target_name(o,tgt):
     m,i=tgt

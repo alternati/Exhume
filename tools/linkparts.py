@@ -92,6 +92,23 @@ def lost(P, where):
     return max(0, r[0][0] // 16 - int(at.group(1), 16) // 16) if at and r else 0
 
 
+def common(P, wanted):
+    """(an object with nothing but common variables, their names): the near ones in the order of their places, as the linker lays
+    them end to end by the order in which it meets them; the far ones from the stack down, each a whole number of paragraphs.
+    None if the program has none"""
+    from context_omf import make_record
+    nm = lambda n: bytes([len(n)]) + n.encode('latin1'); size = lambda v: bytes([v]) if v <= 0x80 else b'\x81' + struct.pack('<H', v) if v < 0x10000 else b'\x88' + struct.pack('<I', v)
+    lo, hi = P.common; name = {a: n for n, a in sorted(wanted.items(), reverse=True)}; L = []
+    at = sorted({lo} | {a[1] for a in wanted.values() if a[0] == 'DS' and lo <= a[1] < hi}) if lo < hi else []
+    for v, e in zip(at, at[1:] + [hi]): L.append((name.get(('DS', v), f'_g_{v:04X}'), b'\x62' + size(e - v)))
+    F = sorted(getattr(P, 'far_common', ()), reverse=True); low, top = -(-(P.dg + P.bss_end) // 16), struct.unpack_from('<H', P.cfg.exe, 0x0E)[0]
+    if F and F[-1] > low: F.append(low)                         # ones that nothing uses, below the last that something does
+    for p, e in zip(F, [top] + F): L.append((name.get((p, 0), P.far_name(p)), b'\x61' + size((e - p) * 16) + b'\x01'))
+    if not L: return None
+    recs = [make_record(0xB0, b''.join(nm(n) + b'\0' + x for n, x in L[k:k + 20])) for k in range(0, len(L), 20)]
+    return b''.join([make_record(0x80, nm('COMMON')), make_record(0x96, nm('')), *recs, make_record(0x8A, b'\0')]), {n for n, _ in L}
+
+
 def tail(P, wanted):
     """(an object, its bytes) of what the program has in DGROUP behind the stack: data in a class that C0 does not
     know (another language's CONST). None if there is none"""

@@ -417,6 +417,30 @@ for m in 'scl':
 # the same bytes in a far variable: its paragraph is taken for a segment of code
 P('within', 'acts', {'MAIN': (GO, 'int far tab[40] = { 0x8B55, 0xEC, 7 }; int k; int main(void) { return tab[k]; }\n')}, model='l', name='far', wrong='in large a far variable whose first 16 bytes hold those of an entry is taken for a segment of code: data, and no code in front of a function (not corrected)')
 
+# ================================================================ common variables
+# cpp/classdef.c:792 marks a class's static data member that the file declares and does not define, and output/objpubs.c:94-141
+# writes it as a COMDEF (62h near, 61h far) and not as a public: no file has its bytes. TLINK lays the near ones end to end
+# in _COMDEF_ (class BSS, word-aligned, behind every _BSS and before _BSSEND) and each far one in a segment of its own
+# of class ENDBSS, in whole paragraphs, between DGROUP and the stack
+CPP = '-P -G -O'; XPUTS = 'extern "C" int puts(char *); '
+def members(h, use, more): return {'MAIN': (CPP, h + XPUTS + 'int a; int b = 3; int more(int); int main(void) { ' + use + ' puts("one"); return more(a + b); }\n'), 'MORE': (CPP, h + XPUTS + 'int c; int d[3] = { 1, 2, 3 }; int more(int x) { ' + more + ' puts("two"); return c + x; }\n')}
+S3 = 'struct S { static int n; static char buf[40]; static long w; };\n'
+for m in 'scl':
+    P('common', 'acts', members(S3, 'S::n = a + b;', 'S::buf[x] = c; S::w += d[1]; c = S::n;'), model=m, equal=True, name=m)
+    # sizes that are odd: the linker does not align one common variable to the next
+    P('common', 'acts', members('struct S { static char t[3]; static int n; static char u; static long w; };\n', 'S::n = a + b; S::t[1] = 2;', 'S::u = c; S::w += d[1]; c = S::n;'), model=m, equal=True, name='odd_' + m)
+    # members that nothing uses, declared between, before and behind those used: they have their places too
+    P('common', 'acts', members('struct S { static int none; static int n; static char skip[6]; static long w; static int last; };\n', 'S::n = a + b;', 'S::w += d[1]; c = S::n;'), model=m, equal=True, name='unused_' + m)
+    # no common variable: variables of the files and of the library only, in C and in C++ with the members defined.
+    # (Defined, in compact and large: the files that only declare a member reach it as a far variable, and it lies in DGROUP.
+    # The stage does not see those addresses, with the rule or without: a limit of far references into DGROUP, not of this rule)
+    P('common', 'near', two('int a, t[5]; int b = 3; int more(int); int main(void) { t[b] = a; return more(a + b); }\n', PUTS + 'extern int t[]; int c; int more(int x) { puts("two"); return c + t[x]; }\n'), model=m, equal=True, name='c_' + m)
+    P('common', 'near', members(S3, 'S::n = a + b;', 'S::buf[x] = c; S::w += d[1]; c = S::n;') | {'LAST': (CPP, S3 + 'int S::n; char S::buf[40]; long S::w = 4;\n')}, model=m, equal=True, name='defined_' + m)
+# a member that is far in a model of near data: a segment of its own there too
+P('common', 'acts', members('struct S { static int n; static int far f[30]; static long far w; };\n', 'S::n = a + b; S::f[a] = b;', 'S::w += d[1]; c = S::n + S::f[x];'), equal=True, name='far')
+# the library's modules declare common variables too (iostream's): the link must not lay them a second time
+for m in 'sl': P('common', 'acts', {'MAIN': ('-P -O', '#include <iostream.h>\nstruct S { static int n; static long w; };\nint a; int main(void) { S::n = a; S::w += a; cout << S::n << "one"; return 0; }\n')}, model=m, equal=True, name='library_' + m)
+
 # With no `acts` here: rules that see nothing another does not see first (alltext, logic, before, fardx, inside, stack,
 # argv), and those that need the decompiler's trials or a whole program (Bumpy's RULES.tsv has the measures)
 

@@ -158,6 +158,7 @@ class Program(FarCode):
         for n, (sg, a) in o['pubs'].items():
             if sg == ci: code.setdefault(off + a, []).append(n)
         for f in o['fixups']:
+            if f['seg'] == ci and f['loc'] == 2 and f['target'][0] == 2: s.libseg.setdefault(o['ext'][f['target'][1]], w16(s.image, off + f['off']))       # the paragraph of something far
             if f['seg'] == ci and f['loc'] == 3 and f['target'][0] == 2 and s.far_code:
                 a = off + f['off']; code.setdefault((w16(s.image, a + 2) * 16 + w16(s.image, a) - w16(o['data'][ci], f['off']) - f['disp']), []).append(o['ext'][f['target'][1]]); continue
             if f['seg'] != ci or f['loc'] not in (1, 5): continue
@@ -184,7 +185,7 @@ class Program(FarCode):
         return code
 
     def library(s):
-        s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set(); s.loose = []; s.only_data = []
+        s.libmods = {}; s.libcode = {}; s.libdata = {}; s.libpubs = set(); s.loose = []; s.libseg = {}; s.only_data = []
         end = s.segments[1][0] if s.far_code and len(s.segments) > 1 else s.text_end
         found = libplace.found(s); s.more_libs = [x for x in dict.fromkeys(m[2].split(':')[0] for m in found) if x in libplace.others(s)]
         if 'within' in s.rules and s.far_code and len(s.segments) > 1 and s.segments[1][1] not in s.unseen:
@@ -255,6 +256,10 @@ class Program(FarCode):
         s.lib_data = min((x for x in d if s.c0_data <= x < s.bss_start), default=s.bss_start)
         s.lib_bss = min((x for x in b if s.bss_start <= x < s.bss_end), default=s.bss_end)
         s.data_end = min(s.bss_start, img_end)
+        # the linker lays the common variables (COMDEF) that are near in a segment of its own, _COMDEF_, of class BSS and so behind
+        # every module's _BSS, word-aligned, and _BSSEND follows it: what the library's last _BSS leaves before _BSSEND is theirs
+        ends = [x + n for _, v in lib for g, (x, n) in v[2].items() if g == '_BSS' and s.bss_start <= x < s.bss_end] + [y for x, y in s.ranges if s.bss_start <= x and y <= s.bss_end]
+        lo = max(ends) + 1 & ~1 if ends else s.bss_end; s.common = (lo, s.bss_end) if 'common' in s.rules and lo < s.bss_end < 0x10000 else (s.bss_end, s.bss_end)
         # a module that has only data can be the first of the library's (GLOAD): one of its variables, which another
         # module names, says where it is, and its bytes that it is the module's and not the program's own
         for v, n in sorted(s.libdata.items(), reverse=True) if 'gload' in s.rules else ():
@@ -278,6 +283,7 @@ class Program(FarCode):
     def lib_place(s, v):
         """(name, offset in it) of an address in the library's data, or None"""
         if s.mine(v): return None
+        if s.common[0] <= v < s.common[1]: return f'_g_{v:04X}', 0          # each place that is named is a common variable: they lie end to end
         r = next(((x, y) for x, y in s.ranges if x <= v < y), (v, v + 1)); k = [a for a in s.libdata if r[0] <= a <= v]
         return (s.libdata[max(k)], v - max(k)) if k else None
 

@@ -89,6 +89,8 @@ def plan(P, files, out, replace={}, unnamed=0):
         b = between(P, lo, hi, wanted); st = f'G{lo:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', hi - lo, 0)); have.update(omffix.fixups(b)['pubs'])
     # the linker puts the files' code behind the start-up's and before the library's: in large, that is only what is in
     # _TEXT, no C file's
+    c = linkparts.common(P, wanted)
+    if c: open(os.path.join(out, 'COMMON.OBJ'), 'wb').write(c[0]); rows.append(('COMMON', 'between', 0, 0)); have |= c[1]
     first, prev = linkparts.before_library(P)
     ahead = linkparts.files_before(P, prev, first) if P.far_code and 'filesbefore' in P.rules else 0
     for k, m in enumerate(P.mods):
@@ -109,6 +111,12 @@ def plan(P, files, out, replace={}, unnamed=0):
         d = open(P.r.lib_file(name), 'rb').read()
         lib |= publics(d)
     left = sorted(n for n in wanted if n not in have and n not in lib); base = [(n, P.r.dgroup if wanted[n][0] == 'DS' else wanted[n][0], wanted[n][1]) for n in left]
+    # a common variable that a module of the library declares and nothing defines: the linker would lay
+    # it once more, behind those of COMMON. A public of that name takes its place (as `int S::n;` in a file does): an
+    # absolute one, where the library's own code says it is, and anywhere if nothing does, since then no byte holds its address
+    if c:
+        at = {n: v for v, n in P.libdata.items()}; decl = sorted({n for a, v in P.libmods.items() for n in v[3]['common']} - lib - have - set(left))
+        base += [(n, P.libseg[n], 0) if n in P.libseg else (n, P.r.dgroup, at.get(n, P.common[0])) for n in decl]
     # copied bytes do not say every name the original object asked the library for (`main` with parameters asks
     # for the arguments' set-up): each of its modules in the EXE is asked for
     ask = sorted({n for what, o in ((v[1], v[3]) for a, v in P.libmods.items() if a) for n in sorted(o['pubs'])[:1] if '@' not in n[:1]} | set(P.only_data)) if len(right) < len(P.mods) else []
