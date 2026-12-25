@@ -50,6 +50,7 @@ MORE = {
     'signk': '-k-, by a function that sets up no frame, not even after it saves registers',
     'signG': '-G, by how the arguments of a call are dropped',
     'signO': 'no -O, by a jump to the next instruction or code nothing reaches, but for the exit code and a jump the source could write itself',
+    'leaning': 'a function exact under no setting in the trial, whose score alone is between two settings of its file, is tried under both with every compile (exe2c.leaning)',
     'trials': '-G and -O, by the setting under which the decompiler finds a function',
     # file limits
     'othercode': 'code of another kind between two functions is between two files',

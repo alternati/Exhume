@@ -89,11 +89,11 @@ class Function:
 
 
 class Module:
-    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range', 'ties')
+    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range', 'ties', 'leans')
 
     def __init__(s, fns):
         s.fns = fns; s.start, s.end = fns[0].start, fns[-1].end; s.name = f'M{s.start:04X}'
-        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []
+        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []; s.leans = []
 
 
 class Program(FarCode):
@@ -1271,8 +1271,9 @@ class Program(FarCode):
         g, o = f.sw.get('G'), f.sw.get('O')
         return [(G, O) for G in (True, False) if g in (None, G) for O in (True, False) if o in (None, O)]
 
-    def miss(s, f, c):
-        """what is against function f being compiled with (-G, -O, -Z) = c"""
+    def miss(s, f, c, near=True):
+        """what is against function f being compiled with (-G, -O, -Z) = c. near: how far a function exact under no setting
+        was from being so counts too"""
         g, o, z = c; n = 0.0
         if f.sw.get('G') not in (None, g): n += N['w_seen']
         if f.sw.get('O') not in (None, o): n += N['w_seen']
@@ -1282,7 +1283,7 @@ class Program(FarCode):
             # exact under another setting and not under this is a proof: worth one more file, but not two
             # (one function alone in the middle of its file would need a cut on each side), unless the other
             # setting was tried with every compile a function may take (s.firm)
-            if v != 'not tried' and (v is None or v > best): n += (N['w_firm'] if f.start in s.firm else N['w_proof'] if 'proof' in s.rules else 1) if best == 0 else N['w_near']
+            if v != 'not tried' and (v is None or v > best): n += (N['w_firm'] if f.start in s.firm else N['w_proof'] if 'proof' in s.rules else 1) if best == 0 else N['w_near'] * near
         return n
 
     def modules(s, default=''):
@@ -1325,6 +1326,8 @@ class Program(FarCode):
             b = cuts[k + 1] if k + 1 < len(cuts) else n; m = Module(F[a:b]); s.mods.append(m)
             vs = [p[b] - p[a] for p in pre]; low = min(vs); ties = [c for c, v in zip(C, vs) if v == low]; c = ties[0]
             m.sw = dict(zip('GOZ', c)); m.ties = ties[1:]
+            # the settings of -G and -O that only the scores of functions never exact are against
+            hold = {k: sum(s.miss(f, k, False) for f in m.fns) for k in C}; m.leans = [k for k, v in zip(C, vs) if k[2] == c[2] and v > low and hold[k] <= hold[c]]
             for x in 'Nk':
                 v = {f.sw[x] for f in m.fns if x in f.sw}; m.sw[x] = next(iter(v)) if len(v) == 1 else None
             # settled only by a function whose code excludes the other setting, or that comes back exact

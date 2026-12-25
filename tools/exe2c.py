@@ -186,6 +186,24 @@ class Stage:
         if done: print(f"switches: {len({a for a, _ in done})} functions exact under others than their file's, {len(P.firm)} of them not under its with every compile")
         return len(done)
 
+    def leaning(s):
+        """the compiler gives the same bytes for the same source and switches, so a function that comes back exact shows its file's. How
+        far one is that comes back exact under none shows nothing while the trial has not taken all its compiles: that is how
+        long the decompiler is on its way. Where nothing else is between two settings of a file, its functions never exact
+        are tried under both with every compile a function may take. One found so counts as what it is; what the trial said
+        of the others stays"""
+        P = s.P; done = set()
+        while True:
+            P.modules(s.cfg.c_opts); P.write(); fits = lambda f, c: all(f.sw.get(x) in (None, v) for x, v in zip('GO', c))
+            want = [(f, c) for m in P.mods for f in m.fns if m.leans and f.start in P.trial and 0 not in P.trial[f.start].values() for c in [tuple(m.sw[x] for x in 'GOZ'), *m.leans] if fits(f, c) and (f.start, c) not in done]
+            if not want: break
+            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'))), s.opt['budget']) for f, c in want]
+            for (a, c), r in s.pool(jobs).items():
+                if r['verdict'] == 'EXACT': P.trial[a][c] = 0
+            done |= {j[0] for j in jobs}
+        if done: print(f"switches: {len({a for a, _ in done})} functions exact under none, between two settings of their file, tried with every compile: {sum(0 in P.trial[a].values() for a in {a for a, _ in done})} exact")
+        return len(done)
+
     def step_switches(s):
         s.need(); P = s.P; P.trial = {}; n = 0; t0 = time.time(); of = {int(a, 16): v for a, v in s.opt.get('switches_budget_of', {}).items()}
         if of.keys() - P.at.keys(): sys.exit('exe2c: switches_budget_of: no function begins at ' + ' '.join(f'{a:04X}' for a in sorted(of.keys() - P.at.keys())))
@@ -200,6 +218,7 @@ class Stage:
         if 'zeta' in P.rules: n += tried([(f, c + (True,)) for f in P.fns if 0 not in P.trial.get(f.start, {}).values() for c in P.settings(f)])
         P.modules(s.cfg.c_opts); P.write()                      # the files just cut have objects of their own
         n += tried([(f, c) for f in P.fns for c in [(f.module.sw['G'], f.module.sw['O'], True)] if c not in P.trial.get(f.start, {})])
+        if 'leaning' in P.rules: n += s.leaning()
         if 'firm' in P.rules: n += s.firm()
         json.dump({f'{a:04X}': {''.join('+' if x else '-' for x in c): v for c, v in t.items()} for a, t in sorted(P.trial.items())}, open(os.path.join(s.out, 'trial.json'), 'w'), indent=0)
         P.modules(s.cfg.c_opts); P.write()

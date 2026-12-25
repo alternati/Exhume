@@ -485,6 +485,28 @@ class Stage(unittest.TestCase):
             self.assertEqual(self.S.literals(f'extern char {name}[];\nvoid f(void) {{ show({name}); }}\n', e), f'void f(void) {{ show("{want}"); }}\n')
         keep = f'extern char g_{var:04X}[];\nvoid f(void) {{ show(g_{var:04X}); }}\n'; self.assertEqual(self.S.literals(keep, e), keep)
 
+    def test_leaning(self):
+        """how near a function comes that is exact under no setting chooses its file's only after every compile was tried; where another function
+        is exact under one setting alone, nothing is tried"""
+        from unittest import mock
+        S = self.S; P = S.P; m = max(P.mods, key=lambda m: len(m.fns)); a, b = [f.start for f in m.fns][:2]; was = P.trial, P.firm, {f.start: dict(f.sw) for f in P.fns}
+        fast, small = (True, True, False), (False, True, False); both = {(g, o, False): 0 if o else 9 for g in (True, False) for o in (True, False)}; near = {fast: 700, small: 23, (True, False, False): 750, (False, False, False): 55}
+        def run(full, **other):
+            asked = []; P.trial = {f.start: dict(both) for f in P.fns}; P.trial[a] = dict(near); P.trial.update({b: dict(other['b'])} if other else {})
+            def pool(jobs, run=None): asked.extend((j[0], j[4]) for j in jobs); return {j[0]: dict(verdict='NEAR' if full[j[0][1]] else 'EXACT', score=full[j[0][1]]) for j in jobs}
+            with mock.patch.object(S, 'pool', pool), mock.patch.object(P, 'write'): S.leaning()
+            return tuple(P.at[a].module.sw[x] for x in 'GOZ'), asked
+        try:
+            for f in P.fns: f.sw.pop('G', None); f.sw.pop('O', None)
+            P.firm = set(); P.trial = {f.start: dict(both) for f in P.fns}; P.trial[a] = dict(near); P.modules(''); self.assertEqual(P.at[a].module.sw['G'], False)     # as the score of the trial says
+            got, asked = run({fast: 0, small: 6}); self.assertEqual(got, fast); self.assertEqual({x for x, _ in asked}, {(a, fast), (a, small)}); self.assertEqual({n for _, n in asked}, {S.opt['budget']})
+            self.assertEqual(run({fast: 6, small: 0})[0], small); self.assertEqual(run({fast: 4, small: 6})[0], small)     # exact under neither: as the trial says
+            self.assertEqual(run({fast: 0, small: 6}, b={**both, fast: 9}), (small, []))
+        finally:
+            P.trial, P.firm = was[:2]
+            for f in P.fns: f.sw.clear(); f.sw.update(was[2][f.start])
+            P.modules(S.cfg.c_opts)
+
     def test_settle(self):
         """a file takes other switches that fit as well only when more of its functions are exact under them"""
         from unittest import mock
