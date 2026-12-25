@@ -22,7 +22,7 @@ What C can still do, and is taken for assembler: read a register it did not set,
 the program's own) or as a variable never set that has one; load _DS; and __emit__ any byte. The other way,
 assembler code that does nothing of this cannot be told from the compiler's."""
 import cfunc
-from iced_x86 import FlowControl as FC, InstructionInfoFactory, Mnemonic as M, OpAccess, OpKind, Register as R
+from iced_x86 import Code, Decoder, FlowControl as FC, InstructionInfoFactory, Mnemonic as M, OpAccess, OpKind, Register as R
 
 HALVES = {R.AX: ('AL', 'AH'), R.BX: ('BL', 'BH'), R.CX: ('CL', 'CH'), R.DX: ('DL', 'DH'), R.ES: ('ES',), R.AL: ('AL',), R.AH: ('AH',), R.BL: ('BL',), R.BH: ('BH',),
           R.CL: ('CL',), R.CH: ('CH',), R.DL: ('DL',), R.DH: ('DH',), R.EAX: ('AL', 'AH'), R.EBX: ('BL', 'BH'), R.ECX: ('CL', 'CH'), R.EDX: ('DL', 'DH')}
@@ -138,3 +138,27 @@ def cases(img, ins, i, start, org=0):
         L = ins.get(x.next_ip)
         if not (L and L.mnemonic in (M.MOV, M.CMP) and L.memory_base == R.BX and L.memory_segment == R.CS): return None
     return to if i.next_ip <= first and all(start <= t < first for t in to) else None
+
+
+def behind_exit(ctx, fn, limit):
+    """where the exit code ends of a function that never comes to it (`for (;;)` with no way out), or None. The compiler
+    writes it always, once and behind all the function's code (cgdriver.c:62-66, frame.c:270), without -O what
+    nothing reaches before it too (jumpopt.c): the first RET is the function's own. It has to undo the entry:
+    `pop ds`, `pop di`, `pop si`, `mov sp,bp` if there are locals, `pop bp`, and RET"""
+    if any(i.flow_control == FC.RETURN for i in fn.ins.values()): return None
+    p = max(i.next_ip for i in fn.ins.values()); run = []; limit = min([limit] + [t[1] if t else fn.tabat[j] for j in fn.tabat for t in (fn.search.get(j),)])
+    while p < limit:
+        i = Decoder(16, ctx.image[p:min(p + 16, limit)], ip=p).decode()
+        if i.code == Code.INVALID: return None
+        run.append(i); p = i.next_ip
+        if i.flow_control == FC.RETURN: break
+    else: return None
+    back = run[-2::-1]; k = 0
+    def step(ok):
+        nonlocal k
+        if k < len(back) and ok(back[k]): k += 1; return True
+        return False
+    if fn.bp and not (step(lambda i: i.mnemonic == M.LEAVE) or step(lambda i: i.mnemonic == M.POP and is_reg(i, 0, R.BP)) and (step(lambda i: i.mnemonic == M.MOV and is_reg(i, 0, R.SP) and is_reg(i, 1, R.BP)) or not fn.frame)): return None
+    for r in fn.saved:
+        if not step(lambda i: i.mnemonic == M.POP and is_reg(i, 0, {'si': R.SI, 'di': R.DI}[r])): return None
+    return p

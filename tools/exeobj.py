@@ -25,8 +25,9 @@ Written into DIR (default <build>/objects, deleted first):
 
 What a stripped EXE still says, and what is made of it:
 
-functions   mapsmall.py's (a descent from the entry, calls, `push bp; mov bp,sp`), the listing's
-            procs, and what stands between two functions of the compiler: it leaves no byte there.
+functions   mapsmall.py's (a descent from the entry through calls and the compiler's switches, `push bp;
+            mov bp,sp`), the listing's procs, and what stands behind a function of the compiler: it leaves no
+            byte between two. The exit code is a function's own, also when nothing in it comes there.
 library     mapsmall.py's modules. A library module names the functions it calls and the variables
             it uses: at each such place of the EXE is the address, so they have their names.
 addresses   a relocation marks a segment, never an offset. The offset of a direct operand is an
@@ -188,6 +189,9 @@ class Program(FarCode):
         found = libplace.found(s); s.more_libs = [x for x in dict.fromkeys(m[2].split(':')[0] for m in found) if x in libplace.others(s)]
         for off, size, what, objb in found:
             if off + size <= end or not s.far_code: s.place(off, what, objb)
+            elif 'uncalled' in s.rules and len(s.segments) > 1 and s.segments[1][1] in s.unseen and off + size < end + 16:
+                # nothing shows the first file's first function: the file begins where the library's last module ends
+                s.place(off, what, objb); end = off + size; s.segments[1] = end, s.segments[1][1]
         for off, size, what, objb in libplace.gaps(s): s.place(off, what, objb)
         s.found_by = {'mapsmall': len(s.libmods)}
         # the variables every module of the C and mathematics libraries defines
@@ -338,13 +342,19 @@ class Program(FarCode):
         got = {}
         def add(a):
             nxt = bounds[bisect.bisect_right(bounds, a)]; f, why = s.read(a, nxt)
-            got[a] = Function(a, f.last() if f else nxt, f, why, s.frame(a)); return got[a], nxt
-        new = 0
+            out = compiled.behind_exit(s, f, nxt) if f and 'exitcode' in s.rules else None
+            got[a] = Function(a, max(f.last(), out or 0) if f else nxt, f, why, s.frame(a)); return got[a], nxt
+        def ours(f): return f.framed or not compiled.why_not(s, f.fn, known)
+        new = 0; known = set(starts)
+        if 'uncalled' in s.rules and starts:
+            # the first file's code follows the start-up's: what is there before the first function is one too
+            a = s.code_begins(starts[0])
+            if a < starts[0] and any(img[a:starts[0]]) and s.read(a, starts[0])[0]: bisect.insort(bounds, a); starts.insert(0, a); known.add(a)
         for a in starts:
             f, nxt = add(a)
             # what is left before the next function is a function too (nothing calls it by a direct
             # call, and it has no frame): the compiler leaves no byte between two
-            while 'gaps' in s.rules and f.fn and f.end < nxt and s.frame(a):
+            while 'gaps' in s.rules and f.fn and f.end < nxt and (s.frame(a) or 'uncalled' in s.rules and ours(f)):
                 if not any(img[f.end:nxt]): break
                 g, why = s.read(f.end, nxt)
                 if not g: break
@@ -366,6 +376,12 @@ class Program(FarCode):
             # the start-up code calls `_main`, and other modules what the program gives the library (`_matherr`): it has its name
             if 'called' in s.rules: f.name = next((n for n in sorted(s.libcode.get(f.start, ())) if n[0] == '_' and '@' not in n), f.name)
         s.fn_named = {f.name: f.start for f in keep}
+
+    def code_begins(s, first):
+        """where the program's code begins, before its first known function: the linker lays the files' code behind
+        the start-up's; in large, where each has a segment, behind the library's, which shares the start-up's"""
+        if not s.far_code: return s.libspans[0][1]
+        end = max(b for a, b in s.libspans if a < first); return end if end >> 4 == s.segments[1][1] else first
 
     def library_start(s, fns):
         """where the program's own code ends: the library module with the fewest bytes of the other kind on

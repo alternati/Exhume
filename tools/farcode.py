@@ -66,11 +66,12 @@ class FarCode:
         for _, p, o in s.sites(): called.setdefault(p, set()).add(p * 16 + o)
         frames = lambda p: [a for a in range(p * 16, p * 16 + 16) if s.frame(a)]
         code = [p for p in paras if p in called or frames(p)]; end = min([p * 16 for p in paras if p not in code] + [s.dg] + s.emulator())
-        s.segments = [(0, 0)]; code = [p for p in code if p * 16 < end]
+        s.segments = [(0, 0)]; code = [p for p in code if p * 16 < end]; s.unseen = set()              # the segments whose first function nothing shows
         for p in code:
             # its first byte is in its first paragraph, and so can be the last bytes of the file before
             other = {a for q in called for a in called[q] if q != p}
-            first = min([a for a in list(called.get(p, ())) + frames(p) if a not in other] or [p * 16]); s.segments.append((first if first < p * 16 + 16 else p * 16, p))
+            shown = [a for a in list(called.get(p, ())) + frames(p) if a not in other and a < p * 16 + 16]; first = min(shown or [p * 16]); s.segments.append((first, p))
+            if not shown: s.unseen.add(p)
         s.text_end = end; s.others_of = {p: {a for q in called for a in called[q] if q < p} for p in code}
 
     def first_bytes(s):

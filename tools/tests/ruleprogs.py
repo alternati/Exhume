@@ -284,6 +284,41 @@ P('frameless', 'near', {'MAIN': (K, 'int k; int named(void) { return _BX; } int 
 P('frameless', 'acts', {'COUNT': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT,ds:DGROUP\n public _count\n_count proc near\n mov ax,word ptr DGROUP:_k\n add ax,3\n mov word ptr DGROUP:_k,ax\n ret\n_count endp\n_TEXT ends\n_DATA segment word public 'DATA'\n extrn _k:word\n_DATA ends\nDGROUP group _DATA\n end\n"),
                         'MAIN': (GO, 'int k = 2; extern int cdecl count(void); int main(void) { return count(); }\n')}, name='written', wrong='a limit of the rule: assembler code written as the compiler writes is taken for the compiler\'s')
 
+# cgdriver.c:62, frame.c:270: the exit code is written always, once, behind all the code of the function, though nothing comes to it
+ENDLESS = 'int k; int t[9]; int one(void) { return k; }\n%s\nint last(void) { return k + 2; }\nint main(void) { if (k) spin(3); return one() + last(); }\n'
+for m in 'scl':
+    P('exitcode', 'acts', {'MAIN': (GO, ENDLESS % 'void spin(int n) { for (;;) k += n; }')}, model=m, name=f'frame_{m}')
+    P('exitcode', 'acts', {'MAIN': (K, ENDLESS % 'void spin(int n) { register int i = 0; int v[3]; for (;;) { i++; v[one()] = n + i; k = i + v[1]; } }')}, model=m, name=f'saves_{m}')
+    P('exitcode', 'acts', {'MAIN': ('-k-', ENDLESS % 'void spin() { for (;;) k++; k = 7; if (k) k = 3; }')}, model=m, name=f'dead_{m}')
+    # its table lies behind the exit code, and shows where the function ends
+    P('exitcode', 'near', {'MAIN': (K, ENDLESS % 'void spin(int n) { for (;;) switch (k) { case 0: k = n; break; case 1: k = 9; break; case 2: k = 4; break; case 3: k = 1; break; case 4: k = 2; } }')}, model=m, name=f'table_{m}')
+# a function with nothing in it is an exit code too (RET alone): this one is a function, since the one before has its own
+P('exitcode', 'acts', {'MAIN': (K, ENDLESS % 'void spin() { for (;;) k++; } void none(void) { } void more(void) { k = 2; } void empty(void) { }')}, name='empty')
+P('exitcode', 'near', {'MAIN': (GO, ENDLESS % 'void spin(int n) { for (;;) { if (one()) break; k = n; } }')})
+
+# A function that nothing calls and that has no frame. The compiler writes a file's functions one behind the other in one
+# segment (cgdriver.c:62: the body, the exit code and the tables, and nothing between), and TLINK lays the files' code so
+# too, since it is byte-aligned (objsegs.c), the first one behind the start-up's. Q: such a function, unlike its fellows
+def Q(n): return f'int none{n}(void) {{ k{n[0]} = {len(n) + 4}; return k{n[0]}; }}\n'
+def bare(n, start='', middle='', end=''): return (K, f'int k{n};\n{start}int one{n}(void) {{ return k{n}; }}\n{middle}int two{n}(void) {{ k{n}++; return k{n}; }}\n{end}')
+def calling(*files, **more): return {'MAIN': (K, 'int main(void) { return ' + ' + '.join(f'one{n}() + two{n}()' for n in range(1, len(files) + 1)) + '; }\n'), **{f'FILE{n}': f for n, f in enumerate(files, 1)}, **more}
+
+
+for m in 'scl':
+    P('uncalled', 'acts', {'FIRST': bare(1, start=Q('1') + Q('1a')), **calling(bare(1))} | {'FILE1': (K, 'int more;\n')}, model=m, name=f'first_{m}')
+    P('uncalled', 'acts', calling(bare(1, middle=Q('1') + Q('1a')), bare(2, middle=Q('2'))), model=m, name=f'middle_{m}')
+    P('uncalled', 'acts', calling(bare(1), bare(2, end=Q('2') + Q('2a'))), model=m, name=f'last_{m}')
+    P('uncalled', 'acts', calling(bare(1), bare(2, start=Q('2')), bare(3, start=Q('3'))), model=m, name=f'start_{m}')
+    # (without the rule such a function is code of another kind to `othercode`, which begins a file there)
+    P('uncalled', 'acts', calling(bare(1, end=Q('1')), bare(2, end=Q('2')), bare(3)), model=m, name=f'end_{m}', alone=('othercode',))
+# in large, a function in the paragraph where one file ends and the next begins can be of either (TWINS)
+def edge(one, two): return calling(bare(1, middle='int more1(int n) { return n * %d + k1; }\n' % 3, end=one), bare(2, start=two))
+P('uncalled', 'near', edge('int none(void) { return 7; }\n', ''), model='l', name='edge', wrong='a limit: a function that nothing calls, in the paragraph where two files meet, can be the last of one or the first of the other (TWINS: another source gives this EXE)')
+# behind the compiler's function lies what is none: assembler code that nothing calls, and data
+ALIEN = "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _alien\n_alien proc near\n push cx\n mov cx,3\nmore: add ax,cx\n loop more\n pop cx\n ret\n_alien endp\n db 'text in the code',0\n_TEXT ends\n end\n"
+P('uncalled', 'near', {**calling(bare(1)), 'PORT': ('asm', ALIEN), 'LAST': (GO, 'int last(int n) { return n; }\n')}, name='alien')
+P('uncalled', 'acts', {**calling(bare(1)), 'PORT': ('asm', ALIEN), 'LAST': (K, 'int k5;\n' + Q('5'))}, name='behind', wrong='a limit: nothing says that a function begins behind bytes that are not the compiler\'s')
+
 P('after', 'near', {'MAIN': (GO, 'extern int atoi(char *); int more(int); int abs(int n) { return n < 0 ? -n : n; } int main(void) { return more(3) + abs(-2) + atoi("5"); }\n'), 'MORE': (O, 'int more(int n) { return n + 1; }\n')})
 P('called', 'acts', {'MAIN': (GO, '#include <math.h>\n#include <stdlib.h>\nextern unsigned _heaplen = 9000; int k; int main(void) { k = _heaplen; return (int)sqrt((double)k); }\nint matherr(struct exception *e) { return e != 0; }\n')}, libs=EMU, equal=True)
 P('called', 'near', {'MAIN': (GO, '#include <stdlib.h>\nint heaplen = 9000; int matherr2(int n) { return n; } int main(void) { return matherr2(heaplen); }\n')}, equal=True)
@@ -305,6 +340,10 @@ P('dataonly', 'acts', {'MAIN': (GO, '#include <ctype.h>\nint main(void) { int c 
 P('dataonly', 'near', {'MAIN': (GO, 'extern int _fmode = 0x4000; int k = 4; int main(void) { return _fmode + k; }\n')}, equal=True)
 P('looseobj', 'acts', {'MAIN': (GO, PUTS + 'int main(int argc, char **argv) { int i; for (i = 1; i < argc; i++) puts(argv[i]); return argc; }\n')}, objs=('WILDARGS',), equal=True)
 P('looseobj', 'near', {'MAIN': (GO, PUTS + 'int k; void set(void) { k = 3; }\n#pragma startup set 64\nint main(int argc, char **argv) { puts(argv[1]); return argc + k; }\n')}, equal=True)
+# WILD's last instruction is `jmp [02C8h]`: the byte C8 in it, two before the file's first function and in the same paragraph, is
+# read as an `enter`. The file then begins two bytes early (farcode.find_segments), so WILD does not end before it and is no
+# module of the library's, and WILDARGS.OBJ, which asks for it, is not given to the linker
+P('looseobj', 'acts', {'MAIN': ('-G -O -k-', PUTS + 'int main(void) { return puts("alone"); }\n')}, model='l', first=('WILDARGS',), equal=True, name='stray', wrong='in large a byte C8 in the last bytes of the library is taken for the first file\'s first instruction (described, not corrected)')
 P('otherlibs', 'acts', {'MAIN': (GO, '#include <graphics.h>\nint main(void) { int d = 0, m; initgraph(&d, &m, "x"); line(1, 2, 3, 4); closegraph(); return 0; }\n')}, libs=('GRAPHICS.LIB',), equal=True)
 P('otherlibs', 'near', {'MAIN': (GO, 'int line(int a, int b) { return a * b; } int main(void) { return line(2, 3); }\n')}, equal=True)
 P('gload', 'near', {'MAIN': (GO, '#include <stdlib.h>\nint k = 3; int main(void) { char *p = malloc(9); *p = k; free(p); return abs(k); }\n')}, equal=True)
@@ -358,3 +397,4 @@ TWINS = {
     'signk_near_uncalled': {'MAIN': (GO, 'int k; void given(void) { k = 3; }\n'), 'MORE': ('-G -O -k-', 'extern int k; int main(void) { return k; }\nint more(int n) { return n; }\n')},
     'flow_near_union': {'MAIN': (GO, 'union u { int n; int *p; } v; int a[4] = { 1, 2, 3 }; int one(union u *q) { return *q->p; } int two(union u *q) { return q->n * 3; } int main(void) { a[0]++; v.p = a + 2; return two(&v) + (v.p = a, one(&v)); }\n')},
 }
+TWINS['uncalled_near_edge'] = edge('', 'int none(void) { return 7; }\n')

@@ -11,6 +11,7 @@ without. What is wrong in each analysis is counted against the compiler's own ob
     link       the EXE linked again with everything copied is not the EXE (only where the program asks for it)
     unsure     not wrong, but not said: functions where a file could begin, a limit only tried, a part with a range,
                the switches of a file that its code does not show
+    bytes      (for the rule exitcode) of the program's code that are in no function
     parts      where a file's _DATA or _BSS begins is said wrong
     stops      the analysis or the link stops with an error
 
@@ -70,6 +71,7 @@ def judged(d, p, out):
     own = {v: n for v, n in T['vars'].items() if v not in Q.strings} if isinstance(T['vars'], dict) else {}; direct = {r.val for r in Q.refs if r.space == 'data' and r.form == 'direct'}
     w['joined'] = sum(v in direct and v not in Q.starts for v in own); w['names'] = sum(n in Q.libpubs and Q.name_of.get(v) != n for v, n in own.items())
     fns = {a for n, a in T['publics'].items() if mine(a) and a < T['dg'] and mine(a) not in asm}; w['functions'] = len(fns ^ set(Q.at))
+    if p.rule == 'exitcode': w['bytes'] = sum(b - a for a, b, n in spans if n not in asm) - sum(f.end - f.start for f in Q.fns)
     for f in Q.fns:
         n = mine(f.start)
         if n is None or n in asm or '#pragma option' in p.files[n][1]: continue

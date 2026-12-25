@@ -18,6 +18,8 @@ MORE = {
     # the functions
     'switchcalls': 'what the cases of a switch call is a function: the search follows the compiler\'s table (compiled.cases)',
     'labels': 'a start with no frame that the function before it runs or jumps into is a label of that one',
+    'exitcode': 'the exit code behind a function that never comes to it is the function\'s (compiled.behind_exit)',
+    'uncalled': 'what lies behind a function of the compiler\'s, or between the start-up\'s code and the first one, is a function too, with a frame before it or not',
     'frameless': 'a function with no frame is the compiler\'s unless its own code does what the compiler never writes (compiled.py)',
     # addresses
     'checked': 'the word compared with SP in a function\'s first instructions is __brklvl or __stklen',
