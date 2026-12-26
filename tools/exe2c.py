@@ -124,7 +124,7 @@ class Stage:
         if not os.path.exists(os.path.join(s.decompiler, 'tools', 'decompile.py')): sys.exit(f'exe2c: no tools/decompile.py in {s.decompiler}')
         s.out = os.path.normpath(os.path.join(root, o.get('out', os.path.join(s.cfg.build, 'exe2c'))))
         s.lib = str(tcc101.default_library()); s.workers = tcc101.default_workers()
-        s.P = exeobj.Program(path, s.out, listing, rules); s.r = s.P.r; s.ready = False
+        s.P = exeobj.Program(path, s.out, listing, rules); s.r = s.P.r; s.ready = False; s.cfg.c_opts = s.P.cfg.c_opts
         # the C may have the headers that the program had: where they are, for a compile here and for build.py's
         s.headers = os.path.join(s.out, 'headers'); s.include = s.cfg.home if includes.installed(s.cfg.home) else s.headers
         t = s.P.cfg.raw['toolchain']; t['stage'] = [*t.get('stage', []), os.path.join(s.include, 'INCLUDE')]

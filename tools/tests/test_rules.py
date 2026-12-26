@@ -155,6 +155,31 @@ def ends(p):
 
 
 @unittest.skipIf(missing(), missing())
+class Models(unittest.TestCase):
+    def test_seen(self):
+        """the model is read from the start-up module: told another, or none, the stage gives what it gives told the right one;
+        without the rule it follows what it is told. Huge is seen, and said not to be handled"""
+        import exeobj
+        p = PROGS['frameless_near']; told = {'s': 'l', 'c': 's', 'm': 'l', 'l': 'c'}
+        def got(d, toml, rules=exeobj.RULES):
+            try: Q = exeobj.Program(toml, os.path.join(d, 'o'), rules=rules).analyse(); return Q.model, [(m.start, m.end, m.data) for m in Q.mods], sorted(Q.at)
+            except (Exception, SystemExit) as x: return str(x)[:60]
+        for m in 'scmlh':
+            d = tempfile.mkdtemp(prefix='rule')
+            try:
+                make(os.path.join(d, 'a'), p._replace(model=m)) if not os.makedirs(os.path.join(d, 'a')) else None; t = open(os.path.join(d, 'a', 'exhume.toml')).read(); tomls = {}
+                for k, c in (('other', f'c_opts="-m{told.get(m, "l")}"'), ('none', 'c_opts=""')):      # a configuration is read once for its path: a directory for each
+                    shutil.copytree(os.path.join(d, 'a'), os.path.join(d, k)); tomls[k] = os.path.join(d, k, 'exhume.toml'); open(tomls[k], 'w').write(re.sub(r'c_opts="[^"]*"', c, t))
+                right = got(d, os.path.join(d, 'a', 'exhume.toml'))
+                with self.subTest(m):
+                    self.assertEqual(exeobj.seen_model(exeobj.Program(tomls['none'], os.path.join(d, 'o')).cfg) if m != 'h' else 'h', m)
+                    if m == 'h': self.assertIn('h model is not handled', right); self.assertIn('h model is not handled', got(d, tomls['other'])); continue
+                    self.assertEqual(right[0], m); self.assertEqual(got(d, tomls['other']), right); self.assertEqual(got(d, tomls['none']), right)
+                    shutil.copytree(os.path.join(d, 'other'), os.path.join(d, 'off')); self.assertNotEqual(got(d, os.path.join(d, 'off', 'exhume.toml'), tuple(r for r in exeobj.RULES if r != 'model')), right)
+            finally: shutil.rmtree(d, True)
+
+
+@unittest.skipIf(missing(), missing())
 class Overlays(unittest.TestCase):
     def test_says(self):
         """an EXE with overlays: the stage says so with what the linker's map says of them, and without the rule it goes on"""

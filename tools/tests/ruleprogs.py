@@ -467,6 +467,29 @@ P('overlays', 'near', {'MAIN': (O, PUTS + 'char sign[] = "FBOV"; unsigned char s
 # With no `acts` here: rules that see nothing another does not see first (alltext, logic, before, fardx, inside, stack,
 # argv), and those that need the decompiler's trials or a whole program (Bumpy's RULES.tsv has the measures)
 
+# ================================================================ medium
+# far code as in large, near data as in small (the compiler's OPTION_MEMORY_MODEL, the linker's C0M and CM.LIB). For each rule the
+# first program where it acts and the first it must leave alone, built in medium, where the stage does there what it does in the
+# program's own model. Not here: rules with nothing to correct in medium. Where files share _TEXT a file's limit is read from its
+# data (cuts, pads, joined, lonely, letters, between, switchcut, relocs, calltable), and in medium each file is a segment of its
+# own; withds and dxbx see a far pointer to data, which medium has only where the source says `far`
+MEDIUM = """cuts_near pads_near_float joined_near othercode_near relocs_near parts_acts parts_near reach_still
+ordered_acts oneuser_acts alltext_near pool_acts pool_near empty_acts empty_near tail_acts
+tail_near listed_acts listed_near nextstring_acts constants_acts constants_near odd_acts odd_near
+held_acts held_near smallest_acts smallest_near float_acts float_near cases_acts cases_near
+ownfpu_near use_acts use_near headers_acts headers_near data_acts data_near flow_acts
+flow_near words_acts words_near elements_acts elements_near compared_acts compared_near signedcmp_acts
+signedcmp_near sums_acts sums_near formats_acts formats_near calltable_near wide_acts wide_near
+logic_near indexed_acts scaled_still_used begins_acts begins_near twice_still before_near withds_near
+dxbx_near inside_near pairs_acts pairs_near records_acts records_near gaps_acts gaps_near
+labels_near frameless_near switchcalls_acts_dense_s switchcalls_near_compares_s exitcode_acts_frame_s exitcode_near_table_s paragraph_acts_even_s paragraph_near_zeros
+uncalled_acts_first_s after_near called_acts called_near argv_near_env stack_near checked_near agree_near
+blocks_near emulator_acts emulator_near short_acts short_near dataonly_acts dataonly_near looseobj_acts
+looseobj_near otherlibs_acts otherlibs_near gload_near slashi_acts slashi_near copies_acts copies_near
+signN_acts signN_near signk_acts signk_near bare_acts bare_near signG_acts signG_near
+signO_acts signO_near within_acts_port_s within_near_enter_0 common_acts_s common_near_c_s""".split()
+for _n in MEDIUM: PROGS[_n + '_medium'] = PROGS[_n]._replace(model='m')
+
 # ================================================================ what no condition can decide
 # another source, with another truth, that gives the same EXE to the byte: what is right for one is wrong for the other,
 # so the rule follows the likelier of the two. The names are of programs above (their `wrong` says what is taken)

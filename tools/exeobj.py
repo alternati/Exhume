@@ -96,15 +96,29 @@ class Module:
         s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []; s.leans = []
 
 
+def seen_model(cfg):
+    """the memory model's letter, from the start-up module the image begins with: TLINK is given C0x.OBJ first, each model has
+    its own, and its code is in the EXE as it is in the object but for the fixups. None if it is none of the toolchain's"""
+    e = cfg.exe; img = e[w16(e, 8) * 16:]; got = []
+    for d in (os.path.join(cfg.home, 'LIB'), cfg.home):
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else ():
+            if not re.fullmatch(r'C0[TSCMLH]\.OBJ', f.upper()): continue
+            m = omf.module_masked(open(os.path.join(d, f), 'rb').read()); k = max(m[2], key=lambda k: len(m[2][k])); code, mask = bytes(m[2][k]), m[3][k]
+            if len(img) >= len(code) and all(x or a == b for a, b, x in zip(img, code, mask)): got.append(f[2].lower())
+    return got[0] if len(set(got)) == 1 else None
+
+
 class Program(FarCode):
     def __init__(s, path, out=None, listing=True, rules=RULES):
         s.r = rebuild.Rebuild(path); s.cfg = s.r.cfg; s.rules = rules
         s.out = os.path.abspath(out) if out else os.path.join(s.r.root, s.cfg.build, 'objects')
         s.r.out = s.out; s.r.dcfg_path = os.path.join(s.out, 'exhume.toml')
         s.use_listing = listing and bool(s.cfg.raw.get('binary', {}).get('listing')) and os.path.exists(s.cfg.listing or '')
-        m = re.search(r'-m([tsmclh])', s.cfg.c_opts); s.model = m.group(1) if m else 's'
-        if s.model not in 'scl': sys.exit(f'exeobj: the {s.model} model is not handled: small, compact and large only')
-        s.far_data = s.model in 'cl'; s.far_code = s.model == 'l'
+        m = re.search(r'-m([tsmclh])', s.cfg.c_opts); s.model = m.group(1) if m else 's'; seen = seen_model(s.cfg) if 'model' in s.rules else None; s.told = None
+        if seen and seen != s.model:              # the EXE says it: the compiles and the libraries are that model's
+            s.told = s.model if m else ''; s.model = seen; print(f'exeobj: the EXE begins with the start-up of model {seen}: ' + (f'-m{s.told} of the configuration is not followed' if m else 'the configuration names none'), file=sys.stderr); s.cfg.c_opts = (re.sub(r'-m[tsmclh]', '', s.cfg.c_opts) + ' -m' + seen).strip()
+        if s.model not in 'scml': sys.exit(f'exeobj: the {s.model} model is not handled: small, compact, medium and large only')
+        s.far_data = s.model in 'cl'; s.far_code = s.model in 'ml'
         s.doubts = []; s.trial = {}; s.firm = set(); s.new = {}
 
     # ================================================================ the EXE and the library
@@ -135,7 +149,7 @@ class Program(FarCode):
     def map(s):
         """mapsmall.py's functions and library modules, from the EXE as the compiler wrote its code:
         what the emulator's interrupts leave of an instruction reads as another"""
-        how = () if 'switchcalls' in s.rules else ('--no-switches',)
+        how = ('--model', s.model) + (() if 'switchcalls' in s.rules else ('--no-switches',))
         if not s.fp: s.r.tool('mapsmall.py', *how); return
         e = s.cfg.exe; old = s.r.dcfg_path; exe = os.path.join(s.out, 'map', 'WAIT.EXE'); toml = os.path.join(s.out, 'map', 'exhume.toml')
         open(exe, 'wb').write(e[:s.r.hdr] + s.image + e[s.r.hdr + len(s.image):])
@@ -447,7 +461,7 @@ class Program(FarCode):
         for f in s.fns:
             for i, c in f.code[:N['stack_check'] if 'checked' in s.rules else 0]:
                 if i.mnemonic == M.CMP and i.op0_kind == OpKind.MEMORY and i.op1_kind == OpKind.REGISTER and i.op1_register == R.SP and i.memory_base == R.NONE:
-                    s.libdata[i.memory_displacement] = {'s': '___brklvl', 'c': '__stklen', 'l': '__stklen'}[s.model]
+                    s.libdata[i.memory_displacement] = '__stklen' if s.far_data else '___brklvl'             # cgexpr.c:828-834: by the data's model, not the code's
                     s.checks.add(i.ip)
                     if 'stack' in s.rules: s.stack = i.memory_displacement
                     break
