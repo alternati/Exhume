@@ -53,6 +53,8 @@ strings and no variable between them are taken for one: limits.tsv says where th
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
+import hashlib, tempfile
+import ovlflat
 import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook, compiled
 from rulebook import N
 from farcode import FarCode
@@ -111,6 +113,15 @@ def seen_model(cfg):
 class Program(FarCode):
     def __init__(s, path, out=None, listing=True, rules=RULES):
         s.r = rebuild.Rebuild(path); s.cfg = s.r.cfg; s.rules = rules
+        # an EXE with overlays is read as the program it is without them (ovlflat). The configuration is one for its path: it
+        # keeps the EXE as it was, and every tool gets the other
+        if not hasattr(s.cfg, 'whole'): s.cfg.whole = s.cfg.exe; s.cfg.whole_path = s.cfg.exe_path
+        fl = ovlflat.flat(s.cfg.whole) if 'overlays' in rules and 'overlaid' in rules else None; s.flat = fl[1] if fl else None
+        if fl:
+            d = os.path.join(tempfile.gettempdir(), 'exhume-flat-' + hashlib.sha1(fl[0]).hexdigest()[:20]); p = os.path.join(d, 'FLAT.EXE')
+            if not os.path.exists(p): os.makedirs(d, exist_ok=True); open(p + '.tmp%d' % os.getpid(), 'wb').write(fl[0]); os.replace(p + '.tmp%d' % os.getpid(), p)
+            s.cfg._exe = fl[0]; s.cfg.exe_path = p; s.cfg.raw['binary']['exe'] = p
+        else: s.cfg._exe = s.cfg.whole; s.cfg.exe_path = s.cfg.whole_path; s.cfg.raw['binary']['exe'] = s.cfg.whole_path
         s.out = os.path.abspath(out) if out else os.path.join(s.r.root, s.cfg.build, 'objects')
         s.r.out = s.out; s.r.dcfg_path = os.path.join(s.out, 'exhume.toml')
         s.use_listing = listing and bool(s.cfg.raw.get('binary', {}).get('listing')) and os.path.exists(s.cfg.listing or '')
@@ -120,7 +131,7 @@ class Program(FarCode):
         if s.model not in 'scml': sys.exit(f'exeobj: the {s.model} model is not handled: small, compact, medium and large only')
         s.far_data = s.model in 'cl'; s.far_code = s.model in 'ml'
         s.doubts = []; s.trial = {}; s.firm = set(); s.new = {}
-        s.ovl = s.overlays() if 'overlays' in s.rules else []
+        s.ovl = ovlflat.stubs(s.cfg.whole) if 'overlays' in s.rules else []
 
     # ================================================================ the EXE and the library
     def load(s, fresh=True):
@@ -181,7 +192,7 @@ class Program(FarCode):
             if not f['rel']: v = (v + f['off'] + 2 + off) & 0xFFFF
             v = (v - held - f['disp']) & 0xFFFF
             if m == 2:
-                near = f['frame'] and f['frame'][0] == 1          # through a group: data
+                near = f['frame'] and f['frame'][0] == 1 and o['groups'][f['frame'][1]][0] == 'DGROUP'          # through the group of the data (the overlay manager has one of its own)
                 if f['rel'] and near: data.setdefault(v, o['ext'][t])
                 elif f['rel']: s.loose.append((v, o['ext'][t]))    # the start-up's `mov di,_stklen` is through no group
                 elif not f['rel']: code.setdefault(v, []).append(o['ext'][t])
@@ -256,7 +267,10 @@ class Program(FarCode):
     def regions(s):
         """DGROUP: C0's data, the C files' _DATA, the library's, _BSS. C0 names the last two's limits"""
         c0 = s.libmods[0]; segs = c0[3]['segs']
-        s.c0_data = next(g[2] for g in segs if g and g[0] == '_DATA')
+        # (its _DATA is DGROUP's first segment, and at its start: but for a program with overlays in a model of near data, where the
+        # linker lays it right behind the last stub, at the next multiple of four, and DGROUP begins in the paragraph that holds
+        # it: C0's own references say where it is)
+        s.c0_data = (c0[2].get('_DATA', (0, 0))[0] or 0 if 'overlays' in s.rules else 0) + next(g[2] for g in segs if g and g[0] == '_DATA')
         s.bss_start = c0[2].get('_BSS', (None, 0))[0]
         s.bss_end = c0[2].get('_BSSEND', (None, 0))[0]
         img_end = len(s.image) - s.dg
@@ -1445,6 +1459,11 @@ class Program(FarCode):
             b = s.module_object(m, code[m.name], [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]])
             open(os.path.join(d, m.name + '.OBJ'), 'wb').write(b); s.write_strings(os.path.join(d, m.name), m)
         s.tables()
+        if s.flat:
+            with open(os.path.join(s.out, 'overlays.tsv'), 'w') as o:
+                o.write(f'# the EXE has overlays, and is read with their code inside the image (tools/ovlflat.py): it went in at {s.flat["at"]:04X}, and what was behind moved up {s.flat["moved"]:X} paragraphs\n# stub (paragraph in the EXE)\tcode (paragraph as read)\tbytes\tin the file\tentries\n')
+                for p, q, n, off, ents in s.flat['overlays']: o.write(f'{p:04X}\t{q:04X}\t{n}\t{off:X}\t{" ".join(f"{x:04X}" for x in ents)}\n')
+                for a in s.flat['left']: o.write(f'# a reference to a stub\'s entry in a form that is not turned back, at {a:04X}\n')
 
     def sure_strings(s, m):
         """the offsets in module m's _DATA where a string begins and no doubt is on record: a text
@@ -1545,7 +1564,7 @@ class Program(FarCode):
         for which, body, F in rows:
             tables.append((2, which, which.strip('_') + 'DATA', body)); fx[3 + len(tables)] = {a: (loc, True, CS, (2, E(n))) for a, (loc, n) in F.items()}
         return objwrite.write(m.name + '.C', [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, '_DATA', 'DATA', dat), (2, '_BSS', 'BSS', m.bss[1] - m.bss[0]), *tables], [('DGROUP', [2, 3])], ext,
-                              [(0, 1, [(f.name, f.start - m.start) for f in m.fns]),
+                              [(0, 1, s.entries(m) or [(f.name, f.start - m.start) for f in m.fns]),
                                (1, 2, [(new.get(s.name_of[v], s.name_of[v]), v - m.data[0]) for v in s.starts if m.data[0] <= v < m.data[1]]),
                                (1, 3, [(new.get(s.name_of[v], s.name_of[v]), v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])], fx, order)
 
@@ -1600,12 +1619,20 @@ class Program(FarCode):
         place of its code from the end of that header, the sizes, the number of entries, and from 20h on an entry of five bytes
         for each public function (`int 3Fh`, its offset, 0), which is what a far call to it reaches (config.segtable,
         profiles/borland-tc101/linker.md)"""
+        return ovlflat.stubs(s.cfg.whole)
         t = s.cfg.segtable(); e = s.cfg.exe; m = s.cfg.mz(); out = []
         for p, _, flags, _ in t[1] if t else ():
             a = m['hdr'] + p * 16
             if flags != 3 or e[a:a + 2] != b'\xCD\x3F': continue
             code, fix, n = struct.unpack_from('<3H', e, a + 8); out.append((p, m['end'] + 16 + struct.unpack_from('<I', e, a + 4)[0], code, fix, [w16(e, a + 0x20 + 5 * k + 2) for k in range(n)]))
         return out
+
+    def entries(s, m):
+        """the publics of an overlaid file's code, or None for another: TLINK gives every public of an overlaid segment an entry
+        in its stub, numbered from the last the object lists (profiles/borland-tc101/linker.md). So the functions with an entry
+        are its publics, the last entry's first, and one with none was static"""
+        v = next((v for v in s.flat['overlays'] if v[1] * 16 == m.start), None) if s.flat else None
+        return v and [(s.at[m.start + o].name, o) for o in reversed(v[4]) if m.start + o in s.at]
 
     def analyse(s, fresh=True):
         s.load(fresh); s.find(); s.pending = []; s.decided = []

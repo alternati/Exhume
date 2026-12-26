@@ -251,10 +251,12 @@ class Rebuild:
         print(f'  library: {len(rows)} code publics named')
 
     # ------------------------------------------------------------ the linker
-    def tlink(s, objs, outdir, name, libs, opts):
+    def tlink(s, objs, outdir, name, libs, opts, overlaid=()):
         """TLINK in DOS: objs (paths, in order) and libs into outdir/NAME.EXE and NAME.MAP."""
         os.makedirs(outdir, exist_ok=True)
         stems = [os.path.splitext(os.path.basename(o))[0] for o in objs]
+        # an overlaid object stands between /o and /o-
+        on = [x in overlaid for x in stems]; stems = [('/o ' if on[k] and not (k and on[k - 1]) else '/o- ' if k and on[k - 1] and not on[k] else '') + x + (' /o-' if on[k] and k == len(on) - 1 else '') for k, x in enumerate(stems)]
         lines = [' '.join(stems[i:i + 8]) + (' +' if i + 8 < len(stems) else '') for i in range(0, len(stems), 8)]
         rsp = f'{opts} ' + '\r\n'.join(lines) + f'\r\n{name}.EXE\r\n{name}.MAP\r\n' + ' '.join(libs) + '\r\n'
         open(os.path.join(outdir, 'LINK.RSP'), 'w', newline='').write(rsp)

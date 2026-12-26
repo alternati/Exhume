@@ -64,7 +64,8 @@ def start_rows(P, wanted):
     lays the rows in the order of the files: if they are in another, all are the last's"""
     P.rows = {}; owner = lambda a: next((k for k, m in enumerate(P.mods) if m.start <= a < m.end), len(P.mods) - 1)
     for which in ('_INIT_', '_EXIT_'):
-        L = [r for r in libplace.table(P, which) if P.mods[0].start <= r[3] < P.mods[-1].end]; k = [owner(r[3]) for r in L]
+        man = [(x, x + v[0]) for x, v in P.libmods.items() if v[1].startswith('OVERLAY.LIB:')]      # the overlay manager's rows are its own: its code lies among the files
+        L = [r for r in libplace.table(P, which) if P.mods[0].start <= r[3] < P.mods[-1].end and not any(x <= r[3] < y for x, y in man)]; k = [owner(r[3]) for r in L]
         if k != sorted(k): k = [len(P.mods) - 1] * len(k)
         for q in sorted(set(k)): P.rows.setdefault(P.mods[q].name, []).append((which, [r for r, x in zip(L, k) if x == q]))
         for r in L: n = P.func(r[3]); p, o = P.given[n].split(':'); wanted[n] = int(p, 16), int(o, 16)
@@ -127,7 +128,8 @@ def segments(P, wanted, unnamed=0):
     # the start-up names what comes behind them: its own segments, and DGROUP. The library can have segments too
     # (the emulator), which the linker brings: the program's are those its files and their data reach
     lo = -(-P.text_end // 16); hi = min(v for a, v in P.rel.items() if a < P.libspans[0][1] and v >= lo); V = sorted({v for v in P.rel.values() if lo <= v < hi}); emulator = P.emulator()
-    end = lambda p: next((v for v in V if v > p), hi); new = {v for a, v in P.rel.items() if P.mods[0].start <= a < P.mods[-1].end or P.c0_data <= a - P.dg < P.lib_data} & set(V); S = set()
+    end = lambda p: next((v for v in V if v > p), hi); man = [(x, x + v[0]) for x, v in P.libmods.items() if v[1].startswith('OVERLAY.LIB:')]             # the overlay manager lies among the files, and names its own segments
+    new = {v for a, v in P.rel.items() if P.mods[0].start <= a < P.mods[-1].end and not any(x <= a < y for x, y in man) or P.c0_data <= a - P.dg < P.lib_data} & set(V); S = set()
     while new: S |= new; new = {v for a, v in P.rel.items() if any(p * 16 <= a < end(p) * 16 for p in new)} & set(V) - S
     S = sorted(S)
     if not S and unnamed: S = [hi]                                 # none is named: they end where the start-up's begin
@@ -167,4 +169,4 @@ def options(P):
     """the linker's switches: the project's; and /i when the image holds the uninitialised data, as one linked for the
     debugger (/v) does"""
     o = P.r.link_opts(); whole = len(P.image) >= P.dg + P.bss_end > P.dg + P.bss_start
-    return o + ' /i' if whole and 'slashi' in P.rules and '/i' not in o.lower() else o
+    return o + ' /i' if whole and 'slashi' in P.rules and '/i' not in o.lower() and not P.flat else o       # with /o the block is behind them: they are in the image whatever the switch

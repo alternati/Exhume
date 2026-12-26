@@ -14,6 +14,7 @@ What goes to TLINK, in the EXE's order:
 The control changes one thing at a time in the C of a file that is right (a constant, two variables of one
 type, an initial value), links again, and wants to see the difference from the EXE linked without the change."""
 import json, os, re, shutil, struct
+import ovlflat
 import exediff, exeobj, fixups as omffix, linkparts, objwrite, rebuild
 from context_omf import make_record
 
@@ -167,13 +168,25 @@ def changed(was, now):
 def link(P, files, where, replace={}, unnamed=0):
     """(the comparison, the plan) of one link in directory `where`; the comparison None, with the errors, if it failed"""
     # the overlaid files are not in the image: with only the root's the link can not give the EXE, and none is claimed
-    if getattr(P, 'ovl', None): return None, [], [], [f'not linked: the EXE has {len(P.ovl)} overlays, whose files the stage does not have; each file of the root is compared with its own bytes']
+    if getattr(P, 'ovl', None) and not P.flat: return None, [], [], [f'not linked: the EXE has {len(P.ovl)} overlays, whose files the stage does not have; each file of the root is compared with its own bytes']
     shutil.rmtree(where, ignore_errors=True); os.makedirs(where); rows, left = plan(P, files, where, replace, unnamed)
     objs = [P.r.lib_file(P.r.startup())] + linkparts.around(P, [os.path.join(where, r[0] + '.OBJ') for r in rows]); P.r.link_errors = []
-    rc, errs = P.r.tlink(objs, os.path.join(where, 'run'), 'PROG', libraries(P), linkparts.options(P)); exe = os.path.join(where, 'run', 'PROG.EXE')
+    over = {q for _, q, _, _, _ in P.flat['overlays']} if P.flat else set(); over = {m.name for m in P.mods if m.start >> 4 in over and not m.start & 15}
+    # the linker writes the EXE's name into an EXE with overlays: the link gives it the same
+    name = os.path.splitext(ovlflat.stamp(P.cfg.whole)[1])[0].upper() if P.flat else 'PROG'
+    rc, errs = P.r.tlink(objs, os.path.join(where, 'run'), name, libraries(P), linkparts.options(P), over); exe = os.path.join(where, 'run', name + '.EXE')
     if errs or not os.path.exists(exe): return None, rows, left, errs or [f'TLINK gave no EXE (exit {rc})']
-    more = 0 if unnamed else linkparts.lost(P, exe[:-3] + 'MAP')
+    more = 0 if unnamed or P.flat else linkparts.lost(P, exe[:-3] + 'MAP')
     if more: return link(P, files, where, replace, more)
+    if P.flat:
+        # the EXE as it is, block and all, is what the link has to give; where they differ is read in the two laid out alike
+        got = open(exe, 'rb').read(); fl = ovlflat.flat(got); c = compare(P, fl[0], rows) if fl else dict(equal=False, differ={'the link has no overlays': 1}, relocations='', image=0, linked=0)
+        # and the day of the link, which is no part of the program: said, and set to the EXE's before the two are compared
+        if fl and len(got) == len(P.cfg.whole):
+            a, _, day = ovlflat.stamp(P.cfg.whole); mine = ovlflat.stamp(got)
+            if mine[0] == a and mine[2] != day: c['stamp'] = f'the linker wrote the day of this link, {mine[2][0]}.{mine[2][1]}.{mine[2][2]}; the EXE has {day[0]}.{day[1]}.{day[2]}'; got = got[:a + 12] + P.cfg.whole[a + 12:a + 16] + got[a + 16:]
+        c['equal'] = got == P.cfg.whole; c['whole'] = [len(P.cfg.whole), len(got), sum(x != y for x, y in zip(P.cfg.whole, got))]
+        return c, rows, left, []
     c = compare(P, open(exe, 'rb').read(), rows)
     # an EXE that was packed and unpacked has its relocations sorted and a header that no linker wrote
     if not c['equal'] and not c['differ'] and c['image'] == c['linked'] and 'missing' not in c['relocations'] and 'restyle' in P.rules:

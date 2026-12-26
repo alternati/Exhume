@@ -32,9 +32,15 @@ def strings_of(asm):
 DATA = {'___brklvl', '__stklen', '___STKLEN'}
 
 
-def true_program(d):
+def true_program(d, rd=None):
     """{'fix': {image address: (kind, space)}, 'near': {calls the compiler resolved}, strings, variables, spans}"""
     M = rebuild.read_map(os.path.join(d, 'P.MAP')); place = {}
+    # an EXE with overlays that was read with their code inside the image (rd has overlays.tsv): the map's places, laid out so
+    if rd and os.path.exists(os.path.join(rd, 'overlays.tsv')):
+        import ovlflat
+        e = open(os.path.join(d, 'P.EXE'), 'rb').read(); f = ovlflat.flat(e)[1]; hdr = struct.unpack_from('<H', e, 8)[0] * 16; ov = {off - hdr: q * 16 for _, q, _, off, _ in f['overlays']}
+        to = lambda a: ov[a] if a in ov else a + f['moved'] * 16 if a >= f['at'] else a
+        M = [(to(para * 16 + off) >> 4, to(para * 16 + off) & 15, n, cls, seg, mod) for para, off, n, cls, seg, mod in M]
     for para, off, n, cls, seg, mod in M:
         if cls != 'STUBSEG': place.setdefault((os.path.splitext(mod)[0].upper(), seg), (para * 16 + off, n))
     dg = next(p for p, o, n, c, g, m in M if g == '_DATA') * 16
@@ -83,8 +89,10 @@ def recovered(d):
 
 
 def compare(rd, td, listing=False):
-    T, R = true_program(td), recovered(rd); c = Counter(); lost = []
-    exe = open(os.path.join(td, 'P.EXE'), 'rb').read(); img = exe[struct.unpack_from('<H', exe, 8)[0] * 16:]
+    T, R = true_program(td, rd), recovered(rd); c = Counter(); lost = []
+    exe = open(os.path.join(td, 'P.EXE'), 'rb').read()
+    if os.path.exists(os.path.join(rd, 'overlays.tsv')): import ovlflat; exe = ovlflat.flat(exe)[0]
+    img = exe[struct.unpack_from('<H', exe, 8)[0] * 16:]
     spans = T['spans']; mod = lambda a: next((n for x, y, n in spans if x <= a < y), None)
     rmod = lambda a: next((n for n, (x, y, _) in enumerate(R['mods']) if x <= a < y), None)
     for a, (loc, sp) in sorted(T['fix'].items()):

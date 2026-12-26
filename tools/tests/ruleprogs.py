@@ -452,11 +452,20 @@ for m in 'sl': P('common', 'acts', {'MAIN': ('-P -O', '#include <iostream.h>\nst
 OVL = {'MAIN': ('-O -Y', PUTS + 'int k = 2; int more(int); int other(int); int last(int); int main(void) { puts("root"); return more(k) + last(k) + other(1); }\n'),
        'MORE': ('-O -Yo', PUTS + 'extern int k; int last(int); static int own(int n) { return n * k; } int more(int n) { puts("first overlay"); return own(n) + last(n + 1); } int other(int n) { return more(n) + k; }\n'),
        'LAST': ('-O -Yo', PUTS + 'extern int k; int (*p)(int); int more(int); int last(int n) { puts("second overlay"); p = more; return n > 5 ? n : p(n + 3) + k; }\n')}
-STOPS = 'the root of an EXE with overlays is read, and the overlaid files are not: no link is made'
-# two overlays that call each other and the root, a function's address kept in a variable
-P('overlays', 'acts', OVL, model='l', libs=('OVERLAY.LIB',), equal=True, name='two', wrong=STOPS)
-# one overlay, and the root's file behind it in the link
-P('overlays', 'acts', {'MORE': ('-O -Yo', PUTS + 'extern int k; int more(int n) { puts("overlay"); return n * k; }\n'), 'MAIN': ('-O -Y', PUTS + 'int k = 2; int more(int); int main(void) { puts("root"); return more(k); }\n')}, model='l', libs=('OVERLAY.LIB',), equal=True, name='one', wrong=STOPS)
+# the overlaid files too (rule overlaid): their code is read from the block, and the link with /o gives the whole EXE.
+# Two overlays that call each other and the root, a function's address kept in a variable; one overlay, linked before the root's file
+KNOWN = {'addresses': 1, 'functions': 1}
+ONE = {'MORE': ('-O -Yo', PUTS + 'extern int k; int more(int n) { puts("overlay"); return n * k; }\n'), 'MAIN': ('-O -Y', PUTS + 'int k = 2; int more(int); int main(void) { puts("root"); return more(k); }\n')}
+for m in 'lm':
+    # (the test's truth, the linker's map, has no static function, and takes the two words of a function's address for one far pointer: KNOWN,
+    # which the same program without overlays shows too, none_)
+    P('overlaid', 'acts', OVL, model=m, libs=('OVERLAY.LIB',), equal=True, name='two_' + m, known=KNOWN)
+    P('overlaid', 'acts', ONE, model=m, libs=('OVERLAY.LIB',), equal=True, name='one_' + m,
+      wrong='the overlaid file comes before the root\'s in the link, and so does its _DATA: the code of the overlays is read behind the root\'s, and their data taken in that order (the link is equal all the same)')
+    # a far call to a function further down in the same overlay, which the linker rewrites; a static one, with no entry in the stub
+    P('overlaid', 'acts', {'MAIN': OVL['MAIN'], 'LAST': OVL['LAST'], 'MORE': ('-O -Yo', PUTS + 'extern int k; int last(int); int other(int); static int own(int); int more(int n) { puts("first overlay"); return own(n) + last(n + 1) + (n > 9 ? other(n - 1) : 0); } int other(int n) { return n > 3 ? more(n - 4) + k : k; } static int own(int n) { return n * k; }\n')}, model=m, libs=('OVERLAY.LIB',), equal=True, name='forward_' + m, known=KNOWN)
+    # no overlay: the rule sees nothing
+    P('overlaid', 'near', {n: ('-O -Y', c) for n, (_, c) in OVL.items()}, model=m, equal=True, name='none_' + m)
 # the root alone, in large and in medium: the manager's modules are library, a call to a stub's entry is a call to a function of
 # another file, and the root's file is what it is in the program without overlays
 for m in 'lm':

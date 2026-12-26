@@ -64,7 +64,7 @@ def judged(d, p, out):
     import exeobj, objtruth, omf, relink
     rec = os.path.join(d, 'without' if p.rule in out else 'with'); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), rec, rules=tuple(r for r in exeobj.RULES if r not in out)).analyse(); Q.write()
     # (nor are those of an overlaid file, whose code is not in the image)
-    c, T, R = objtruth.compare(rec, d); asm = {n for n, (sw, _) in p.files.items() if sw == 'asm' or '-Yo' in sw.split()}; w = Counter(); g = lambda *k: sum(c[x] for x in k)
+    c, T, R = objtruth.compare(rec, d); asm = {n for n, (sw, _) in p.files.items() if sw == 'asm' or '-Yo' in sw.split() and not Q.flat}; w = Counter(); g = lambda *k: sum(c[x] for x in k)
     spans = [(a, b, n) for a, b, n in T['spans']]; mine = lambda a: next((n for x, y, n in spans if x <= a < y), None)
     # the words of an assembler's file are not the compiler's to find
     w['addresses'] = sum(k.startswith(('missed', 'fixups: invented', '(')) and mine(a) not in asm for a, k in R['lost'])
@@ -86,6 +86,8 @@ def judged(d, p, out):
     for x in open(os.path.join(rec, 'limits.tsv')).read().splitlines()[1:]:
         l = x.split('\t'); w['unsure'] += sum(int(l[1], 16) <= a <= int(l[2], 16) for a in Q.at) if l[3] == 'unknown' else l[3] != 'shown'
     w['unsure'] += open(os.path.join(rec, 'data.tsv')).read().count(': range ') + sum(len(x.split('\t')[-1].split()) for x in open(os.path.join(rec, 'switches.tsv')).read().splitlines()[1:])
+    # the files of an overlay that were not read at all
+    w['overlaid'] = sum('-Yo' in sw.split() for sw, _ in p.files.values()) if not Q.flat else 0
     if p.equal:
         r = relink.link(Q, [dict(name=m.name, exe='differs') for m in Q.mods], os.path.join(rec, 'link'))[0]; w['link'] = int(not (r and r['equal']))
     return {k: n for k, n in w.items() if n}
@@ -108,7 +110,7 @@ def measured(names):
 
 def verdict(p, on, off):
     """None when the rule does there what it has to, else what is wrong"""
-    total = lambda x: (sum(x.values()) - x.get('unsure', 0) - x.get('variables', 0), x.get('variables', 0), x.get('unsure', 0)); worse = {k: (off.get(k, 0), n) for k, n in on.items() if n > off.get(k, 0) and k != 'unsure' and not (k == 'variables' and on.get('addresses', 0) < off.get('addresses', 0))}
+    total = lambda x: (sum(x.values()) - x.get('unsure', 0) - x.get('variables', 0), x.get('variables', 0), x.get('unsure', 0)); worse = {k: (off.get(k, 0), n) for k, n in on.items() if n > max(off.get(k, 0), p.known.get(k, 0) if p.kind == 'acts' else 0) and k != 'unsure' and not (k == 'variables' and on.get('addresses', 0) < off.get('addresses', 0))}
     if worse: return 'the rule makes wrong: ' + ', '.join(f'{k} {a} -> {b}' for k, (a, b) in worse.items())
     if p.kind == 'still':
         more = {k: (p.known.get(k, 0), n) for k, n in on.items() if k != 'unsure' and n > p.known.get(k, 0)}
@@ -184,24 +186,43 @@ class Models(unittest.TestCase):
 @unittest.skipIf(missing(), missing())
 class Overlays(unittest.TestCase):
     def test_says(self):
-        """an EXE with overlays: the stubs are read as the linker's map has them, the manager is library and no file, and no link is claimed"""
-        import exeobj
-        for n in ('overlays_acts_two', 'overlays_acts_one'):
+        """an EXE with overlays: the stubs are read as the linker's map has them, the manager is library and no file; with the overlaid
+        files read (rule overlaid) the link gives the whole EXE, and without them none is claimed"""
+        import exeobj, relink
+        for n in ('overlaid_acts_two_l', 'overlaid_acts_one_l'):
             d = tempfile.mkdtemp(prefix='rule')
             try:
                 make(d, PROGS[n]); M = open(os.path.join(d, 'P.MAP'), encoding='latin1').read(); toml = os.path.join(d, 'exhume.toml')
                 stubs = [int(x, 16) for x in re.findall(r'^ ([0-9A-F]{4}):0000 [0-9A-F]{4} C=STUBSEG S=(?!_1STUB_)', M, re.M)]; sizes = [int(x, 16) for x in re.findall(r'^ [0-9A-F]{4}:0000 ([0-9A-F]{4}) C=:OVY', M, re.M)]
                 at = {(int(p, 16), int(o, 16)) for p, o in re.findall(r'^ ([0-9A-F]{4}):([0-9A-F]{4})       _\w+$', M, re.M)}
-                Q = exeobj.Program(toml, os.path.join(d, 'o')); got = Q.overlays()
+                Q = exeobj.Program(toml, os.path.join(d, 'o')); got = Q.overlays(); whole = open(os.path.join(d, 'P.EXE'), 'rb').read()
                 with self.subTest(n):
                     self.assertTrue(stubs); self.assertEqual([v[0] for v in got], stubs); self.assertEqual([v[2] for v in got], sizes)
                     self.assertEqual({(v[0], o) for v in got for o in v[4]}, {x for x in at if x[0] in stubs})       # the map has a public of an overlay at its stub's paragraph and its own offset
-                    for v in got: self.assertEqual(Q.cfg.exe[v[1]:v[1] + 3], b'\x55\x8B\xEC')
-                    import relink
-                    Q.analyse(); self.assertTrue(any(v[1].startswith('OVERLAY.LIB:') for v in Q.libmods.values())); self.assertFalse(any(m.start <= a < m.end for m in Q.mods for a, v in Q.libmods.items() if v[1].startswith('OVERLAY.LIB:')))
-                    r = relink.link(Q, [], os.path.join(d, 'l')); self.assertIsNone(r[0]); self.assertIn('not linked', r[3][0])
-                    exeobj.Program(toml, os.path.join(d, 'p'), rules=tuple(r for r in exeobj.RULES if r != 'overlays')).analyse()
+                    for v in got: self.assertEqual(whole[v[1]:v[1] + 3], b'\x55\x8B\xEC')
+                    manager = lambda Q: [a for a, v in Q.libmods.items() if v[1].startswith('OVERLAY.LIB:')]
+                    Q.analyse(); Q.write(); self.assertTrue(Q.flat); self.assertTrue(manager(Q)); self.assertFalse(any(m.start <= a < m.end for m in Q.mods for a in manager(Q)))
+                    # every overlay is a file, with the code the block has
+                    for stub, para, size, off, _ in Q.flat['overlays']:
+                        m = next(m for m in Q.mods if m.start == para * 16); self.assertEqual(bytes(Q.image[m.start:m.start + 3]), whole[off:off + 3]); self.assertLessEqual(m.end, m.start + size)
+                    r = relink.link(Q, [dict(name=m.name, exe='differs') for m in Q.mods], os.path.join(d, 'l'))[0]; self.assertTrue(r and r['equal']); self.assertEqual(r['whole'], [len(whole), len(whole), 0])
+                    R = exeobj.Program(toml, os.path.join(d, 'p'), rules=tuple(r for r in exeobj.RULES if r != 'overlaid')).analyse(); self.assertFalse(R.flat); self.assertTrue(manager(R))
+                    r = relink.link(R, [], os.path.join(d, 'k')); self.assertIsNone(r[0]); self.assertIn('not linked', r[3][0])
+                    exeobj.Program(toml, os.path.join(d, 'q'), rules=tuple(r for r in exeobj.RULES if r not in ('overlays', 'overlaid'))).analyse()
             finally: shutil.rmtree(d, True)
+
+
+    def test_day(self):
+        """the block has the day of the link: an EXE of another day links equal but for it, and that is said"""
+        import exeobj, relink, ovlflat, struct
+        d = tempfile.mkdtemp(prefix='rule')
+        try:
+            make(d, PROGS['overlaid_acts_two_l']); f = os.path.join(d, 'P.EXE'); e = open(f, 'rb').read(); a, name, day = ovlflat.stamp(e)
+            self.assertEqual(name.upper(), 'P.EXE'); old = e[:a + 12] + struct.pack('<BBH', 3, 2, 1991) + e[a + 16:]; self.assertNotEqual(old, e); open(f, 'wb').write(old)
+            Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse(); Q.write()
+            r = relink.link(Q, [dict(name=m.name, exe='differs') for m in Q.mods], os.path.join(d, 'l'))[0]
+            self.assertTrue(r['equal']); self.assertIn('3.2.1991', r['stamp']); self.assertEqual(r['whole'], [len(e), len(e), 0])
+        finally: shutil.rmtree(d, True)
 
 
 @unittest.skipIf(missing(), missing())
