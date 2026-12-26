@@ -649,8 +649,8 @@ P('overlaid', 'acts', dict(forms('compare', '-Y'), USER=('-O -Y', FAR + 'F pick(
 # to say where DGROUP or the image ends (dataonly, slashi, after); what lies behind a string and can be of the pool too (tail, data, pads, cuts);
 # C0H names no class ENDBSS, so the far common variables lie behind the stack, and the last one's end is in the header (common); the overlay
 # manager's own functions load DGROUP, the image holds the stack, and the program sets a variable of the manager's (overlaid, interleaved); and a
-# file with no function, whose segment nothing loads into DS (common_near_defined)
-IN_HUGE = """flow_acts scaled_still_used wide_acts dataonly_acts slashi_acts after_near tail_acts data_acts_both pads_near_float held_acts
+# file with no function, whose segment nothing loads into DS (common_near_defined). A variable of zeros that is only pointed to reads as an empty string (relocs: known)
+IN_HUGE = """flow_acts scaled_still_used wide_acts dataonly_acts slashi_acts after_near relocs_acts tail_acts data_acts_both pads_near_float held_acts
 otherlibs_acts common_acts_s common_acts_unused_l common_acts_far common_acts_library_l interleaved_acts_first_l overlaid_acts_holds_buffer_l
 overlaid_acts_holds_float_l common_near_defined_l""".split()
-for _n in IN_HUGE: PROGS['huge_acts_with_' + _n] = PROGS[_n]._replace(rule='huge', kind='acts', model='h', equal=True, alone=(), known={'variables': 1, 'limits': int(_n == 'common_near_defined_l')})
+for _n in IN_HUGE: PROGS['huge_acts_with_' + _n] = PROGS[_n]._replace(rule='huge', kind='acts', model='h', equal=True, alone=(), known={'variables': 1, 'limits': int(_n == 'common_near_defined_l'), 'strings': 2 * (_n == 'relocs_acts')})

@@ -1550,6 +1550,7 @@ class Program(FarCode, HugeData):
         the last it has: zeros behind it that nothing refers to are not the file's"""
         if 'parts' not in s.rules: return 0
         e = m.data[1]; n = 2
+        if s.huge and e == s.held_data == len(s.image) - s.dg: return 0             # the image ends with the last byte the linker was given
         if e == s.lib_data and 'paragraph' in s.rules: n = max([2] + [o['align'][k] for _, _, segs, o in s.libmods.values() for k, g in enumerate(o['segs']) if g and g[0] == '_DATA' and g[2] and segs.get('_DATA', (None,))[0] == e])
         return next((k for k in range(n - 1, 0, -1) if e % n == 0 and m.data[0] < e - k and not any(s.ds[e - k:e]) and any(v + q == e - k for d in (s.strings, s.consts) for v, q in d.items())
                      and not any(filecuts.pointed(s, a) for a in range(e - k, e))), 0)
