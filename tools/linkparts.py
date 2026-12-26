@@ -114,6 +114,8 @@ def tail(P, wanted):
     """(an object, its bytes) of what the program has in DGROUP behind the stack: data in a class that C0 does not
     know (another language's CONST). None if there is none"""
     k = next(g[2] for g in P.libmods[0][3]['segs'] if g and g[0] == '_STACK'); at = (P.bss_end + 15 & ~15) + k; body = P.image[P.dg + at:]
+    # with overlays the image holds the stack, and a module of the library can make it longer (the emulator's): the linker's table has its end
+    if getattr(P, 'flat', None) and P.flat['ends'].get(P.flat['stack'], 0) - P.dg > at: at = P.flat['ends'][P.flat['stack']] - P.dg; body = P.image[P.dg + at:]
     if P.bss_end >= 0x10000 or not body: return None
     fx = {a - P.dg - at: (2, True, (1, 1), (1, 1)) for a, v in P.rel.items() if a >= P.dg + at and v == P.r.dgroup}; b = bytearray(body)
     for a in fx: b[a:a + 2] = b'\0\0'
@@ -143,9 +145,9 @@ def segments(P, wanted, unnamed=0):
     at0 = max([S[0] * 16] + [b for _, b in P.libspans if S[0] * 16 < b < S[0] * 16 + 16])
     num = {0: 1, **{p: k + 2 for k, p in enumerate(S)}}; ends = [*S[1:], hi]; segs = [(1, '_TEXT', 'CODE', b'')]; fx = {k + 1: {} for k in range(len(S) + 2)}; pubs = []; ext = []
     for p, e in zip(S, ends):
-        o = at0 if p == S[0] else p * 16; body = bytearray(P.image[o:e * 16]); k = num[p]
+        o = at0 if p == S[0] else p * 16; body = bytearray(P.image[o:min(e * 16, P.flat['ends'].get(p, e * 16) if getattr(P, 'flat', None) else e * 16)]); k = num[p]
         for at, v in P.rel.items():
-            if not o <= at < e * 16: continue
+            if not o <= at < o + len(body): continue
             if v == P.r.dgroup: t = (1, 1)
             elif v in num and not (v == 0 and P.far_code): t = (0, num[v])
             else:

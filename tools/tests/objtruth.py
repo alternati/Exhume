@@ -32,6 +32,11 @@ def strings_of(asm):
 DATA = {'___brklvl', '__stklen', '___STKLEN'}
 
 
+def behind(rd):
+    """where the overlays' code was read that goes in front of no file of the root (overlays.tsv of the recovery)"""
+    return int(re.search(r", at ([0-9A-F]+)\n# stub", open(os.path.join(rd, 'overlays.tsv')).read()).group(1), 16)
+
+
 def before(rd):
     """where each overlay's code was read (overlays.tsv of the recovery): in front of which place of the EXE, or None"""
     return [None if l.split('\t')[4] == '-' else int(l.split('\t')[4], 16) for l in open(os.path.join(rd, 'overlays.tsv')).read().splitlines() if not l.startswith('#')]
@@ -43,7 +48,7 @@ def true_program(d, rd=None):
     # an EXE with overlays that was read with their code inside the image (rd has overlays.tsv): the map's places, laid out so
     if rd and os.path.exists(os.path.join(rd, 'overlays.tsv')):
         import ovlflat
-        e = open(os.path.join(d, 'P.EXE'), 'rb').read(); f = ovlflat.flat(e, before(rd))[1]; hdr = struct.unpack_from('<H', e, 8)[0] * 16; ov = {off - hdr: q * 16 for _, q, _, off, _ in f['overlays']}
+        e = open(os.path.join(d, 'P.EXE'), 'rb').read(); f = ovlflat.flat(e, before(rd), behind(rd))[1]; hdr = struct.unpack_from('<H', e, 8)[0] * 16; ov = {off - hdr: q * 16 for _, q, _, off, _ in f['overlays']}
         to = lambda a: ov[a] if a in ov else ovlflat.to(f, a)
         M = [(to(para * 16 + off) >> 4, to(para * 16 + off) & 15, n, cls, seg, mod) for para, off, n, cls, seg, mod in M]
     for para, off, n, cls, seg, mod in M:
@@ -96,7 +101,7 @@ def recovered(d):
 def compare(rd, td, listing=False):
     T, R = true_program(td, rd), recovered(rd); c = Counter(); lost = []
     exe = open(os.path.join(td, 'P.EXE'), 'rb').read()
-    if os.path.exists(os.path.join(rd, 'overlays.tsv')): import ovlflat; exe = ovlflat.flat(exe, before(rd))[0]
+    if os.path.exists(os.path.join(rd, 'overlays.tsv')): import ovlflat; exe = ovlflat.flat(exe, before(rd), behind(rd))[0]
     img = exe[struct.unpack_from('<H', exe, 8)[0] * 16:]
     spans = T['spans']; mod = lambda a: next((n for x, y, n in spans if x <= a < y), None)
     rmod = lambda a: next((n for n, (x, y, _) in enumerate(R['mods']) if x <= a < y), None)

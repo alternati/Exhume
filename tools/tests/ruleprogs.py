@@ -566,3 +566,44 @@ def stubs(a, b, c):
             'OVER': ('-O -Yo', PUTS + f'extern int k; int {a}(int n) {{ puts("first"); return n + k; }} int {b}(int n) {{ puts("second"); return n * k; }} int {c}(int n) {{ puts("third"); return n - k; }}\n')}
 for m in 'lm':
     for k, names in enumerate(STUBS): P('stuborder', 'near', stubs(*names), model=m, libs=('OVERLAY.LIB',), equal=True, name=f'names{k}_{m}')
+
+# the address of an overlaid function (rule overlaid, ovlflat.pair): the compiler has it as two words, the offset and the segment,
+# and does the same to both. In the root and in another overlay: through a pointer, in an array's member, on the stack, compared,
+# in two registers, in one, pushed as constants (-1), returned by a conversion
+FAR = 'typedef int (*F)(int); int more(int); int two(int); extern int k; struct S { int n; F f; }; '
+FORMS = {'memory': 'struct S v[4]; F a[3]; int set(struct S *s) { s->f = more; return s->f(1); } int g(int n) { a[n] = more; v[n].f = two; v[1].f = more; return a[n](n) + v[n].f(n) + set(v); }',
+         'local': 'int use(F *f) { return (*f)(1); } int g(int n) { F f; f = two; return use(&f) + n; }',
+         'compare': 'F q; int g(int n) { while (q != two) { q = two; n++; } return q == more ? n : k; }',
+         'registers': 'F p, q; long g(int n) { p = q = two; n = p(n); return (long)more + n; }',
+         'pushed': 'int ap(F f, int n) { return f(n); } int g(int n) { return ap(more, n) + ap(two, n); }'}
+OVER = ('-O -Yo', PUTS + 'extern int k; int more(int n) { puts("overlay"); return n * k; } int two(int n) { return n - k; }\n')
+def forms(n, where, more=''):
+    g = 'long g(int);' if n == 'registers' else 'int g(int);'
+    return {'MAIN': ('-O -Y', PUTS + 'int k = 2; ' + g + ' int main(void) { puts("root"); return (int)g(k); }\n'), 'USER': (f'-O {more}{where}', FAR + FORMS[n] + '\n'), 'OVER': OVER}
+# (the test counts the offset half of each such address as of another kind, and the members of an array as variables: the same with no overlays)
+SEEN = {'memory': {'addresses': 4, 'variables': 3}, 'compare': {'addresses': 3, 'variables': 1}}
+for m in 'lm':
+    for n in FORMS:
+        P('overlaid', 'acts', forms(n, '-Y'), model=m, libs=('OVERLAY.LIB',), equal=True, name=f'form_{n}_{m}', known=SEEN.get(n, {'addresses': 2}))
+        P('overlaid', 'acts', forms(n, '-Yo'), model=m, libs=('OVERLAY.LIB',), equal=True, name=f'form_{n}_over_{m}', known=SEEN.get(n, {'addresses': 2}))
+    P('overlaid', 'acts', forms('pushed', '-Y', '-1 '), model=m, libs=('OVERLAY.LIB',), equal=True, name=f'form_pushed_186_{m}', known={'addresses': 2})
+
+# what an overlaid file can have, each with its own trace in the image or in the linker's table
+def one(over, main='', g='int g(int);', **more): return {'MAIN': ('-O -Y', PUTS + main + 'int k = 2; ' + g + ' int main(void) { puts("root"); return g(k); }\n'), **more, 'OVER': ('-O -Yo', PUTS + 'extern int k; ' + over + '\n')}
+HOLDS = {'static': one('typedef int (*F)(int); F p; static int own(int n) { return n * k; } int g(int n) { puts("ov"); p = own; return p(n); }'),      # a static function whose address is taken has an entry too
+         'table': one('typedef int (*F)(int); static int own(int n) { return n * k; } static int own2(int n) { return n - k; } F t[] = { own, own2 }; int g(int n) { puts("ov"); return t[n & 1](n); }'),
+         'nocode': one('extern int dt[]; extern char *dn; int g(int n) { puts(dn); return n * k + dt[n]; }', DATA=('-O -Yo', 'int dt[] = { 1, 2, 3 }; char *dn = "a name";\n')),      # an overlaid file with only data: a stub with no entry
+         'far': one('int far big[50]; int g(int n) { big[n] = k; puts("ov"); return big[n + 1]; }'),                 # the linker's table has the exact end of its far variables
+         'switch': one('int g(int n) { switch (n) { case 0: puts("a"); return 1; case 1: return k; case 2: puts("b"); break; case 3: return k * n; case 4: puts("c"); return 7; case 5: k = n; break; } return n; }'),
+         'buffer': one('int g(int n) { puts("ov"); return n * k; }', main='extern unsigned _ovrbuffer = 0x800; ')}          # the program sets the manager's variable itself
+FLOAT = one('double d = 1.5; int g(int n) { d = d * n + k; puts("ov"); return d > 3.5; }')                       # the emulator's segments of code and data, and its stack
+for m in 'lm':
+    for n, f in HOLDS.items(): P('overlaid', 'acts', f, model=m, libs=('OVERLAY.LIB',), equal=True, name=f'holds_{n}_{m}', known={'addresses': 1, 'limits': 1, 'functions': 2})
+    P('overlaid', 'acts', FLOAT, model=m, libs=('OVERLAY.LIB', *EMU), equal=True, name=f'holds_float_{m}')
+    P('overlaid', 'acts', FLOAT, model=m, libs=(EMU[0], 'OVERLAY.LIB', EMU[1]), equal=True, name=f'holds_floatfirst_{m}')
+    P('overlaid', 'acts', one('static int near nf(int n) { return n * k; } int g(int n) { puts("ov"); return nf(n) + nf(k); }'), model=m, libs=('OVERLAY.LIB',), equal=True, name=f'near_{m}',
+      wrong='with -Y a function declared near has `inc bp` before its frame and `dec bp` behind it (codegen/frame.c, overlay_marker): the stage does not look for them, in a program with overlays or in one with -Y and none')
+P('overlaid', 'acts', dict(forms('compare', '-Y'), USER=('-O -Y', FAR + 'F q; int z[40]; int g(int n) { if (q == more) { ' + ' '.join(f'z[{i}] = n * k + z[{i + 1}];' for i in range(20)) + ' } return n; }\n')), model='l', libs=('OVERLAY.LIB',), equal=True, name='comparefar',
+  wrong='a function\'s far address compared with a jump between that needs a near one over it: the stage reads the offset half as data. It is so with no overlays too')
+P('overlaid', 'acts', dict(forms('compare', '-Y'), USER=('-O -Y', FAR + 'F pick(int n) { if (n) return more; return two; } int g(int n) { return pick(n)(n); }\n')), model='l', libs=('OVERLAY.LIB',), equal=True, name='returned',
+  wrong='a call through a pointer that a function returned: the compiler pushes a return address of its own and does a retf, and the stage takes that for the end of the function. It is so with no overlays too')

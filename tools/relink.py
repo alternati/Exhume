@@ -124,9 +124,14 @@ def plan(P, files, out, replace={}, unnamed=0):
     def empty(upto):
         while none and (upto is None or none[0] <= upto):
             st = f'E{none.pop(0):04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(objwrite.write(st, [(1, st + '_TEXT', 'CODE', b'')], [], [], [], {})); rows.append((st, 'between', 0, 0))
-    P.reordered = []
+    P.reordered = []; P.hollow = []; paras = [q for _, q, _, _, _ in P.flat['overlays']] if getattr(P, 'flat', None) else []; nocode = sorted(P.flat['hollow']) if paras or getattr(P, 'flat', None) else []
+    def hollow(upto):
+        # (an overlaid file with no code has a stub all the same)
+        while nocode and (upto is None or nocode[0] <= upto):
+            nocode.pop(0); st = f'H{len(P.hollow):04X}'; P.hollow.append(st); open(os.path.join(out, st + '.OBJ'), 'wb').write(objwrite.write(st, [(1, st + '_TEXT', 'CODE', b'')], [], [], [], {})); rows.append((st, 'between', 0, 0))
     for k, m in enumerate(P.mods):
         empty(m.start)
+        if m.start >> 4 in paras and not m.start & 15: hollow(paras.index(m.start >> 4))
         if not P.far_code: gap(prev, m.start)
         elif k == ahead: gap(prev, first)
         b = named(P, m, objs[m.name], wanted) if m.name in objs else copied(P, m, wanted)
@@ -137,7 +142,7 @@ def plan(P, files, out, replace={}, unnamed=0):
         rows.append((m.name, 'C' if m.name in right else 'copied', m.end - m.start, m.data[1] - m.data[0])); prev = prev if P.far_code else m.end
         if m.name in P.rows and m.name in right: b, n = linkparts.rows_object(P, m); st = f'I{m.start:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', n, 0))
         elif m.name in P.rows: rows[-1] = (*rows[-1][:2], rows[-1][2] + 6 * sum(len(L) for _, L in P.rows[m.name]), rows[-1][3])
-    empty(None)
+    empty(None); hollow(None)
     if not P.far_code: gap(prev, first)
     elif ahead == len(P.mods): gap(P.libspans[0][1], first)
     for st, b in ('SEGMENTS', linkparts.segments(P, wanted, unnamed)), ('TAIL', linkparts.tail(P, wanted)):
@@ -210,7 +215,7 @@ def link(P, files, where, replace={}, unnamed=0):
     if getattr(P, 'ovl', None) and not P.flat: return None, [], [], [f'not linked: the EXE has {len(P.ovl)} overlays, whose files the stage does not have; each file of the root is compared with its own bytes']
     shutil.rmtree(where, ignore_errors=True); os.makedirs(where); rows, left = plan(P, files, where, replace, unnamed)
     objs = [P.r.lib_file(P.r.startup())] + linkparts.around(P, [os.path.join(where, r[0] + '.OBJ') for r in rows]); P.r.link_errors = []
-    over = {q for _, q, _, _, _ in P.flat['overlays']} if P.flat else set(); over = {m.name for m in P.mods if m.start >> 4 in over and not m.start & 15}
+    over = {q for _, q, _, _, _ in P.flat['overlays']} if P.flat else set(); over = {m.name for m in P.mods if m.start >> 4 in over and not m.start & 15} | set(P.hollow)
     # the linker writes the EXE's name into an EXE with overlays: the link gives it the same
     name = os.path.splitext(ovlflat.stamp(P.cfg.whole)[1])[0].upper() if P.flat else 'PROG'
     rc, errs = P.r.tlink(objs, os.path.join(where, 'run'), name, libraries(P), linkparts.options(P), over); exe = os.path.join(where, 'run', name + '.EXE')
@@ -219,7 +224,7 @@ def link(P, files, where, replace={}, unnamed=0):
     if more: return link(P, files, where, replace, more)
     if P.flat:
         # the EXE as it is, block and all, is what the link has to give; where they differ is read in the two laid out alike
-        got = open(exe, 'rb').read(); fl = ovlflat.flat(got, P.flat['before']); c = compare(P, fl[0], rows) if fl else dict(equal=False, differ={'the link has no overlays': 1}, relocations='', image=0, linked=0)
+        got = open(exe, 'rb').read(); fl = ovlflat.flat(got, P.flat['before'], P.flat['at']); c = compare(P, fl[0], rows) if fl else dict(equal=False, differ={'the link has no overlays': 1}, header=[], behind=0, relocations='not compared', image=len(P.cfg.exe), linked=0)
         # and the day of the link, which is no part of the program: said, and set to the EXE's before the two are compared
         if fl and len(got) == len(P.cfg.whole):
             a, _, day = ovlflat.stamp(P.cfg.whole); mine = ovlflat.stamp(got)

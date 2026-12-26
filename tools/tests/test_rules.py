@@ -117,6 +117,7 @@ def verdict(p, on, off):
         return 'wrong without a rule that was removed: ' + ', '.join(f'{k} {a} -> {b}' for k, (a, b) in more.items()) if more else None
     if p.kind == 'acts' and on.get('stops'): return 'the stage stops there'
     if p.kind == 'acts' and p.equal and on.get('link'): return 'the link is not equal'
+    if p.kind == 'acts' and p.equal and off.get('link'): return None        # the whole EXE is equal with the rule only
     if p.kind == 'acts' and not total(on) < total(off): return f'the rule corrects nothing: {on or "nothing wrong"} with it, {off or "nothing wrong"} without'
 
 
@@ -249,6 +250,29 @@ class Overlays(unittest.TestCase):
                     plain.append(got[False])
                 finally: shutil.rmtree(d, True)
             with self.subTest(m=m): self.assertIn(False, plain)
+
+
+    def test_overlay_switch(self):
+        """a static function of an overlaid file whose address the file takes: its C compiled without -Yo gives an object by which the
+        linker does not go through the stub; compiled with it for the link (rule overlayopt) the whole EXE is equal. The stage writes such a
+        function declared first and without `static`; with `static` and no declaration the code has CS where -Yo has a constant (codepass.c),
+        and the object is not taken"""
+        import exe2c, exeobj, relink, objtruth, tcc101, includes
+        for m in 'lm':
+            d = tempfile.mkdtemp(prefix='rule')
+            try:
+                p = PROGS[f'overlaid_acts_holds_static_{m}']; make(d, p); toml = os.path.join(d, 'exhume.toml'); o = os.path.join(d, 'o'); got = {}
+                for on, word in ((True, ''), (False, ''), (True, 'static ')):
+                    Q = exeobj.Program(toml, o, rules=tuple(r for r in exeobj.RULES if on or r != 'overlayopt')).analyse(); Q.write(); T = objtruth.true_program(d, o)
+                    over = next(x for x in Q.mods if Q.entries(x)); over.sw['O'] = True; name = lambda v: next(n for n, a in Q.given.items() if a == 'DS:%04X' % v)[1:]
+                    src = p.files['OVER'][1]; src = src if word else src.replace('static int own(int n)', 'int own(int); int own(int n)'); at = {n: v for v, n in T['vars'].items()}; own = next(f for f in Q.fns if f.module is over and f.start != T['publics']['_g'])
+                    for n, x in (('g', Q.at[T['publics']['_g']].name[1:]), ('own', own.name[1:]), ('p', name(at['_p'])), ('k', name(at['_k']))): src = re.sub(rf'\b{n}\b', x, src)
+                    S = object.__new__(exe2c.Stage); S.P = Q; S.r = Q.r; S.cfg = Q.cfg; S.out = o; S.lib = str(tcc101.default_library()); S.include = TC if includes.installed(TC) else os.path.join(d, 'root')
+                    os.makedirs(os.path.join(o, 'files'), exist_ok=True); open(os.path.join(o, 'files', over.name + '.C'), 'w', encoding='latin1').write(src)
+                    open(os.path.join(o, 'files', over.name + '.OBJ'), 'wb').write(S.compiler()(over.name, over.sw, src)); files = [dict(name=x.name, exe='equal' if x is over else 'differs') for x in Q.mods]
+                    yo = S.overlaid(files); self.assertEqual(list(yo), [over.name] if on and not word else []); c = relink.link(Q, files, os.path.join(d, 'l'), yo)[0]; got[on, word] = bool(c and c['equal'])
+                with self.subTest(m): self.assertEqual(got, {(True, ''): True, (False, ''): False, (True, 'static '): False})
+            finally: shutil.rmtree(d, True)
 
 
 @unittest.skipIf(missing(), missing())

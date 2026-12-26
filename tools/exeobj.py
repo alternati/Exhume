@@ -53,7 +53,7 @@ strings and no variable between them are taken for one: limits.tsv says where th
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import hashlib, tempfile
+import functools, hashlib, tempfile
 import ovlflat
 import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook, compiled
 from rulebook import N
@@ -110,13 +110,32 @@ def seen_model(cfg):
     return got[0] if len(set(got)) == 1 else None
 
 
+@functools.lru_cache(8)
+def library_code(r, e):
+    """where in the image of an EXE with overlays the library's own segments of code begin, which the linker lays behind the
+    files': the overlay manager's _OVRTEXT_, or the emulator's when it was linked first. By their bytes, at the beginning of a
+    segment of the linker's table; None if there is none"""
+    f = ovlflat.facts(e)
+    if not f: return None
+    rows = sorted({p * 16 + st for p, en, flags, st in f[2] if flags == 1 and en - st >= N['emulator_bytes']}); out = []
+    for lib in ('OVERLAY.LIB', 'EMU.LIB', 'FP87.LIB'):
+        try: d = open(r.lib_file(lib), 'rb').read()
+        except (OSError, SystemExit): continue
+        for name, segs, blocks, masks, end in omf.lib_modules(d):
+            for k in blocks:
+                code, mask = bytes(blocks[k]), masks[k]
+                if len(code) < N['emulator_bytes'] or segs[k - 1][0] == '_TEXT': continue
+                out += [a for a in rows if all(m or x == y for x, y, m in zip(code[:N['emulator_bytes']], e[f[0] + a:], mask))]
+    return min(out, default=None)
+
+
 class Program(FarCode):
     def __init__(s, path, out=None, listing=True, rules=RULES, before=None):
         s.r = rebuild.Rebuild(path); s.cfg = s.r.cfg; s.rules = rules; s.init_args = (path, out, listing, rules)
         # an EXE with overlays is read as the program it is without them (ovlflat). The configuration is one for its path: it
         # keeps the EXE as it was, and every tool gets the other
         if not hasattr(s.cfg, 'whole'): s.cfg.whole = s.cfg.exe; s.cfg.whole_path = s.cfg.exe_path
-        fl = ovlflat.flat(s.cfg.whole, before) if 'overlays' in rules and 'overlaid' in rules else None; s.flat = fl[1] if fl else None
+        fl = ovlflat.flat(s.cfg.whole, before, library_code(s.r, s.cfg.whole)) if 'overlays' in rules and 'overlaid' in rules else None; s.flat = fl[1] if fl else None
         if fl:
             d = os.path.join(tempfile.gettempdir(), 'exhume-flat-' + hashlib.sha1(fl[0]).hexdigest()[:20]); p = os.path.join(d, 'FLAT.EXE')
             if not os.path.exists(p): os.makedirs(d, exist_ok=True); open(p + '.tmp%d' % os.getpid(), 'wb').write(fl[0]); os.replace(p + '.tmp%d' % os.getpid(), p)
@@ -227,12 +246,13 @@ class Program(FarCode):
         for off, size, what, objb in libplace.gaps(s): s.place(off, what, objb)
         s.found_by = {'mapsmall': len(s.libmods)}
         # the variables every module of the C and mathematics libraries defines
-        holds = {}
+        holds = {}; s.manager = set()
         for lib in [f'C{s.model.upper()}.LIB', f'MATH{s.model.upper()}.LIB'] + s.more_libs:
             d = open(s.r.lib_file(lib), 'rb').read(); page = w16(d, 1) + 3; p = page
             while p < len(d) and d[p] == 0x80:
                 name, segs, data, mask, end = omf.module_masked(d, p); objb = d[p:end]
                 pubs = omf.publics(objb)
+                if lib.upper() == 'OVERLAY.LIB': s.manager |= set(pubs)
                 for n, (sg, a) in pubs.items():
                     if sg and segs[sg - 1][0] in ('_DATA', '_BSS'): holds.setdefault(n, (a, segs[sg - 1][2], sg, pubs, data.get(sg), mask.get(sg)))
                 p = ((end + page - 1) // page) * page
@@ -296,6 +316,13 @@ class Program(FarCode):
         for v, n in sorted(s.libdata.items(), reverse=True) if 'gload' in s.rules else ():
             a, size, sg, pubs, data, mask = s.holds.get(n) or (0, 0, 0, 0, 0, 0); b = v - a
             if data and s.c0_data <= b < s.lib_data == b + size + (b + size & 1) and libplace.same(s.image[s.dg + b:s.dg + b + size], data, mask): s.lib_data = b
+        # the overlay manager's modules that have only data (OVRDATA, OVRBUFF) are where its code names them, and the first of the library's
+        # when it was linked first: whatever filler comes behind them (the emulator's data begin at a paragraph)
+        if s.ovl:
+            for v, n in s.libdata.items():
+                if n not in s.manager or n not in s.holds: continue
+                a, size, sg, pubs, data, mask = s.holds[n]; b = v - a
+                if data and s.c0_data <= b < s.lib_data and libplace.same(s.image[s.dg + b:s.dg + b + size], data, mask): s.lib_data = b
         s.loose_objects()
         s.ds = bytes(s.image[s.dg:s.dg + min(0x10000, len(s.image) - s.dg)]).ljust(0x10000, b'\0')
 
@@ -1550,7 +1577,11 @@ class Program(FarCode):
                     q = min((x for x in refs if x.space == 'code' and x.form == 'imm' and x.add == r.val and abs(x.at - r.at) < 16), key=lambda x: abs(x.at - r.at), default=None)
                     fx[1][at] = (2, True, CS, (0, 1) if (m.start <= q.val < m.end if q else r.val == s.para(m.start)) else (2, E(s.func(q.val) if q else s.segment_name(r.val))))
                 struct.pack_into('<H', text, at, 0); continue
-            fr, t, held = target(r); fx[1][at] = (1, True, fr, t); struct.pack_into('<H', text, at, held)
+            fr, t, held = target(r); loc = 1
+            # the compiler has the offset of a far address of a function as one the loader resolves (location 5), and for that one, in an
+            # overlaid file, the linker takes the entry in the stub: of the file's own functions only this tells it from a plain offset
+            if stub and s.entries(m) and r.space == 'code' and t == (0, 1) and any(x.space == 'seg' and x.val == r.add and 0 < abs(x.at - r.at) < 16 for x in refs): loc = 5
+            fx[1][at] = (loc, True, fr, t); struct.pack_into('<H', text, at, held)
         for r in drefs:
             at = r.at - s.dg - m.data[0]; size = 4 if r.loc == 3 else 2
             if at + size > len(dat): continue
@@ -1567,7 +1598,7 @@ class Program(FarCode):
         return objwrite.write(m.name + '.C', [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, '_DATA', 'DATA', dat), (2, '_BSS', 'BSS', m.bss[1] - m.bss[0]), *tables], [('DGROUP', [2, 3])], ext,
                               [(0, 1, stub and s.entries(m) or [(f.name, f.start - m.start) for f in m.fns]),
                                (1, 2, [(new.get(s.name_of[v], s.name_of[v]), v - m.data[0]) for v in s.starts if m.data[0] <= v < m.data[1]]),
-                               (1, 3, [(new.get(s.name_of[v], s.name_of[v]), v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])], fx, order)
+                               (1, 3, [(new.get(s.name_of[v], s.name_of[v]), v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])], fx, order, borland=bool(stub and s.entries(m)))
 
     # ================================================================ the tables
     def tables(s):

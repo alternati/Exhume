@@ -167,7 +167,7 @@ class Stage:
         return re.sub(r'\s*-(N|k|G|O|Z)-?(?=\s|$)', '', ' ' + s.cfg.c_opts).split()
 
     def opts(s, sw):
-        return s.base_opts() + [t for x, t in (('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z')) if sw.get(x)]
+        return s.base_opts() + [t for x, t in (('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z'), ('Yo', '-Yo')) if sw.get(x)]
 
     def firm(s):
         """a function exact under other switches than its file's: is that for want of compiles under the file's? With all
@@ -492,9 +492,24 @@ class Stage:
         print(f"files: against the EXE: {n('exe', 'equal')} equal ({sum(e['bytes'] for e in s.files if e['exe'] == 'equal')} bytes of code), {n('exe', 'order')} but for the order of _BSS, {n('exe', 'differs')} differ; {sum(e['right'] for e in s.files)} of {len(fns)} functions right in their file")
 
     # ---------------------------------------------------------------- link
+    def overlaid(s, files):
+        """{overlaid file: its object, compiled from its C once more with -Yo}, for the link. The compiler writes there what the linker
+        needs for the stub (omfwrite.c: the comment A1h, the location 5 of a function's offset; objpubs.c: a public for a static
+        function whose address is taken), and in code it can keep a frame or a segment as a constant: an object with other bytes, or
+        other fixups but for that location, is not the one that was judged, and is not taken"""
+        P = s.P; over = {q * 16 for _, q, _, _, _ in P.flat['overlays']} if getattr(P, 'flat', None) and 'overlayopt' in P.rules else (); comp = s.compiler(); out = {}
+        for m in P.mods:
+            if m.start not in over or not any(e['name'] == m.name and e['exe'] == 'equal' for e in files): continue
+            read = lambda x, how, enc=None: open(os.path.join(s.out, 'files', m.name + x), how, encoding=enc).read()
+            b = comp(m.name, {**m.sw, 'Yo': True}, read('.C', 'r', 'latin1')); was, now = relink.content(read('.OBJ', 'rb')), relink.content(b) if b else None
+            plain = lambda F: [({**f, 'loc': 1 if f['loc'] == 5 else f['loc']}, n) for f, n in F]
+            if now and was[:2] == now[:2] and was[2].items() <= now[2].items() and plain(was[3]) == plain(now[3]): out[m.name] = b
+            else: print(f'link: {m.name} is overlaid, and its C gives another object with -Yo: the one without it is linked')
+        return out
+
     def step_link(s):
         s.need(); P = s.P; P.rename(s.renamed()); files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'link'); shutil.rmtree(d, ignore_errors=True)
-        c, rows, left, errs = relink.link(P, files, os.path.join(d, 'all')); n = {k: (sum(r[2] for r in rows if r[1] == k), sum(r[3] for r in rows if r[1] == k), sum(r[1] == k for r in rows)) for k in ('C', 'copied', 'between')}
+        yo = s.overlaid(files); c, rows, left, errs = relink.link(P, files, os.path.join(d, 'all'), yo); n = {k: (sum(r[2] for r in rows if r[1] == k), sum(r[3] for r in rows if r[1] == k), sum(r[1] == k for r in rows)) for k in ('C', 'copied', 'between')}
         own = sum(a + b for a, b, _ in n.values()); res = dict(compare=c, errors=errs, bytes=n, names=left, waiting=[e['name'] for e in files if e['exe'] == 'order'], controls=[])
         print(f"link: {n['C'][2]} files from their C, {n['C'][0] + n['C'][1]} bytes ({n['C'][0]} of code); copied from the EXE: {n['copied'][2]} files and {n['between'][2]} pieces between, {own - n['C'][0] - n['C'][1]} bytes; {len(left)} names of the library given as numbers")
         if c is None: print('link: FAILED: ' + ' / '.join(errs[:6]))
@@ -509,10 +524,10 @@ class Stage:
             what = dict(constant='a changed constant', variables='two exchanged variables', value='a changed initial value'); done = set()
             for k, name, text in relink.faults(P, files):
                 if k in done: continue
-                b = comp(name, by[name].sw, text)
+                b = comp(name, {**by[name].sw, 'Yo': name in yo}, text)
                 was, now = (relink.content(x) if x else None for x in (open(os.path.join(s.out, 'files', name + '.OBJ'), 'rb').read(), b))
                 if now is None or now == was or now[0] != was[0]: continue        # not C, the same program, or one of another length
-                done.add(k); x = relink.link(P, files, os.path.join(d, k), {name: b})[0]; seen = relink.changed(os.path.join(d, 'all'), os.path.join(d, k)) if x else 0; res['controls'].append([k, name, seen])
+                done.add(k); x = relink.link(P, files, os.path.join(d, k), {**yo, name: b})[0]; seen = relink.changed(os.path.join(d, 'all'), os.path.join(d, k)) if x else 0; res['controls'].append([k, name, seen])
                 print(f'link: control, {what[k]} in {name}: ' + (f'seen, {seen} bytes differ from the EXE linked without it' if seen else 'NOT SEEN' if x else 'it does not link'))
             for k in what:
                 if k not in done: print(f'link: control, {what[k]}: no file that is right has one')

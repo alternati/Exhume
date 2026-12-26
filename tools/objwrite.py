@@ -41,17 +41,18 @@ def records(segs, fx, order=None):
     return out
 
 
-def write(title, segs, groups, ext, pubs, fx, order=None):
+def write(title, segs, groups, ext, pubs, fx, order=None, borland=False):
     """segs: [(align, name, class, bytes or a length)]; groups: [(name, [segment, ...])]; pubs:
     [(group, segment, [(name, offset)])]; fx: {segment: {offset: (loc, segment-relative, frame, target)}}.
-    Segments, groups and externals are numbered from 1. order: records()"""
+    Segments, groups and externals are numbered from 1. order: records(). borland: the compiler's comment A1h ("TD8"),
+    by which the linker takes a far address of an overlaid file's own function to its entry in the stub, from both halves"""
     lnames = ['']
     def L(n):
         if n not in lnames: lnames.append(n)
         return lnames.index(n) + 1                      # the empty name is the first
     for _, n, c, _ in segs: L(n); L(c)
     for n, _ in groups: L(n)
-    size = lambda b: b if isinstance(b, int) else len(b); out = [make_record(0x80, nm(title)), make_record(0x96, b''.join(nm(n) for n in lnames))]
+    size = lambda b: b if isinstance(b, int) else len(b); out = [make_record(0x80, nm(title)), *([make_record(0x88, b'\x00\xA1\x01TD8')] if borland else []), make_record(0x96, b''.join(nm(n) for n in lnames))]
     for align, n, c, b in segs: out.append(make_record(0x98, bytes([align << 5 | 2 << 2]) + struct.pack('<H', size(b)) + bytes([L(n), L(c), 1])))
     for n, m in groups: out.append(make_record(0x9A, bytes([L(n)]) + b''.join(bytes([0xFF, k]) for k in m)))
     for k in range(0, len(ext), 20): out.append(make_record(0x8C, b''.join(nm(n) + b'\0' for n in ext[k:k + 20])))
