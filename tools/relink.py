@@ -60,6 +60,30 @@ def named(P, m, b, wanted):
     return b[:-len(end)] + extra + end
 
 
+def stub_order(P, m, b):
+    """the object b of an overlaid file, compiled from C, with the publics of its code in the order that gives the stub's
+    entries (None if they are not the stub's). The compiler lists a file's publics by their names, and the linker numbers
+    a stub's entries from the last one listed: the names are not in the EXE, their order is, in the stub"""
+    ents = P.entries(m) if P.flat else None; o = omffix.fixups(b)
+    code = next((k for k, g in enumerate(o['segs']) if g and P.cfg.is_code_class(g[1])), None)
+    if not ents or code is None: return None
+    recs = []; p = 0; items = []; first = None
+    while p < len(b):
+        n = struct.unpack_from('<H', b, p + 1)[0]; body = b[p + 3:p + 2 + n]; mine = False
+        if b[p] == 0x90 and body[0] < 0x80 and body[1] == code:
+            q = 2; mine = True
+            while q < len(body):
+                k = body[q]; name = body[q + 1:q + 1 + k].decode('latin1'); off = struct.unpack_from('<H', body, q + 1 + k)[0]; w = 2 if body[q + 3 + k] & 0x80 else 1
+                items.append((off, body[q:q + 3 + k + w], body[0])); q += 3 + k + w
+        if mine and first is None: first = len(recs)
+        if not mine: recs.append(b[p:p + 3 + n])
+        p += 3 + n
+    want = [a for _, a in ents]
+    if sorted(x[0] for x in items) != sorted(want) or len(set(want)) != len(want): return None
+    by = {x[0]: x for x in items}; new = [make_record(0x90, bytes([items[0][2], code]) + b''.join(by[a][1] for a in want[q:q + 20])) for q in range(0, len(want), 20)]
+    return b''.join(recs[:first] + new + recs[first:])
+
+
 def between(P, lo, hi, wanted):
     """the code [lo, hi) that is no file's, as it is"""
     body = bytearray(P.image[lo:hi]); pubs = [(n, a[0] * 16 + a[1] - lo) for n, a in wanted.items() if a[0] != 'DS' and lo <= a[0] * 16 + a[1] < hi]
@@ -99,11 +123,16 @@ def plan(P, files, out, replace={}, unnamed=0):
     def empty(upto):
         while none and (upto is None or none[0] <= upto):
             st = f'E{none.pop(0):04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(objwrite.write(st, [(1, st + '_TEXT', 'CODE', b'')], [], [], [], {})); rows.append((st, 'between', 0, 0))
+    P.reordered = []
     for k, m in enumerate(P.mods):
         empty(m.start)
         if not P.far_code: gap(prev, m.start)
         elif k == ahead: gap(prev, first)
-        b = named(P, m, objs[m.name], wanted) if m.name in objs else copied(P, m, wanted); open(os.path.join(out, m.name + '.OBJ'), 'wb').write(b); have |= set(omffix.fixups(b)['pubs'])
+        b = named(P, m, objs[m.name], wanted) if m.name in objs else copied(P, m, wanted)
+        if m.name in objs and getattr(P, 'flat', None) and 'stuborder' in P.rules:
+            x = stub_order(P, m, b)
+            if x and x != b: b = x; P.reordered.append(m.name)
+        open(os.path.join(out, m.name + '.OBJ'), 'wb').write(b); have |= set(omffix.fixups(b)['pubs'])
         rows.append((m.name, 'C' if m.name in right else 'copied', m.end - m.start, m.data[1] - m.data[0])); prev = prev if P.far_code else m.end
         if m.name in P.rows and m.name in right: b, n = linkparts.rows_object(P, m); st = f'I{m.start:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', n, 0))
         elif m.name in P.rows: rows[-1] = (*rows[-1][:2], rows[-1][2] + 6 * sum(len(L) for _, L in P.rows[m.name]), rows[-1][3])

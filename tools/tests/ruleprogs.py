@@ -556,3 +556,13 @@ P('interleaved', 'acts', MUTE, model='l', libs=('OVERLAY.LIB',), equal=True, nam
 P('interleaved', 'acts', LENT, model='l', libs=('OVERLAY.LIB',), equal=True, name='lent',
   wrong='a char array of a root file that only the overlaid file names reads as a string of the overlay\'s: the overlay is read in front of that file, with the array as its _DATA (TWINS: another source gives this EXE)')
 TWINS['interleaved_acts_lent'] = {'B': ('-O -Yo', PUTS + 'extern int k; int b(int n) { puts("of the root"); return n * k; }\n'), 'A': ('-O -Y', PUTS + 'int k = 2; int b(int); int main(void) { puts("root a"); puts("more a"); return b(k); }\n')}
+
+# the order of a stub's entries (rule stuborder): the linker numbers them from the last public the object lists, and the compiler
+# lists a file's publics by their names. The same overlaid file with its three functions' names in two orders: test_rules.Overlays
+# compiles each again with the stage's names and links it (STUBS: the names, first and last exchanged in the second)
+STUBS = ('alpha', 'middle', 'zeta'), ('zeta', 'middle', 'alpha')
+def stubs(a, b, c):
+    return {'MAIN': ('-O -Y', PUTS + f'int k = 2; int {a}(int); int {b}(int); int {c}(int); int main(void) {{ puts("root"); return {a}(k) + {b}(k) + {c}(1); }}\n'),
+            'OVER': ('-O -Yo', PUTS + f'extern int k; int {a}(int n) {{ puts("first"); return n + k; }} int {b}(int n) {{ puts("second"); return n * k; }} int {c}(int n) {{ puts("third"); return n - k; }}\n')}
+for m in 'lm':
+    for k, names in enumerate(STUBS): P('stuborder', 'near', stubs(*names), model=m, libs=('OVERLAY.LIB',), equal=True, name=f'names{k}_{m}')

@@ -225,6 +225,32 @@ class Overlays(unittest.TestCase):
         finally: shutil.rmtree(d, True)
 
 
+    def test_stub_order(self):
+        """an overlaid file compiled again with the stage's names, which are not the EXE's: its publics come in another order than
+        the stub's entries for at least one of two sources that differ in the names' order only, and the link is not the EXE;
+        with the rule stuborder it is, for both"""
+        import exeobj, relink, objtruth, tcc101, includes
+        from ruleprogs import STUBS
+        for m in 'lm':
+            plain = []
+            for k, names in enumerate(STUBS):
+                d = tempfile.mkdtemp(prefix='rule')
+                try:
+                    p = PROGS[f'stuborder_near_names{k}_{m}']; make(d, p); toml = os.path.join(d, 'exhume.toml'); got = {}
+                    for rules in (exeobj.RULES, tuple(r for r in exeobj.RULES if r != 'stuborder')):
+                        Q = exeobj.Program(toml, os.path.join(d, 'o'), rules=rules).analyse(); Q.write(); T = objtruth.true_program(d, os.path.join(d, 'o'))
+                        over = next(x for x in Q.mods if Q.entries(x)); mine = {'_' + n: Q.at[T['publics']['_' + n]].name for n in names}; mine['_k'] = next(n for n, a in Q.given.items() if a == 'DS:%04X' % next(v for v, x in T['vars'].items() if x == '_k'))
+                        src = p.files['OVER'][1]
+                        for n, x in mine.items(): src = re.sub(rf'\b{n[1:]}\b', x[1:], src) if x else src
+                        root = TC if includes.installed(TC) else os.path.join(d, 'root'); r = tcc101.Compiler().compile(['-c', '-w-', '-IC:\\INCLUDE', '-m' + m, '-O', '-Yo', over.name + '.C'], files={over.name + '.C': src.encode()}, root=root)
+                        os.makedirs(os.path.join(d, 'o', 'files'), exist_ok=True); open(os.path.join(d, 'o', 'files', over.name + '.OBJ'), 'wb').write(r.outputs[over.name + '.OBJ'])
+                        c = relink.link(Q, [dict(name=x.name, exe='equal' if x is over else 'differs') for x in Q.mods], os.path.join(d, 'l'))[0]; got[rules is exeobj.RULES] = bool(c and c['equal'])
+                    with self.subTest(m=m, names=names): self.assertTrue(got[True])
+                    plain.append(got[False])
+                finally: shutil.rmtree(d, True)
+            with self.subTest(m=m): self.assertIn(False, plain)
+
+
 @unittest.skipIf(missing(), missing())
 class Twins(unittest.TestCase):
     def test_same_exe(self):
