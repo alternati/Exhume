@@ -467,6 +467,20 @@ P('overlays', 'near', {'MAIN': (O, PUTS + 'char sign[] = "FBOV"; unsigned char s
 # With no `acts` here: rules that see nothing another does not see first (alltext, logic, before, fardx, inside, stack,
 # argv), and those that need the decompiler's trials or a whole program (Bumpy's RULES.tsv has the measures)
 
+# ================================================================ the model
+# the start-up module says the model (test_rules.Models tells the stage another, and none). Told the right one the rule changes
+# nothing, in medium as elsewhere
+THREE = {'MAIN': (GO, PUTS + 'int k = 2; int t[6]; char *name = "a name"; int more(int); long sum(int *, int); int main(void) { puts("first"); t[k] = more(k); return (int)sum(t, 6) + puts(name); }\n'),
+         'MORE': (O, PUTS + 'extern int k; static int own(int n) { return n * k; } int more(int n) { puts("second"); switch (n) { case 1: return 4; case 2: return own(n); case 3: return 9; case 4: return k; case 5: return 77; } return n; }\n'),
+         'LAST': (GO, PUTS + 'long total; int (*fp)(int); int more(int); long sum(int *p, int n) { long s = 0; fp = more; while (n--) s += *p++; total += s; puts("third"); return s + fp(1); }\n')}
+for m in 'ml': P('model', 'near', THREE, model=m, equal=True, name=m)
+# huge (driver/segnames.c:233-241): a file's data is a segment of its own, MODULE_DATA, in no group, with what would be its _BSS
+# inside it and so in the image; every function loads DS with it (codegen/frame.c:203, 308: push ds, mov ax,SEG, mov ds,ax, and
+# pop ds), and reaches another file's or the library's data as far data (parser/extdecl.c:677). The stage has one DS for a program
+HUGE = 'huge is seen and not handled: a file\'s data is a segment of its own that each of its functions loads into DS, and the stage reads every address that is not far as one of DGROUP'
+P('model', 'acts', THREE, model='h', equal=True, name='huge', wrong=HUGE)
+P('model', 'acts', {'MAIN': (GO, PUTS + 'int k = 2; int t[6]; static int own; char name[] = "a name"; int f(int n) { own += n; return t[n] + own; } int main(void) { puts("one file"); return f(k) + puts(name); }\n')}, model='h', equal=True, name='huge_one', wrong=HUGE)
+
 # ================================================================ medium
 # far code as in large, near data as in small (the compiler's OPTION_MEMORY_MODEL, the linker's C0M and CM.LIB). For each rule the
 # first program where it acts and the first it must leave alone, built in medium, where the stage does there what it does in the
