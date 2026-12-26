@@ -166,6 +166,8 @@ def changed(was, now):
 
 def link(P, files, where, replace={}, unnamed=0):
     """(the comparison, the plan) of one link in directory `where`; the comparison None, with the errors, if it failed"""
+    # the overlaid files are not in the image: with only the root's the link can not give the EXE, and none is claimed
+    if getattr(P, 'ovl', None): return None, [], [], [f'not linked: the EXE has {len(P.ovl)} overlays, whose files the stage does not have; each file of the root is compared with its own bytes']
     shutil.rmtree(where, ignore_errors=True); os.makedirs(where); rows, left = plan(P, files, where, replace, unnamed)
     objs = [P.r.lib_file(P.r.startup())] + linkparts.around(P, [os.path.join(where, r[0] + '.OBJ') for r in rows]); P.r.link_errors = []
     rc, errs = P.r.tlink(objs, os.path.join(where, 'run'), 'PROG', libraries(P), linkparts.options(P)); exe = os.path.join(where, 'run', 'PROG.EXE')

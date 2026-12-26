@@ -120,6 +120,7 @@ class Program(FarCode):
         if s.model not in 'scml': sys.exit(f'exeobj: the {s.model} model is not handled: small, compact, medium and large only')
         s.far_data = s.model in 'cl'; s.far_code = s.model in 'ml'
         s.doubts = []; s.trial = {}; s.firm = set(); s.new = {}
+        s.ovl = s.overlays() if 'overlays' in s.rules else []
 
     # ================================================================ the EXE and the library
     def load(s, fresh=True):
@@ -207,7 +208,7 @@ class Program(FarCode):
             last = next((a + n for a, n, _, _ in found if a < end < a + n), 0)
             if last and last <= s.segments[1][1] * 16 + 16 and not any(end <= a < last for a in s.called): s.begins_behind(1, last); end = s.segments[1][0]
         for off, size, what, objb in found:
-            if off + size <= end or not s.far_code: s.place(off, what, objb)
+            if off + size <= end or not s.far_code or what.startswith('OVERLAY.LIB:'): s.place(off, what, objb)
             elif 'uncalled' in s.rules and len(s.segments) > 1 and s.segments[1][1] in s.unseen and off + size < end + 16:
                 # nothing shows the first file's first function: the file begins where the library's last module ends
                 s.place(off, what, objb); end = off + size; s.segments[1] = end, s.segments[1][1]
@@ -1607,9 +1608,6 @@ class Program(FarCode):
         return out
 
     def analyse(s, fresh=True):
-        ov = s.overlays() if 'overlays' in s.rules else []
-        if ov: sys.exit(f'exeobj: the EXE has overlays, and they are not handled: {len(ov)} segments of code, {sum(v[2] for v in ov)} bytes with {sum(len(v[4]) for v in ov)} functions that are called from outside, lie behind the image, '
-                        f'and the image has their stubs at ' + ' '.join(f'{v[0]:04X}' for v in ov[:8]) + (' ...' if len(ov) > 8 else '') + ' and the overlay manager (OVERLAY.LIB)')
         s.load(fresh); s.find(); s.pending = []; s.decided = []
         s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
         return s

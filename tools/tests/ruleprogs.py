@@ -452,13 +452,18 @@ for m in 'sl': P('common', 'acts', {'MAIN': ('-P -O', '#include <iostream.h>\nst
 OVL = {'MAIN': ('-O -Y', PUTS + 'int k = 2; int more(int); int other(int); int last(int); int main(void) { puts("root"); return more(k) + last(k) + other(1); }\n'),
        'MORE': ('-O -Yo', PUTS + 'extern int k; int last(int); static int own(int n) { return n * k; } int more(int n) { puts("first overlay"); return own(n) + last(n + 1); } int other(int n) { return more(n) + k; }\n'),
        'LAST': ('-O -Yo', PUTS + 'extern int k; int (*p)(int); int more(int); int last(int n) { puts("second overlay"); p = more; return n > 5 ? n : p(n + 3) + k; }\n')}
-STOPS = 'the stage says that the EXE has overlays and stops: the overlaid files, their stubs, the manager and the link with /o are not handled'
+STOPS = 'the root of an EXE with overlays is read, and the overlaid files are not: no link is made'
 # two overlays that call each other and the root, a function's address kept in a variable
 P('overlays', 'acts', OVL, model='l', libs=('OVERLAY.LIB',), equal=True, name='two', wrong=STOPS)
 # one overlay, and the root's file behind it in the link
 P('overlays', 'acts', {'MORE': ('-O -Yo', PUTS + 'extern int k; int more(int n) { puts("overlay"); return n * k; }\n'), 'MAIN': ('-O -Y', PUTS + 'int k = 2; int more(int); int main(void) { puts("root"); return more(k); }\n')}, model='l', libs=('OVERLAY.LIB',), equal=True, name='one', wrong=STOPS)
+# the root alone, in large and in medium: the manager's modules are library, a call to a stub's entry is a call to a function of
+# another file, and the root's file is what it is in the program without overlays
+for m in 'lm':
+    P('overlays', 'acts', OVL, model=m, libs=('OVERLAY.LIB',), name='root_' + m)
+    P('overlays', 'acts', {**OVL, 'ROOT2': ('-G -O -Y', PUTS + 'extern int k; int more(int); int twice(int n) { puts("root too"); return more(n) + k; }\n'), 'MAIN': (OVL['MAIN'][0], OVL['MAIN'][1].replace('other(1);', 'other(1) + twice(k);').replace('int last(int);', 'int last(int); int twice(int);'))}, model=m, libs=('OVERLAY.LIB',), name='roots_' + m)
+    P('overlays', 'near', {n: ('-O -Y', c) for n, (_, c) in OVL.items()}, model=m, equal=True, name='none_' + m)
 # the same files with no /o for any of them: the manager is not linked, and there is no block
-P('overlays', 'near', {n: ('-O -Y', c) for n, (_, c) in OVL.items()}, model='l', equal=True, name='none')
 # something else behind the image: the linker's debugging information (/v)
 P('overlays', 'near', {n: ('-O -Y -v', c) for n, (_, c) in OVL.items()}, model='l', link='/c /m /s /v', name='debug')
 # the block's four letters, and the stub's first bytes, in the program's own data

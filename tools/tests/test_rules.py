@@ -63,7 +63,8 @@ def judged(d, p, out):
     """{what: how many are wrong} in the analysis without the rules `out`"""
     import exeobj, objtruth, omf, relink
     rec = os.path.join(d, 'without' if p.rule in out else 'with'); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), rec, rules=tuple(r for r in exeobj.RULES if r not in out)).analyse(); Q.write()
-    c, T, R = objtruth.compare(rec, d); asm = {n for n, (sw, _) in p.files.items() if sw == 'asm'}; w = Counter(); g = lambda *k: sum(c[x] for x in k)
+    # (nor are those of an overlaid file, whose code is not in the image)
+    c, T, R = objtruth.compare(rec, d); asm = {n for n, (sw, _) in p.files.items() if sw == 'asm' or '-Yo' in sw.split()}; w = Counter(); g = lambda *k: sum(c[x] for x in k)
     spans = [(a, b, n) for a, b, n in T['spans']]; mine = lambda a: next((n for x, y, n in spans if x <= a < y), None)
     # the words of an assembler's file are not the compiler's to find
     w['addresses'] = sum(k.startswith(('missed', 'fixups: invented', '(')) and mine(a) not in asm for a, k in R['lost'])
@@ -113,6 +114,7 @@ def verdict(p, on, off):
         more = {k: (p.known.get(k, 0), n) for k, n in on.items() if k != 'unsure' and n > p.known.get(k, 0)}
         return 'wrong without a rule that was removed: ' + ', '.join(f'{k} {a} -> {b}' for k, (a, b) in more.items()) if more else None
     if p.kind == 'acts' and on.get('stops'): return 'the stage stops there'
+    if p.kind == 'acts' and p.equal and on.get('link'): return 'the link is not equal'
     if p.kind == 'acts' and not total(on) < total(off): return f'the rule corrects nothing: {on or "nothing wrong"} with it, {off or "nothing wrong"} without'
 
 
@@ -182,7 +184,7 @@ class Models(unittest.TestCase):
 @unittest.skipIf(missing(), missing())
 class Overlays(unittest.TestCase):
     def test_says(self):
-        """an EXE with overlays: the stage says so with what the linker's map says of them, and without the rule it goes on"""
+        """an EXE with overlays: the stubs are read as the linker's map has them, the manager is library and no file, and no link is claimed"""
         import exeobj
         for n in ('overlays_acts_two', 'overlays_acts_one'):
             d = tempfile.mkdtemp(prefix='rule')
@@ -195,8 +197,9 @@ class Overlays(unittest.TestCase):
                     self.assertTrue(stubs); self.assertEqual([v[0] for v in got], stubs); self.assertEqual([v[2] for v in got], sizes)
                     self.assertEqual({(v[0], o) for v in got for o in v[4]}, {x for x in at if x[0] in stubs})       # the map has a public of an overlay at its stub's paragraph and its own offset
                     for v in got: self.assertEqual(Q.cfg.exe[v[1]:v[1] + 3], b'\x55\x8B\xEC')
-                    with self.assertRaises(SystemExit) as x: Q.analyse()
-                    self.assertIn('has overlays', str(x.exception)); self.assertIn(f'{len(stubs)} segments of code', str(x.exception))
+                    import relink
+                    Q.analyse(); self.assertTrue(any(v[1].startswith('OVERLAY.LIB:') for v in Q.libmods.values())); self.assertFalse(any(m.start <= a < m.end for m in Q.mods for a, v in Q.libmods.items() if v[1].startswith('OVERLAY.LIB:')))
+                    r = relink.link(Q, [], os.path.join(d, 'l')); self.assertIsNone(r[0]); self.assertIn('not linked', r[3][0])
                     exeobj.Program(toml, os.path.join(d, 'p'), rules=tuple(r for r in exeobj.RULES if r != 'overlays')).analyse()
             finally: shutil.rmtree(d, True)
 

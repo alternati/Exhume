@@ -23,7 +23,7 @@ def others(P):
     """the toolchain's other libraries that a program can be linked with: those of no model, and of this one"""
     if 'otherlibs' not in P.rules: return []
     d = os.path.dirname(P.r.lib_file(f'C{P.model.upper()}.LIB'))
-    return sorted(f.upper() for f in os.listdir(d) if re.fullmatch(rf'GRAPHICS|OLDSTRM{P.model}', f[:-4], re.I) and f[-4:].upper() == '.LIB')
+    return sorted(f.upper() for f in os.listdir(d) if re.fullmatch(rf'GRAPHICS|OLDSTRM{P.model}' + ('|OVERLAY' if getattr(P, 'ovl', None) else ''), f[:-4], re.I) and f[-4:].upper() == '.LIB')
 
 
 def bss_lengths(P):
@@ -62,7 +62,8 @@ def search(P, libs, one=False):
         page = struct.unpack_from('<H', d, 1)[0] + 3; p = page
         while p < len(d) and d[p] == 0x80:
             name, segs, blocks, masks, end = omf.module_masked(d, p)
-            k = next((k for k, g in enumerate(segs, 1) if g[0] == '_TEXT' and g[2]), None)
+            # the overlay manager has a segment of code of its own, _OVRTEXT_
+            k = next((k for k, g in enumerate(segs, 1) if (g[0] == '_TEXT' or lib == 'OVERLAY.LIB' and P.cfg.is_code_class(g[1])) and g[2]), None)
             if k and k in blocks and sum(not m for m in masks[k]) >= N['search_bytes']:
                 pat = b''.join(b'.' if m else re.escape(bytes(blocks[k][i:i + 1])) for i, m in enumerate(masks[k]))
                 hits = [m.start() for m in re.finditer(pat, P.r.image[:P.text_end], re.S)]

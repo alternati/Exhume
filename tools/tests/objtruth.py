@@ -35,7 +35,8 @@ DATA = {'___brklvl', '__stklen', '___STKLEN'}
 def true_program(d):
     """{'fix': {image address: (kind, space)}, 'near': {calls the compiler resolved}, strings, variables, spans}"""
     M = rebuild.read_map(os.path.join(d, 'P.MAP')); place = {}
-    for para, off, n, cls, seg, mod in M: place.setdefault((os.path.splitext(mod)[0].upper(), seg), (para * 16 + off, n))
+    for para, off, n, cls, seg, mod in M:
+        if cls != 'STUBSEG': place.setdefault((os.path.splitext(mod)[0].upper(), seg), (para * 16 + off, n))
     dg = next(p for p, o, n, c, g, m in M if g == '_DATA') * 16
     T = dict(fix={}, numbers=set(), strings=set(), vars={}, spans=[], dg=dg, publics={}, parts={})
     for p in sorted(glob.glob(os.path.join(d, '*.OBJ'))):
