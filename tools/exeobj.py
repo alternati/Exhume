@@ -535,7 +535,7 @@ class Program(FarCode, HugeData):
             for j, t in f.fn.tabat.items():
                 for k, v in enumerate(f.fn.tables[j]): add(Ref(t + 2 * k, v, 'code', 'table', True, 'switch table', f.start))
                 if j in f.fn.search: tables[f.fn.search[j][0]] = f.fn.search[j][1]
-        half = s.halves_of(f); es = s.through_es(f); org = s.origin(f.start); mine = s.data_base(f) // 16 + s.r.dgroup if s.huge else 0; far, _ = s.through_segments(f) if s.huge else ({}, 0)
+        half = s.halves_of(f); es = s.through_es(f); org = s.origin(f.start); mine = s.data_base(f) // 16 + s.r.dgroup if s.huge else 0; far, _ = s.through_segments(f) if s.huge or 'farnear' in s.rules else ({}, 0)
         for n, (i, c) in enumerate(f.code):
             fc = i.flow_control
             if fc == FC.CALL and i.op0_kind == OpKind.NEAR_BRANCH16:

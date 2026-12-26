@@ -432,8 +432,7 @@ for m in 'scl':
     # members that nothing uses, declared between, before and behind those used: they have their places too
     P('common', 'acts', members('struct S { static int none; static int n; static char skip[6]; static long w; static int last; };\n', 'S::n = a + b;', 'S::w += d[1]; c = S::n;'), model=m, equal=True, name='unused_' + m)
     # no common variable: variables of the files and of the library only, in C and in C++ with the members defined.
-    # (Defined, in compact and large: the files that only declare a member reach it as a far variable, and it lies in DGROUP.
-    # The stage does not see those addresses, with the rule or without: a limit of far references into DGROUP, not of this rule)
+    # (defined, in compact and large, the files reach the member by its segment, which is DGROUP's: the rule farnear)
     P('common', 'near', two('int a, t[5]; int b = 3; int more(int); int main(void) { t[b] = a; return more(a + b); }\n', PUTS + 'extern int t[]; int c; int more(int x) { puts("two"); return c + t[x]; }\n'), model=m, equal=True, name='c_' + m)
     P('common', 'near', members(S3, 'S::n = a + b;', 'S::buf[x] = c; S::w += d[1]; c = S::n;') | {'LAST': (CPP, S3 + 'int S::n; char S::buf[40]; long S::w = 4;\n')}, model=m, equal=True, name='defined_' + m)
 # a member that is far in a model of near data: a segment of its own there too
@@ -443,6 +442,22 @@ P('common', 'acts', {'MAIN': (GO, 'extern int cv; extern char cb[]; int getcv(vo
     'COMM': ('asm', "DGROUP group _DATA\n_DATA segment word public 'DATA'\n_DATA ends\n comm near _cv:word, near _cb:byte:10\n_TEXT segment byte public 'CODE'\n assume cs:_TEXT, ds:DGROUP\n public _getcv\n_getcv proc near\n mov ax, _cv\n add al, _cb+3\n ret\n_getcv endp\n_TEXT ends\nend\n")}, equal=True, name='asm')
 # the library's modules declare common variables too (iostream's): the link must not lay them a second time
 for m in 'sl': P('common', 'acts', {'MAIN': ('-P -O', '#include <iostream.h>\nstruct S { static int n; static long w; };\nint a; int main(void) { S::n = a; S::w += a; cout << S::n << "one"; return 0; }\n')}, model=m, equal=True, name='library_' + m)
+
+# ================================================================ far references into DGROUP
+# where data is far a class's static member is reached by its segment (`mov ax,seg @S@n; mov es,ax; es:[@S@n]`), also by the file that
+# defines it, and it lies in DGROUP like any variable of _DATA or _BSS: the paragraph is DGROUP's (cpp/classdef.c:792 gives it a far type)
+for m in 'cl':
+    P('farnear', 'acts', members(S3, 'S::n = a + b;', 'S::buf[x] = c; S::w += d[1]; c = S::n;') | {'LAST': (CPP, S3 + 'int S::n; char S::buf[40]; long S::w = 4;\n')}, model=m, equal=True, name='other_' + m, known={'variables': 1})
+    # the file that defines them uses them, and takes their addresses, as the two halves of a far one
+    P('farnear', 'acts', {'MAIN': (CPP, S3 + XPUTS + 'int a; int S::n = 2; char S::buf[40]; long S::w = 4; int *where(void) { return &S::n; } void put(char *p, int n) { *p = n; } int main(void) { S::n += a; put(S::buf, 3); S::w++; puts("one"); return *where() + S::buf[a]; }\n')}, model=m, equal=True, name='own_' + m)
+    # a far address in the data, which has a relocation there, is seen without the rule; the word beside it in the code is not
+    P('farnear', 'acts', two('extern int puts(char *); extern int far fn; int k = 1; int main(void) { fn += k; puts("one"); return fn; }\n', 'int fn = 3; int more(void) { return fn; }\n'), model=m, equal=True, name='extern_' + m)
+# must leave alone: a far variable in a segment of its own, a function's address in two halves, and a member in a model of near data, by DS
+P('farnear', 'near', two(PUTS + 'int far fv = 5; int k; int more(int); int main(void) { fv += k; puts("one"); return more(k) + fv; }\n', PUTS + 'extern int far fv; int more(int n) { puts("two"); return fv * n; }\n'), model='l', equal=True, name='own_segment')
+P('farnear', 'near', two(PUTS + 'int (*p)(int); int more(int); int main(void) { p = more; puts("one"); return p(300) + 0x90; }\n', PUTS + 'int more(int n) { puts("two"); return n; }\n'), model='l', equal=True, name='function')
+P('farnear', 'near', members(S3, 'S::n = a + b;', 'S::buf[x] = c; S::w += d[1]; c = S::n;') | {'LAST': (CPP, S3 + 'int S::n; char S::buf[40]; long S::w = 4;\n')}, equal=True, name='small')
+# a number beside DGROUP's paragraph that is no offset of anything: `MK_FP(_DS, 0)` takes DS from the register, and not from a relocated word
+P('farnear', 'near', {'MAIN': (GO, PUTS + '#include <dos.h>\nint k; int peeked(int far *p, int n) { return *p + n; } int main(void) { puts("one"); return peeked((int far *)MK_FP(_DS, 0x90), 0x92) + k; }\n')}, model='l', equal=True, name='number')
 
 # ================================================================ overlays
 # TLINK /o with OVERLAY.LIB (profiles/borland-tc101/linker.md, docs/link.md): an overlaid file's code is behind the image, in
