@@ -453,17 +453,17 @@ OVL = {'MAIN': ('-O -Y', PUTS + 'int k = 2; int more(int); int other(int); int l
        'MORE': ('-O -Yo', PUTS + 'extern int k; int last(int); static int own(int n) { return n * k; } int more(int n) { puts("first overlay"); return own(n) + last(n + 1); } int other(int n) { return more(n) + k; }\n'),
        'LAST': ('-O -Yo', PUTS + 'extern int k; int (*p)(int); int more(int); int last(int n) { puts("second overlay"); p = more; return n > 5 ? n : p(n + 3) + k; }\n')}
 # the overlaid files too (rule overlaid): their code is read from the block, and the link with /o gives the whole EXE.
-# Two overlays that call each other and the root, a function's address kept in a variable; one overlay, linked before the root's file
+# Two overlays that call each other and the root, a function's address kept in a variable
 KNOWN = {'addresses': 1, 'functions': 1}
 ONE = {'MORE': ('-O -Yo', PUTS + 'extern int k; int more(int n) { puts("overlay"); return n * k; }\n'), 'MAIN': ('-O -Y', PUTS + 'int k = 2; int more(int); int main(void) { puts("root"); return more(k); }\n')}
 for m in 'lm':
     # (the test's truth, the linker's map, has no static function, and takes the two words of a function's address for one far pointer: KNOWN,
     # which the same program without overlays shows too, none_)
     P('overlaid', 'acts', OVL, model=m, libs=('OVERLAY.LIB',), equal=True, name='two_' + m, known=KNOWN)
-    P('overlaid', 'acts', ONE, model=m, libs=('OVERLAY.LIB',), equal=True, name='one_' + m,
-      wrong='the overlaid file comes before the root\'s in the link, and so does its _DATA: the code of the overlays is read behind the root\'s, and their data taken in that order (the link is equal all the same)')
     # a far call to a function further down in the same overlay, which the linker rewrites; a static one, with no entry in the stub
     P('overlaid', 'acts', {'MAIN': OVL['MAIN'], 'LAST': OVL['LAST'], 'MORE': ('-O -Yo', PUTS + 'extern int k; int last(int); int other(int); static int own(int); int more(int n) { puts("first overlay"); return own(n) + last(n + 1) + (n > 9 ? other(n - 1) : 0); } int other(int n) { return n > 3 ? more(n - 4) + k : k; } static int own(int n) { return n * k; }\n')}, model=m, libs=('OVERLAY.LIB',), equal=True, name='forward_' + m, known=KNOWN)
+    # a file of the root's with no code: its segment has a row in the linker's table, which the link must have too
+    P('overlaid', 'acts', dict(list(OVL.items())[:1] + [('NONE', ('-O -Y', 'typedef int nothing;\n'))] + list(OVL.items())[1:]), model=m, libs=('OVERLAY.LIB',), equal=True, name='empty_' + m, known=KNOWN)
     # no overlay: the rule sees nothing
     P('overlaid', 'near', {n: ('-O -Y', c) for n, (_, c) in OVL.items()}, model=m, equal=True, name='none_' + m)
 # the root alone, in large and in medium: the manager's modules are library, a call to a stub's entry is a call to a function of
@@ -534,3 +534,25 @@ TWINS = {
 }
 for m in 'sc': TWINS['within_near_quit_' + m] = {'MAIN': PROGS['within_near_quit_' + m].files['MAIN'], 'MORE': (GO, '#include <dos.h>\nextern int k; int quit(int n) { _AX = 0x4C00; geninterrupt(0x21); _AX = 0x8B55; __emit__(0xEC); return n + k; } char near *p = (char near *)quit + 9;\n')}
 TWINS['uncalled_near_edge'] = edge('', 'int none(void) { return 7; }\n')
+
+# the order of the link (rule interleaved): the _DATA of the root's and the overlaid files lie in it, and the overlays' code does not.
+# One overlay linked before the root's file; overlaid and root files in turn; with all the overlays last the rule changes nothing
+TURN = {'A': ('-O -Y', PUTS + 'int k = 2; int b(int); int c(int); int d(int); int main(void) { puts("root a"); return b(k) + c(k) + d(1); }\n'),
+        'B': ('-O -Yo', PUTS + 'extern int k; int tb[] = {3, 4}; int d(int); int b(int n) { puts("overlay b"); return n > 4 ? n : d(n + 3) + tb[n & 1]; }\n'),
+        'C': ('-O -Y', PUTS + 'extern int k; int tc[] = {5, 6, 7}; int c(int n) { puts("root c"); puts("again c"); return tc[n % 3] + k; }\n'),
+        'D': ('-O -Yo', PUTS + 'extern int k; int c(int); int d(int n) { puts("overlay d"); return c(n) * k; }\n')}
+# an overlaid file with data and no string between two of the root: nothing says where it was linked, and it is taken behind them
+MUTE = dict(TURN, B=('-O -Yo', 'extern int k; int tb[] = {3, 4}; int d(int); int b(int n) { return n > 4 ? n : d(n + 3) + tb[n & 1]; }\n'), D=('-O -Y', TURN['D'][1]))
+# a text that is an array of the root's, and that only the overlaid file names: it is no string of the overlay's
+LENT = {'B': ('-O -Yo', PUTS + 'extern char msg[]; extern int k; int b(int n) { puts(msg); return n * k; }\n'),
+        'A': ('-O -Y', PUTS + 'char msg[] = "of the root"; int k = 2; int b(int); int main(void) { puts("root a"); puts("more a"); return b(k); }\n')}
+for m in 'lm':
+    P('interleaved', 'acts', ONE, model=m, libs=('OVERLAY.LIB',), equal=True, name='first_' + m)
+    P('interleaved', 'acts', TURN, model=m, libs=('OVERLAY.LIB',), equal=True, name='turn_' + m)
+    P('interleaved', 'near', OVL, model=m, libs=('OVERLAY.LIB',), equal=True, name='last_' + m)
+    P('interleaved', 'near', {n: ('-O -Y', c) for n, (_, c) in TURN.items()}, model=m, equal=True, name='none_' + m)
+P('interleaved', 'acts', MUTE, model='l', libs=('OVERLAY.LIB',), equal=True, name='mute',
+  wrong='an overlaid file with no string of its own between two files of the root: nothing says where it was linked, it is taken behind them, and its _DATA is given to another')
+P('interleaved', 'acts', LENT, model='l', libs=('OVERLAY.LIB',), equal=True, name='lent',
+  wrong='a char array of a root file that only the overlaid file names reads as a string of the overlay\'s: the overlay is read in front of that file, with the array as its _DATA (TWINS: another source gives this EXE)')
+TWINS['interleaved_acts_lent'] = {'B': ('-O -Yo', PUTS + 'extern int k; int b(int n) { puts("of the root"); return n * k; }\n'), 'A': ('-O -Y', PUTS + 'int k = 2; int b(int); int main(void) { puts("root a"); puts("more a"); return b(k); }\n')}

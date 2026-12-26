@@ -189,7 +189,7 @@ class Overlays(unittest.TestCase):
         """an EXE with overlays: the stubs are read as the linker's map has them, the manager is library and no file; with the overlaid
         files read (rule overlaid) the link gives the whole EXE, and without them none is claimed"""
         import exeobj, relink
-        for n in ('overlaid_acts_two_l', 'overlaid_acts_one_l'):
+        for n in ('overlaid_acts_two_l', 'interleaved_acts_first_l', 'interleaved_acts_turn_m'):
             d = tempfile.mkdtemp(prefix='rule')
             try:
                 make(d, PROGS[n]); M = open(os.path.join(d, 'P.MAP'), encoding='latin1').read(); toml = os.path.join(d, 'exhume.toml')

@@ -111,17 +111,18 @@ def seen_model(cfg):
 
 
 class Program(FarCode):
-    def __init__(s, path, out=None, listing=True, rules=RULES):
-        s.r = rebuild.Rebuild(path); s.cfg = s.r.cfg; s.rules = rules
+    def __init__(s, path, out=None, listing=True, rules=RULES, before=None):
+        s.r = rebuild.Rebuild(path); s.cfg = s.r.cfg; s.rules = rules; s.init_args = (path, out, listing, rules)
         # an EXE with overlays is read as the program it is without them (ovlflat). The configuration is one for its path: it
         # keeps the EXE as it was, and every tool gets the other
         if not hasattr(s.cfg, 'whole'): s.cfg.whole = s.cfg.exe; s.cfg.whole_path = s.cfg.exe_path
-        fl = ovlflat.flat(s.cfg.whole) if 'overlays' in rules and 'overlaid' in rules else None; s.flat = fl[1] if fl else None
+        fl = ovlflat.flat(s.cfg.whole, before) if 'overlays' in rules and 'overlaid' in rules else None; s.flat = fl[1] if fl else None
         if fl:
             d = os.path.join(tempfile.gettempdir(), 'exhume-flat-' + hashlib.sha1(fl[0]).hexdigest()[:20]); p = os.path.join(d, 'FLAT.EXE')
             if not os.path.exists(p): os.makedirs(d, exist_ok=True); open(p + '.tmp%d' % os.getpid(), 'wb').write(fl[0]); os.replace(p + '.tmp%d' % os.getpid(), p)
             s.cfg._exe = fl[0]; s.cfg.exe_path = p; s.cfg.raw['binary']['exe'] = p
         else: s.cfg._exe = s.cfg.whole; s.cfg.exe_path = s.cfg.whole_path; s.cfg.raw['binary']['exe'] = s.cfg.whole_path
+        if getattr(s.cfg, 'found_dgroup', False): s.cfg.dgroup_para = None; s.cfg.raw.get('binary', {}).pop('dgroup_para', None)      # (found in the EXE that was read then)
         s.out = os.path.abspath(out) if out else os.path.join(s.r.root, s.cfg.build, 'objects')
         s.r.out = s.out; s.r.dcfg_path = os.path.join(s.out, 'exhume.toml')
         s.use_listing = listing and bool(s.cfg.raw.get('binary', {}).get('listing')) and os.path.exists(s.cfg.listing or '')
@@ -174,7 +175,7 @@ class Program(FarCode):
         """C0 begins with `mov dx,DGROUP`"""
         e = s.cfg.exe; hdr = w16(e, 8) * 16; ent = hdr + w16(e, 0x16) * 16 + w16(e, 0x14)
         if e[ent] != 0xBA: sys.exit('exeobj: the entry is not C0\'s: give [binary] dgroup_para')
-        s.cfg.dgroup_para = w16(e, ent + 1); s.cfg.raw.setdefault('binary', {})['dgroup_para'] = s.cfg.dgroup_para
+        s.cfg.dgroup_para = w16(e, ent + 1); s.cfg.raw.setdefault('binary', {})['dgroup_para'] = s.cfg.dgroup_para; s.cfg.found_dgroup = True
 
     def place(s, off, what, objb):
         """a library module whose code is at off: its publics' and externs' addresses"""
@@ -1461,8 +1462,8 @@ class Program(FarCode):
         s.tables()
         if s.flat:
             with open(os.path.join(s.out, 'overlays.tsv'), 'w') as o:
-                o.write(f'# the EXE has overlays, and is read with their code inside the image (tools/ovlflat.py): it went in at {s.flat["at"]:04X}, and what was behind moved up {s.flat["moved"]:X} paragraphs\n# stub (paragraph in the EXE)\tcode (paragraph as read)\tbytes\tin the file\tentries\n')
-                for p, q, n, off, ents in s.flat['overlays']: o.write(f'{p:04X}\t{q:04X}\t{n}\t{off:X}\t{" ".join(f"{x:04X}" for x in ents)}\n')
+                o.write(f'# the EXE has overlays, and is read with their code inside the image (tools/ovlflat.py), which is {s.flat["moved"]:X} paragraphs longer for it: an overlay\'s code is in front of the root\'s file its own was linked before, as far as its strings say, or else behind the root\'s code, at {s.flat["at"]:04X}\n# stub (paragraph in the EXE)\tcode (paragraph as read)\tbytes\tin the file\tin front of (address in the EXE)\tentries\n')
+                for (p, q, n, off, ents), x in zip(s.flat['overlays'], s.flat['before']): o.write(f'{p:04X}\t{q:04X}\t{n}\t{off:X}\t{"-" if x is None else f"{x:04X}"}\t{" ".join(f"{x:04X}" for x in ents)}\n')
                 for a in s.flat['left']: o.write(f'# a reference to a stub\'s entry in a form that is not turned back, at {a:04X}\n')
 
     def sure_strings(s, m):
@@ -1637,7 +1638,45 @@ class Program(FarCode):
     def analyse(s, fresh=True):
         s.load(fresh); s.find(); s.pending = []; s.decided = []
         s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
+        # the overlaid files were read behind the root's: where the data says they were linked among them, read again so
+        b = s.linked_before() if s.flat and 'interleaved' in s.rules and not any(s.flat['before']) else None
+        if b and any(b): s.__init__(*s.init_args, before=b); s.load(fresh); s.find(); s.pending = []; s.decided = []; s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
         return s
+
+    def linked_before(s):
+        """for each overlay, where the root's file begins that it was linked in front of (None: behind them all), or None when the
+        data does not say one order. The linker lays the _DATA of all the files in the order of the link, the root's and the
+        overlaid alike, and the code of the overlaid apart: what tells where an overlaid file was is its own data, and of that
+        only a string is surely its own (the compiler gives it no name: no other file reaches it). So each file that has
+        strings no other file points to has a stretch of _DATA; the stretches must lie apart, and in the order of the root's
+        files and in that of the overlays; an overlay goes in front of the first root file whose stretch is higher. One with
+        no string of its own goes with the overlay before it (with the next one, when it is the first)"""
+        over = {q * 16: k for k, (_, q, _, _, _) in enumerate(s.flat['overlays'])}; mod = lambda a: next((m for m in s.mods if m.start <= a < m.end), None)
+        users = defaultdict(set); direct = sorted({r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed')})
+        for r in s.refs:
+            # (what an instruction reads or writes by its address, there or inside it, is a variable: as split_data has it)
+            t = s.text(r.val) if r.space == 'data' and r.form in ('imm', 'pointer') and r.fn is not None else 0; k = bisect.bisect_left(direct, r.val)
+            # (and a text of one character can as well be a number: N short_text)
+            if t > N['short_text'] and mod(r.fn) and not (k < len(direct) and direct[k] < r.val + t): users[r.val].add(mod(r.fn).start)
+        for r in getattr(s, 'dref', []):
+            if r.space == 'data' and r.val in users: users[r.val].add(None)                 # a pointer in data: whose, is not known
+        span = {}
+        for v, ms in users.items():
+            if len(ms) == 1 and None not in ms: m = next(iter(ms)); lo, hi = span.get(m, (v, v)); span[m] = min(lo, v), max(hi, v)
+        seq = sorted(span, key=lambda m: span[m])
+        if any(span[a][1] >= span[b][0] for a, b in zip(seq, seq[1:])): return None
+        roots = [m for m in seq if m not in over]; ovs = [m for m in seq if m in over]
+        if roots != sorted(roots) or ovs != sorted(ovs): return None
+        out = [None] * len(over); known = set()
+        for m in ovs:
+            nxt = next((r for r in roots if span[r][0] > span[m][0]), None); out[over[m]] = nxt; known.add(over[m])
+        # where a root file begins is where its segment does
+        last = None
+        for k in range(len(out)):
+            if k in known: last = out[k]
+            elif any(j < k for j in known): out[k] = last
+            else: out[k] = out[min(known)] if known else None
+        return out
 
 
 def main(argv):

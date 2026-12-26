@@ -94,13 +94,20 @@ def plan(P, files, out, replace={}, unnamed=0):
     if c: open(os.path.join(out, 'COMMON.OBJ'), 'wb').write(c[0]); rows.append(('COMMON', 'between', 0, 0)); have |= c[1]
     first, prev = linkparts.before_library(P)
     ahead = linkparts.files_before(P, prev, first) if P.far_code and 'filesbefore' in P.rules else 0
+    # (with overlays the linker's table of segments has a row for a file whose code has no byte: the link needs the segment there)
+    none = sorted(P.flat['empty']) if getattr(P, 'flat', None) else []
+    def empty(upto):
+        while none and (upto is None or none[0] <= upto):
+            st = f'E{none.pop(0):04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(objwrite.write(st, [(1, st + '_TEXT', 'CODE', b'')], [], [], [], {})); rows.append((st, 'between', 0, 0))
     for k, m in enumerate(P.mods):
+        empty(m.start)
         if not P.far_code: gap(prev, m.start)
         elif k == ahead: gap(prev, first)
         b = named(P, m, objs[m.name], wanted) if m.name in objs else copied(P, m, wanted); open(os.path.join(out, m.name + '.OBJ'), 'wb').write(b); have |= set(omffix.fixups(b)['pubs'])
         rows.append((m.name, 'C' if m.name in right else 'copied', m.end - m.start, m.data[1] - m.data[0])); prev = prev if P.far_code else m.end
         if m.name in P.rows and m.name in right: b, n = linkparts.rows_object(P, m); st = f'I{m.start:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', n, 0))
         elif m.name in P.rows: rows[-1] = (*rows[-1][:2], rows[-1][2] + 6 * sum(len(L) for _, L in P.rows[m.name]), rows[-1][3])
+    empty(None)
     if not P.far_code: gap(prev, first)
     elif ahead == len(P.mods): gap(P.libspans[0][1], first)
     for st, b in ('SEGMENTS', linkparts.segments(P, wanted, unnamed)), ('TAIL', linkparts.tail(P, wanted)):
@@ -180,7 +187,7 @@ def link(P, files, where, replace={}, unnamed=0):
     if more: return link(P, files, where, replace, more)
     if P.flat:
         # the EXE as it is, block and all, is what the link has to give; where they differ is read in the two laid out alike
-        got = open(exe, 'rb').read(); fl = ovlflat.flat(got); c = compare(P, fl[0], rows) if fl else dict(equal=False, differ={'the link has no overlays': 1}, relocations='', image=0, linked=0)
+        got = open(exe, 'rb').read(); fl = ovlflat.flat(got, P.flat['before']); c = compare(P, fl[0], rows) if fl else dict(equal=False, differ={'the link has no overlays': 1}, relocations='', image=0, linked=0)
         # and the day of the link, which is no part of the program: said, and set to the EXE's before the two are compared
         if fl and len(got) == len(P.cfg.whole):
             a, _, day = ovlflat.stamp(P.cfg.whole); mine = ovlflat.stamp(got)
