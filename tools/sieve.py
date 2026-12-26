@@ -109,10 +109,11 @@ class Stage(exe2c.Stage):
     def tables(s, p):
         n = os.path.basename(p)[:-2]; return sorted(f for f in os.listdir(os.path.join(s.out, 'targets')) if f.split('.')[0] == n)
 
-    def linked(s, objs, outdir, name, libs, opts):
-        k = digest('tlink', [os.path.basename(o) for o in objs], *(untimed(open(o, 'rb').read()) for o in objs), name, list(libs), opts, s.P.model); v = s.cache.get(k); os.makedirs(outdir, exist_ok=True)
+    def linked(s, objs, outdir, name, libs, opts, overlaid=()):
+        # (the files that are overlaid are part of the link: nothing is added to the key of one that has none)
+        k = digest('tlink', [os.path.basename(o) for o in objs], *(untimed(open(o, 'rb').read()) for o in objs), name, list(libs), opts, s.P.model, *(['overlaid', sorted(overlaid)] if overlaid else [])); v = s.cache.get(k); os.makedirs(outdir, exist_ok=True)
         if v is None:
-            t0 = time.time(); r = s.tlink(objs, outdir, name, libs, opts); f = {x: open(os.path.join(outdir, x), 'rb').read() for x in (name + '.EXE', name + '.MAP') if os.path.exists(os.path.join(outdir, x))}
+            t0 = time.time(); r = s.tlink(objs, outdir, name, libs, opts, overlaid); f = {x: open(os.path.join(outdir, x), 'rb').read() for x in (name + '.EXE', name + '.MAP') if os.path.exists(os.path.join(outdir, x))}
             v = r, f, time.time() - t0
             if f or r[1]: s.cache.put(k, v)
         for x, b in v[1].items(): open(os.path.join(outdir, x), 'wb').write(b)
@@ -146,7 +147,7 @@ def stage(o):
     W = J('files.json')
     if W: res['files'] = {e['name']: [e['whole'], e['exe'], e['bytes'] + e['data']] for e in W}; res['equal'] = sum(e['exe'] == 'equal' for e in W)
     L = J('link.json')
-    if L: c = L['compare']; res['link'] = dict(equal=bool(c and c['equal']), differ=sum(c['differ'].values()) if c else None, errors=L['errors'][:3], C=sum(L['bytes']['C'][:2]), copied=sum(L['bytes'][k][0] + L['bytes'][k][1] for k in ('copied', 'between')), relocations=c and c['relocations'], header=c and c['header'], controls=L['controls'])
+    if L: c = L['compare']; res['link'] = dict(equal=bool(c and c['equal']), differ=sum(c['differ'].values()) if c else None, errors=L['errors'][:3], C=sum(L['bytes']['C'][:2]), copied=sum(L['bytes'][k][0] + L['bytes'][k][1] for k in ('copied', 'between')), relocations=c and c['relocations'], header=c and c['header'], controls=L['controls'], **({'whole': c['whole'], 'stamp': c.get('stamp')} if c and c.get('whole') else {}))
     if o['truth'] and os.path.exists(os.path.join(S.out, 'data.tsv')): import objtruth; res['truth'] = dict(objtruth.compare(S.out, o['truth'])[0])
     json.dump(res, open(os.path.join(out, 'result.json'), 'w'), indent=1)
     if not o.get('keep'):                                      # what a comparison does not need

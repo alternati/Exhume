@@ -13,7 +13,7 @@ What goes to TLINK, in the EXE's order:
 
 The control changes one thing at a time in the C of a file that is right (a constant, two variables of one
 type, an initial value), links again, and wants to see the difference from the EXE linked without the change."""
-import json, os, re, shutil, struct
+import glob, json, os, re, shutil, struct
 import ovlflat
 import exediff, exeobj, fixups as omffix, linkparts, objwrite, rebuild
 from context_omf import make_record
@@ -163,7 +163,9 @@ def compare(P, exe, rows):
 
 
 def image(where):
-    e = open(os.path.join(where, 'run', 'PROG.EXE'), 'rb').read(); p = exediff.parse(e); return e[p['hdr']:p['end']]
+    # (a link with overlays has the EXE's own name, and the overlays' code behind the image)
+    f = glob.glob(os.path.join(where, 'run', '*.EXE')); e = open(f[0] if len(f) == 1 else os.path.join(where, 'run', 'PROG.EXE'), 'rb').read(); p = exediff.parse(e)
+    return e[p['hdr']:] if e[p['end']:p['end'] + 4] == b'FBOV' else e[p['hdr']:p['end']]
 
 
 def changed(was, now):

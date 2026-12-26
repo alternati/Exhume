@@ -502,6 +502,8 @@ class Stage:
             res['library'] = c['image'] - own; res['mixed'] = P.mixed
             if P.mixed: print(f"link: {len(P.mixed)} copied files have relocations in an order that no one file has, so their limits can be wrong (the copy takes the EXE's order): {' '.join(P.mixed)}")
             print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE{', with its header laid out again (' + '; '.join(c['restyled']) + ')' if c.get('restyled') else ''}, with {own - n['C'][0] - n['C'][1]} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}" + (f"; behind the image the original has {c['behind']} bytes that are not linked again" if c['behind'] else ''))
+            # with overlays the link was compared as the whole EXE, block included: that is what EQUAL says there
+            if c.get('whole'): print(f"link: the EXE has overlays: the whole file, {c['whole'][0]} bytes with the overlays' block, against the link's {c['whole'][1]}: {c['whole'][2]} bytes differ" + (f"; {c['stamp']}, which is set aside" if c.get('stamp') else ''))
             comp = s.compiler(); by = {m.name: m for m in P.mods}
             what = dict(constant='a changed constant', variables='two exchanged variables', value='a changed initial value'); done = set()
             for k, name, text in relink.faults(P, files):
