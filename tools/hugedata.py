@@ -31,7 +31,7 @@ class HugeData:
     def data_segments(s):
         """s.dpara {the paragraph of a file's code: that of its data}, from the entries of its functions; s.data_paras: those, the other files' and DGROUP's.
         (a function that loads DGROUP is no C file's: DGROUP has C0's _DATA, and no file's. The overlay manager's do)"""
-        s.dpara = {}; s.based = set(); votes = defaultdict(dict); s.data_paras = {s.r.dgroup}
+        s.dpara = {}; s.apart_at = {}; s.based = set(); votes = defaultdict(dict); s.data_paras = {s.r.dgroup}
         if not s.huge: return
         lo = s.segments[1][0] if len(s.segments) > 1 else s.text_end
         for m in ENTRY.finditer(s.image, lo, s.text_end):
@@ -172,7 +172,7 @@ class HugeData:
             for q in sorted(s.data_paras - set(para)):
                 b = (q - s.r.dgroup) * 16
                 mine = [v & ~1 for v, _, p in through if p == q]          # (what only the library names is the library's: FPERR_DATA can begin in the last paragraph)
-                if mine and max(begin[k], m.data[0]) < b < m.data[1]: m.apart.append(min((v for v in mine if v < b + 16), default=b))
+                if mine and max(begin[k], m.data[0]) < b < m.data[1]: m.apart.append(min((v for v in mine if v < b + 16), default=b)); s.apart_at[m.apart[-1]] = q
             # the pool is the last of its file (omfwrite.c, OBJ_WRITE_MODULE): a text with a variable of the same file behind it is an array
             # (one that reads as a text, or a number that is only read, can be of the pool itself: neither shows it. With -d a `static const`
             # array of characters is there too. A variable with no value reads as an empty text, and is one when the code reads or writes it)
@@ -200,7 +200,8 @@ class HugeData:
     def paragraph_of(s, v):
         """(paragraph, offset) by which the program has the address v of the one space: its file's segment, or DGROUP"""
         m = next((m for m in s.mods if m.data[0] <= v < m.data[1]), None) if s.huge and v >= s.c0_data else None
-        p = s.dpara.get(s.para(m.start), s.r.dgroup) if m else s.r.dgroup; return p, v - (p - s.r.dgroup) * 16
+        mine = max((a for a in m.apart if a <= v), default=None) if m else None               # a file with no function, behind m's data
+        p = s.apart_at[mine] if mine is not None else s.dpara.get(s.para(m.start), s.r.dgroup) if m else s.r.dgroup; return p, v - (p - s.r.dgroup) * 16
 
     def reached(s, a):
         """an address as P.given has it (`DS:XXXX` for all data, here in the one space) as the program has it: in huge a file's own

@@ -183,6 +183,18 @@ class Models(unittest.TestCase):
                     shutil.copytree(os.path.join(d, 'other'), os.path.join(d, 'off')); self.assertNotEqual(got(d, os.path.join(d, 'off', 'exhume.toml'), tuple(r for r in exeobj.RULES if r != 'model')), right)
             finally: shutil.rmtree(d, True)
 
+    def test_segments(self):
+        """huge: a variable's address in the tables is the one the linker's map has, by its file's segment, also of a file with no function"""
+        import exeobj
+        for n in ('huge_acts_three', 'huge_acts_header', 'huge_acts_with_common_near_defined_l'):
+            d = tempfile.mkdtemp(prefix='rule')
+            try:
+                make(d, PROGS[n]); M = open(os.path.join(d, 'P.MAP'), encoding='latin1').read(); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse(); Q.write()
+                at = {f'{p}:{o}' for p, o in re.findall(r'^ ([0-9A-F]{4}):([0-9A-F]{4})(?: idle|     )  \S+$', M, re.M)}
+                own = {v for v in Q.starts if any(r.at in Q.far_of and r.val == v for r in Q.refs)}
+                with self.subTest(n): self.assertTrue(own); self.assertEqual({Q.reached(f'DS:{v:04X}') for v in own} - at, set())
+            finally: shutil.rmtree(d, True)
+
 
 @unittest.skipIf(missing(), missing())
 class Overlays(unittest.TestCase):
