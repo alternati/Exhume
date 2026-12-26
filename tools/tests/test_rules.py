@@ -77,7 +77,7 @@ def judged(d, p, out):
     w['joined'] = sum(v in direct and v not in Q.starts for v in own); w['names'] = sum(n in Q.libpubs and Q.name_of.get(v) != n for v, n in own.items())
     fns = {a for n, a in T['publics'].items() if mine(a) and a < T['dg'] and mine(a) not in asm}; w['functions'] = len(fns ^ set(Q.at))
     if p.rule == 'exitcode': w['bytes'] = sum(b - a for a, b, n in spans if n not in asm) - sum(f.end - f.start for f in Q.fns)
-    size = lambda f: next(n for g, _, n in omf.module(open(f, 'rb').read())[1] if g == '_DATA')
+    size = lambda f: next(n for g, k, n in omf.module(open(f, 'rb').read())[1] if g == '_DATA' or p.model == 'h' and k == 'DATA')
     if p.rule == 'paragraph': w['bytes'] = sum(size(os.path.join(rec, 'objects', m.name + '.OBJ')) for m in Q.mods) - sum(size(os.path.join(d, n + '.OBJ')) for n in p.files)
     for f in Q.fns:
         n = mine(f.start)
@@ -115,9 +115,9 @@ def verdict(p, on, off):
     if p.kind == 'still':
         more = {k: (p.known.get(k, 0), n) for k, n in on.items() if k != 'unsure' and n > p.known.get(k, 0)}
         return 'wrong without a rule that was removed: ' + ', '.join(f'{k} {a} -> {b}' for k, (a, b) in more.items()) if more else None
-    if p.kind == 'acts' and on.get('stops'): return 'the stage stops there'
+    if on.get('stops'): return 'the stage stops there'
     if p.kind == 'acts' and p.equal and on.get('link'): return 'the link is not equal'
-    if p.kind == 'acts' and p.equal and off.get('link'): return None        # the whole EXE is equal with the rule only
+    if p.kind == 'acts' and p.equal and (off.get('link') or off.get('stops')): return None        # the whole EXE is equal, or read at all, with the rule only
     if p.kind == 'acts' and not total(on) < total(off): return f'the rule corrects nothing: {on or "nothing wrong"} with it, {off or "nothing wrong"} without'
 
 
@@ -163,9 +163,9 @@ def ends(p):
 class Models(unittest.TestCase):
     def test_seen(self):
         """the model is read from the start-up module: told another, or none, the stage gives what it gives told the right one;
-        without the rule it follows what it is told. Huge is seen, and said not to be handled"""
+        without the rule it follows what it is told. Without the rule huge that model is seen, and said not to be handled"""
         import exeobj
-        p = PROGS['frameless_near']; told = {'s': 'l', 'c': 's', 'm': 'l', 'l': 'c'}
+        p = PROGS['frameless_near']; told = {'s': 'l', 'c': 's', 'm': 'l', 'l': 'c', 'h': 'l'}; nohuge = tuple(r for r in exeobj.RULES if r != 'huge')
         def got(d, toml, rules=exeobj.RULES):
             try: Q = exeobj.Program(toml, os.path.join(d, 'o'), rules=rules).analyse(); return Q.model, [(m.start, m.end, m.data) for m in Q.mods], sorted(Q.at)
             except (Exception, SystemExit) as x: return str(x)[:60]
@@ -177,8 +177,8 @@ class Models(unittest.TestCase):
                     shutil.copytree(os.path.join(d, 'a'), os.path.join(d, k)); tomls[k] = os.path.join(d, k, 'exhume.toml'); open(tomls[k], 'w').write(re.sub(r'c_opts="[^"]*"', c, t))
                 right = got(d, os.path.join(d, 'a', 'exhume.toml'))
                 with self.subTest(m):
-                    self.assertEqual(exeobj.seen_model(exeobj.Program(tomls['none'], os.path.join(d, 'o')).cfg) if m != 'h' else 'h', m)
-                    if m == 'h': self.assertIn('h model is not handled', right); self.assertIn('h model is not handled', got(d, tomls['other'])); continue
+                    self.assertEqual(exeobj.seen_model(exeobj.Program(tomls['none'], os.path.join(d, 'o')).cfg), m)
+                    if m == 'h': self.assertIn('h model is not handled', got(d, tomls['none'], nohuge)); self.assertIn('h model is not handled', got(d, tomls['other'], nohuge))
                     self.assertEqual(right[0], m); self.assertEqual(got(d, tomls['other']), right); self.assertEqual(got(d, tomls['none']), right)
                     shutil.copytree(os.path.join(d, 'other'), os.path.join(d, 'off')); self.assertNotEqual(got(d, os.path.join(d, 'off', 'exhume.toml'), tuple(r for r in exeobj.RULES if r != 'model')), right)
             finally: shutil.rmtree(d, True)

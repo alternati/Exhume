@@ -107,7 +107,7 @@ def data_modules(P):
     they are, and that no module found asks for: where the library's data have all their bytes, once. One of a few
     bytes (`_fmode`) has to fill what is between two modules that are known, and be the only one that does"""
     if 'dataonly' not in P.rules: return []
-    hi = P.libmods[0][2].get('_BSS', (0, 0))[0]; data = [(b, b + n) for a, v in P.libmods.items() if a for g, (b, n) in v[2].items() if g == '_DATA' and n]; lo = min((b for b, _ in data), default=hi)
+    hi = P.dgroup_end() if P.huge else P.libmods[0][2].get('_BSS', (0, 0))[0]; data = [(b, b + n) for a, v in P.libmods.items() if a for g, (b, n) in v[2].items() if g == '_DATA' and n]; lo = min((b for b, _ in data), default=hi)
     known = sorted({r for r in P.ranges + data if lo <= r[0] < hi} | {(hi, hi)}); even = lambda v: v + (v & 1); have = set(P.libdata.values()); mods = []; out = []
     holes = [(even(a), b) for a, b in zip(accumulate((r[1] for r in known), max), (r[0] for r in known[1:])) if b > even(a)]
     for lib in (f'C{P.model.upper()}.LIB', f'MATH{P.model.upper()}.LIB'):

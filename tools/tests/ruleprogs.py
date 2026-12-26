@@ -488,12 +488,32 @@ THREE = {'MAIN': (GO, PUTS + 'int k = 2; int t[6]; char *name = "a name"; int mo
          'MORE': (O, PUTS + 'extern int k; static int own(int n) { return n * k; } int more(int n) { puts("second"); switch (n) { case 1: return 4; case 2: return own(n); case 3: return 9; case 4: return k; case 5: return 77; } return n; }\n'),
          'LAST': (GO, PUTS + 'long total; int (*fp)(int); int more(int); long sum(int *p, int n) { long s = 0; fp = more; while (n--) s += *p++; total += s; puts("third"); return s + fp(1); }\n')}
 for m in 'ml': P('model', 'near', THREE, model=m, equal=True, name=m)
-# huge (driver/segnames.c:233-241): a file's data is a segment of its own, MODULE_DATA, in no group, with what would be its _BSS
-# inside it and so in the image; every function loads DS with it (codegen/frame.c:203, 308: push ds, mov ax,SEG, mov ds,ax, and
-# pop ds), and reaches another file's or the library's data as far data (parser/extdecl.c:677). The stage has one DS for a program
-HUGE = 'huge is seen and not handled: a file\'s data is a segment of its own that each of its functions loads into DS, and the stage reads every address that is not far as one of DGROUP'
-P('model', 'acts', THREE, model='h', equal=True, name='huge', wrong=HUGE)
-P('model', 'acts', {'MAIN': (GO, PUTS + 'int k = 2; int t[6]; static int own; char name[] = "a name"; int f(int n) { own += n; return t[n] + own; } int main(void) { puts("one file"); return f(k) + puts(name); }\n')}, model='h', equal=True, name='huge_one', wrong=HUGE)
+# ================================================================ huge
+# a file's data is a segment of its own, FILE_DATA, in no group (driver/segnames.c:233-241), with what would be its _BSS inside it and so in
+# the image; every function loads DS with it (codegen/frame.c:203, 308: push ds, mov ax,SEG, mov ds,ax, and pop ds), and reaches another file's
+# or the library's data as far data (parser/extdecl.c:677). Without the rule the stage says that it does not handle the model, and stops
+HUGE = lambda name, files, **more: P('huge', 'acts', files, model='h', equal=True, name=name, **more)
+# (known: the test's truth is the linker's map, which has no static thing and no place inside an array, `a + 1`: large has the same counts)
+HUGE('three', THREE, known={'functions': 1})
+HUGE('one', {'MAIN': (GO, PUTS + 'int k = 2; int t[6]; static int own; char name[] = "a name"; int f(int n) { own += n; return t[n] + own; } int main(void) { puts("one file"); return f(k) + puts(name); }\n')}, known={'variables': 1})
+# a variable declared `extern` before the file defines it, as with a header, is reached by its segment though it is the file's own
+HUGE('header', two(PUTS + 'extern int k; extern char *p; int k = 2; char *p = "text"; int more(int); int main(void) { k++; puts(p); return more(k) + *p; }\n', PUTS + 'extern int k; extern char *p; int own; int more(int n) { own = k; p++; puts("more"); return own + *p + n; }\n'))
+# pointers in the data: into the file's own segment, into another's, and to functions
+HUGE('pointers', two(PUTS + 'extern int b[]; int a[4] = { 1, 2 }; int *t[] = { a + 1, b + 2, a }; char *s[] = { "one", "two" }; int more(int); int (*f)(int) = more; int main(void) { int i; for (i = 0; i < 2; i++) puts(s[i]); return *t[a[0]] + f(3); }\n',
+                     PUTS + 'extern int *t[]; int b[4] = { 7, 8, 9 }; int more(int n) { puts("more"); return *t[n - 1] + b[n]; }\n'), known={'variables': 3})
+# more than 64K of data: an address in the one space of the analysis has five digits
+HUGE('big', two(PUTS + 'char a[40000]; int k = 3; int more(int); int main(void) { a[k] = 1; puts("first"); return more(k) + a[39999]; }\n', PUTS + 'char b[40000]; int m = 4; extern int k; static int last; int more(int n) { last = n; b[n] = k; m++; puts("second"); return b[39999] + last + m; }\n'), known={'variables': 3})
+# the last file has no string: its data end in zeros, up to where the image does
+HUGE('zeros', two(PUTS + 'int k = 3; int more(int); int main(void) { puts("first"); return more(k); }\n', 'int own[5]; int last; int more(int n) { own[n] = n; last += n; return own[1] + last; }\n'), known={'variables': 1})
+# no frame, no variable of its own, and a file with no data at all: the entry loads DS all the same
+HUGE('bare', {'MAIN': ('-k- -O -N', PUTS + 'int more(int); int main(void) { puts("first"); return more(3); }\n'), 'MORE': ('-k- -O', 'int more(int n) { return n * 3; } int none(void) { return 1; }\n')})
+# `p > &x` compares the offsets alone, and a `near` pointer has no segment: only where the value goes tells them from numbers
+HUGE('near', {'MAIN': (GO, PUTS + 'int k = 2; int t[6] = { 1 }; int z = 4; int near *q; int sum(int near *p) { int n = z; while (p < &t[5]) n += *p++; return n; } int f(int n) { q = t; q[n] = n; return sum(t); } int main(void) { puts("near"); return f(k) + 6; }\n')}, known={'variables': 1})
+# floating constants stand among the strings of the file's segment
+HUGE('float', {'MAIN': (GO, PUTS + 'double x; int k = 3; int f(void) { x = k * 2.7; return x > 1.3; } int main(void) { puts("a number"); return f(); }\n')}, libs=EMU)
+# must leave alone: the same in large and in compact; a function of large that loads DS as huge's do (_loadds), and far variables of its own
+for m in 'lc': P('huge', 'near', THREE, model=m, equal=True, name='three_' + m)
+P('huge', 'near', two(PUTS + 'int k = 2; int far fv = 5; int more(int); int main(void) { puts("first"); fv += k; return more(k) + fv; }\n', PUTS + 'extern int k; extern int far fv; int _loadds more(int n) { puts("loads"); return n * k + fv; }\n'), model='l', equal=True, name='loadds')
 
 # ================================================================ medium
 # far code as in large, near data as in small (the compiler's OPTION_MEMORY_MODEL, the linker's C0M and CM.LIB). For each rule the
@@ -607,3 +627,15 @@ P('overlaid', 'acts', dict(forms('compare', '-Y'), USER=('-O -Y', FAR + 'F q; in
   wrong='a function\'s far address compared with a jump between that needs a near one over it: the stage reads the offset half as data. It is so with no overlays too')
 P('overlaid', 'acts', dict(forms('compare', '-Y'), USER=('-O -Y', FAR + 'F pick(int n) { if (n) return more; return two; } int g(int n) { return pick(n)(n); }\n')), model='l', libs=('OVERLAY.LIB',), equal=True, name='returned',
   wrong='a call through a pointer that a function returned: the compiler pushes a return address of its own and does a retf, and the stage takes that for the end of the function. It is so with no overlays too')
+
+# ================================================================ other rules' programs in huge
+# what each has that is another thing in huge, told apart by the rule alone (without it the stage stops, so every number here counts):
+# DS stored or pushed beside an offset, and an array's sum with its index (flow, scaled); an offset below the file's segment (wide); no _BSS
+# to say where DGROUP or the image ends (dataonly, slashi, after); what lies behind a string and can be of the pool too (tail, data, pads, cuts);
+# C0H names no class ENDBSS, so the far common variables lie behind the stack, and the last one's end is in the header (common); the overlay
+# manager's own functions load DGROUP, the image holds the stack, and the program sets a variable of the manager's (overlaid, interleaved); and a
+# file with no function, whose segment nothing loads into DS (common_near_defined)
+IN_HUGE = """flow_acts scaled_still_used wide_acts dataonly_acts slashi_acts after_near tail_acts data_acts_both pads_near_float held_acts
+otherlibs_acts common_acts_s common_acts_unused_l common_acts_far common_acts_library_l interleaved_acts_first_l overlaid_acts_holds_buffer_l
+overlaid_acts_holds_float_l common_near_defined_l""".split()
+for _n in IN_HUGE: PROGS['huge_acts_with_' + _n] = PROGS[_n]._replace(rule='huge', kind='acts', model='h', equal=True, alone=(), known={'variables': 1, 'limits': int(_n == 'common_near_defined_l')})

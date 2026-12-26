@@ -110,6 +110,9 @@ class Fn:
             if at(k) and at(k).mnemonic == M.SUB and at(k).op0_register == R.SP: s.frame += at(k).immediate(1); k += 1
         while at(k) and at(k).mnemonic == M.PUSH and at(k).op0_register in (R.SI, R.DI):
             s.saved.append(WORD[at(k).op0_register]); k += 1
+        # in huge every function has its file's data segment in DS (frame.c:203): push ds; mov ax,FILE_DATA; mov ds,ax
+        if getattr(s.ctx, 'huge', False) and at(k + 2) and at(k).mnemonic == M.PUSH and at(k).op0_register == R.DS and at(k + 1).mnemonic == M.MOV and at(k + 1).op0_register == R.AX and at(k + 2).mnemonic == M.MOV and at(k + 2).op0_register == R.DS:
+            s.saved.append('ds'); k += 3
         # parameters kept in SI or DI are loaded here, before the stack check
         while at(k) and at(k).mnemonic == M.MOV and at(k).op0_register in (R.SI, R.DI) and at(k).memory_base == R.BP:
             s.body0.append(at(k)); k += 1
@@ -119,6 +122,10 @@ class Fn:
         while at(n) and at(n).mnemonic == M.MOV and at(n).op0_kind == OpKind.REGISTER and at(n).op1_kind == OpKind.MEMORY and at(n).memory_base == R.BP: n += 1
         if n > k and at(n) and at(n).mnemonic == M.CMP and at(n).op1_kind == OpKind.REGISTER and at(n).op1_register == R.SP:
             s.body0 += [at(x) for x in range(k, n)]; k = n
+        # and the stack check takes __stklen by its segment: mov ax,seg __stklen; mov es,ax; cmp es:[__stklen],sp (cgexpr.c:828)
+        for n in range(k, k + 6 if 'ds' in s.saved else k):
+            c = at(n + 2)
+            if c is not None and c.mnemonic == M.CMP and c.op1_kind == OpKind.REGISTER and c.op1_register == R.SP and at(n + 1).op0_kind == OpKind.REGISTER and at(n + 1).op0_register == R.ES: s.body0 += [at(x) for x in range(k, n)]; k = n + 2; break
         j = at(k)
         if j is not None and j.mnemonic == M.CMP and j.op1_kind == OpKind.REGISTER and j.op1_register == R.SP:
             s.stkchk = True
@@ -139,7 +146,7 @@ class Fn:
         want = list(reversed(s.saved)); st = 0
         while p in s.ins:
             i = s.ins[p]
-            if want and i.mnemonic == M.POP and WORD.get(i.op0_register) == want[0]: want.pop(0)
+            if want and i.mnemonic == M.POP and (WORD.get(i.op0_register) or (i.op0_register == R.DS and 'ds')) == want[0]: want.pop(0)
             elif i.mnemonic == M.LEAVE: st = 2
             elif i.mnemonic == M.MOV and i.op0_register == R.SP and i.op1_register == R.BP: st = 1
             elif i.mnemonic == M.POP and i.op0_register == R.BP and s.bp: st = 2

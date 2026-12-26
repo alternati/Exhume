@@ -32,12 +32,13 @@ from iced_x86 import Decoder, OpKind, Register
 WIDTH = {0: 1, 1: 2, 2: 2, 3: 4, 4: 1, 5: 2}
 
 
-def listed(cfg):
-    """{DS offset: (size, why it is in doubt or '')} of constants.tsv, or None in a project without it"""
+def listed(cfg, para=None):
+    """{DS offset: (size, why it is in doubt or '')} of constants.tsv, or None in a project without it. para: the
+    paragraph of the file's own data segment (huge model), whose places the list has as `PPPP:XXXX`"""
     p = os.path.join(os.path.dirname(os.path.abspath(cfg.symbols)), 'constants.tsv')
     if not os.path.exists(p): return None
     rows = (l.rstrip('\n').split('\t') for l in open(p) if l.strip() and l[0] != '#')
-    return {int(r[0][3:], 16): (int(r[1]), r[2] if len(r) > 2 else '') for r in rows}
+    ds = 'DS' if para is None else f'{para:04X}'; return {int(r[0].split(':')[1], 16): (int(r[1]), r[2] if len(r) > 2 else '') for r in rows if r[0].split(':')[0] == ds}
 
 
 def reads(code, rows, at):
@@ -75,12 +76,12 @@ def constants(o, code, datas, rows):
     return out
 
 
-def settle(cfg, o, code, datas, rows, base, ds_file, problems):
+def settle(cfg, o, code, datas, rows, base, ds_file, problems, para=None):
     """o without the constants that stand earlier in the original's file; problems gets what is wrong"""
     if datas is None or code is None: return
     C = constants(o, code, datas, rows)
     if not C: return
-    known = listed(cfg)
+    known = listed(cfg, para)
     if known is None: print(f'{len(C)} floating constants: no constants.tsv says that nothing changes them'); return
     exe = cfg.exe; word = lambda b, a: struct.unpack_from('<H', b, a)[0]; data = o['data'][datas]; at = {}
     for a, (n, L) in sorted(C.items()):

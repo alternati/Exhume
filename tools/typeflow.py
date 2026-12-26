@@ -159,6 +159,10 @@ class Flow:
         if kind not in w: w[kind] = ip; s.changed = True
         if kind not in top(n).own: top(n).own[kind] = ip; s.changed = True
 
+    def beside(s, n, ip):
+        """DS is written beside n: n is the offset of an address, and in huge of one in the file's own data"""
+        s.mark(n, 'ptr', ip); s.mark(n, 'near', ip) if s.P.huge else None
+
     def points(s, o, off, ip):
         """the node of the address of a known place: a pointer"""
         n = Node(); n.spots.add((o, off)); n.kind.why['ptr'] = n.own['ptr'] = ip; return n
@@ -391,12 +395,12 @@ class Flow:
             if b in F.epi or blk[b][-1].flow_control == FC.RETURN:
                 for r in (R.AX, R.DX):
                     if r in s.wanted.get(f.start, ()): s.join(s.ret(f.start, r), regs.get(r))
-                if regs.get(R.AX) is not None and regs.get(R.DX) == 'ds': s.mark(regs[R.AX], 'ptr', blk[b][-1].ip)
+                if regs.get(R.AX) is not None and regs.get(R.DX) == 'ds': s.beside(regs[R.AX], blk[b][-1].ip)
             for t in F.succ[b]: todo.append((t, dict(regs), stack))
 
     def place(s, f, frame, regs, i, c):
         """the node of the word a memory operand names, and of its base: (None, None) when unknown"""
-        b, x = i.memory_base, i.memory_index; d = signed(i.memory_displacement); seg = i.memory_segment
+        b, x = i.memory_base, i.memory_index; seg = i.memory_segment; d = signed(s.P.written(f, i))
         if seg == R.CS: return None, None
         if b == R.BP or x == R.BP: return (s.cell(frame, d), None) if x == R.NONE else (None, None)
         if b == R.NONE and x == R.NONE: return (s.cell(s.dgroup, i.memory_displacement), None) if seg == R.DS else (None, None)
@@ -422,7 +426,7 @@ class Flow:
         def imm():
             if c is None or not c.has_immediate or c.immediate_size != 2 or i.op_kind(i.op_count - 1) != OpKind.IMMEDIATE16: return None
             at = ip + c.immediate_offset
-            return None if at in P.rel else s.constant(at, i.immediate(i.op_count - 1) & 0xFFFF)
+            return None if at in P.rel else s.constant(at, P.within(f, i.immediate(i.op_count - 1) & 0xFFFF))
         def after(q=1): return L[k + q] if k + q < len(L) else None
         for q in range(0 if mn in (M.CMP, M.TEST) else 1, i.op_count):      # half of it by itself: no pointer
             if reg(q) in HALF and not (mn == M.XOR and reg(0) == reg(1)): s.mark(val(HALF[reg(q)]), 'num', ip)
@@ -453,7 +457,7 @@ class Flow:
         if mn == M.PUSH and reg(0) == R.CS and after() is not None and after().flow_control == FC.CALL: return      # of `push cs; call near`
         if mn == M.PUSH:
             stack.append('ds' if reg(0) == R.DS else regs.get(reg(0)) if reg(0) in WORDS else cell if kind(0) == OpKind.MEMORY else imm())
-            if len(stack) > 1 and stack[-2] == 'ds' and stack[-1] not in (None, 'ds'): s.mark(stack[-1], 'ptr', ip)
+            if len(stack) > 1 and stack[-2] == 'ds' and stack[-1] not in (None, 'ds'): s.beside(stack[-1], ip)
             return
         if mn == M.POP:
             v = stack.pop() if stack else None
@@ -485,13 +489,13 @@ class Flow:
             if reg(0) in WORDS:
                 regs[reg(0)] = src
                 # ax and dx: the two halves of a far pointer
-                if src == 'ds' and reg(0) == R.DX and val(R.AX) is not None: s.mark(val(R.AX), 'ptr', ip)
-                if reg(0) == R.AX and regs.get(R.DX) == 'ds' and src not in (None, 'ds'): s.mark(src, 'ptr', ip)
+                if src == 'ds' and reg(0) == R.DX and val(R.AX) is not None: s.beside(val(R.AX), ip)
+                if reg(0) == R.AX and regs.get(R.DX) == 'ds' and src not in (None, 'ds'): s.beside(src, ip)
                 return
             if src == 'ds':                             # stored beside its offset
                 j = s.other(L, k, i, -2)
                 c = j is not None and j.mnemonic == M.MOV and s.coffs(f, j)
-                if c: s.mark(s.place(f, frame, regs, j, c)[0], 'ptr', ip)
+                if c: s.beside(s.place(f, frame, regs, j, c)[0], ip)
             elif src is not None: s.join(cell, src)
             return
         if not wordop:
@@ -529,7 +533,7 @@ class Flow:
             if i.op_count > 1 and kind(1) not in (OpKind.REGISTER, OpKind.MEMORY):
                 v = i.immediate(1) & 0xFFFF; r = None
                 if c is not None and c.has_immediate and c.immediate_size == 2 and ip + c.immediate_offset in s.data:       # an array and an index
-                    r = s.points(s.dgroup, v, ip); regs[dst] = r if dst in WORDS else None; return
+                    r = s.points(s.dgroup, P.within(f, v), ip); regs[dst] = r if dst in WORDS else None; return
                 if dst in WORDS:
                     r = s.moved(a, signed(v if mn == M.ADD else -v & 0xFFFF)); regs[dst] = r
                 elif a is not None: r = a                                     # p += n: the same type
@@ -624,6 +628,8 @@ class Flow:
             if k: break
         return (k[0], w[k[0]]) if len(k) == 1 else (None, None)
 
+    def near(s, at): return any('near' in s.why(n) for n in [*s.consts.get(at, ()), *(r for _, r, x, _, _, _ in s.sums if x == at and r is not None)])
+
     def mixed(s, at): return at not in s.sum and any({'ptr', 'num'} <= set(s.why(n)) for n in s.consts[at])
 
     def words(s):
@@ -633,7 +639,7 @@ class Flow:
         next variable"""
         P = s.P; out = {}; starts = sorted({r.val for r in P.refs if r.space == 'data' and r.form == 'direct'})
         def good(o, k):
-            v = P.word(o); return k == 'fn' and not P.far_code and (v in P.at or v in P.lib) or k == 'ptr' and P.c0_data <= v < P.bss_end
+            v = P.near_word(o); return k == 'fn' and not P.far_code and (v in P.at or v in P.lib) or k == 'ptr' and P.c0_data <= v < P.bss_end and not (P.huge and P.word(o) == 0)       # (in huge offset 0 lies in the file's data: a null pointer)
         for off, n in sorted(top(s.dgroup).at.items()):
             k = [x for x in ('ptr', 'fn') if s.is_(n, x)]
             if len(k) != 1 or P.far_data and k[0] == 'ptr' and 'near' not in s.why(n) or not P.user_data(off) or not P.user_data(off + 1) or not good(off, k[0]): continue
@@ -698,6 +704,9 @@ def settle(P):
             if d['kind'] != 'address or number' or d['fn'] is None or d['taken'] != 'number': continue
             k, ip = F.what(d['at'])
             if k is None: continue
+            # (in huge a far address has its segment beside it, and is found by that; 0 is a null pointer; and any small number is an offset
+            # of something, so one that is used as a number too stays one, but where it is compared with an address)
+            if P.huge and not (k == 'ptr' and (d['why'].startswith('compared') or F.near(d['at']) and not F.mixed(d['at'])) and d['val'] != P.within(P.at[d['fn']], 0)): continue
             v = d['val']; space = 'code' if k == 'fn' and not P.far_code and (v in P.at or v in P.lib) else 'data' if k == 'ptr' and P.c0_data <= v <= P.bss_end else None
             if space and F.mixed(d['at']): P.as_address(d, space, False, MIXED); more += 1
             elif space:

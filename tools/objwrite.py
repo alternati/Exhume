@@ -8,6 +8,11 @@ SIZE = {0: 1, 1: 2, 2: 2, 3: 4, 4: 1, 5: 2}
 nm = lambda n: bytes([len(n)]) + n.encode('latin1')
 
 
+class Short(bytes):
+    """the bytes of a segment that is longer than they are: the rest are zeros that no record has, as the compiler leaves them"""
+    def __new__(c, b, length): x = super().__new__(c, b); x.length = length; return x
+
+
 def records(segs, fx, order=None):
     """[(segment, from, to, [places of its fixups])]: the data records and the order of what follows each. The
     linker's table of relocations has them so. As the compiler does: 1024 bytes a record, the fixups from the
@@ -52,7 +57,7 @@ def write(title, segs, groups, ext, pubs, fx, order=None, borland=False):
         return lnames.index(n) + 1                      # the empty name is the first
     for _, n, c, _ in segs: L(n); L(c)
     for n, _ in groups: L(n)
-    size = lambda b: b if isinstance(b, int) else len(b); out = [make_record(0x80, nm(title)), *([make_record(0x88, b'\x00\xA1\x01TD8')] if borland else []), make_record(0x96, b''.join(nm(n) for n in lnames))]
+    size = lambda b: b if isinstance(b, int) else getattr(b, 'length', len(b)); out = [make_record(0x80, nm(title)), *([make_record(0x88, b'\x00\xA1\x01TD8')] if borland else []), make_record(0x96, b''.join(nm(n) for n in lnames))]
     for align, n, c, b in segs: out.append(make_record(0x98, bytes([align << 5 | 2 << 2]) + struct.pack('<H', size(b)) + bytes([L(n), L(c), 1])))
     for n, m in groups: out.append(make_record(0x9A, bytes([L(n)]) + b''.join(bytes([0xFF, k]) for k in m)))
     for k in range(0, len(ext), 20): out.append(make_record(0x8C, b''.join(nm(n) + b'\0' for n in ext[k:k + 20])))

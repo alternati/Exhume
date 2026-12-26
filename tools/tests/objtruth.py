@@ -17,7 +17,7 @@ import fixups, omf, rebuild
 def strings_of(asm):
     """({offsets in the pool that the file refers to}, size of the pool) from TCC's assembly output"""
     t = asm.decode('latin1'); refs = {int(x or 0) for x in re.findall(r's@(?:\+(\d+))?(?![\w@])(?!\s+label)', t.replace('s@\tlabel', ''))}
-    m = re.search(r'^s@\s+label\s+byte\s*\n(.*?)^_DATA\s+ends', t, re.S | re.M); n = 0
+    m = re.search(r'^s@\s+label\s+byte\s*\n(.*?)^\w*_DATA\s+ends', t, re.S | re.M); n = 0
     for l in (m.group(1).split('\n') if m else []):
         k = re.match(r"\s*db\s+(.*?)\s*$", l)
         if not k: continue
@@ -42,6 +42,11 @@ def before(rd):
     return [None if l.split('\t')[4] == '-' else int(l.split('\t')[4], 16) for l in open(os.path.join(rd, 'overlays.tsv')).read().splitlines() if not l.startswith('#')]
 
 
+def own_data(o, i):
+    """is segment i of the object the file's data, in no group: huge's FILE_DATA?"""
+    g = o['segs'][i]; return bool(g) and g[1] == 'DATA' and g[0] != '_DATA' and g[0].endswith('_DATA') and not any(i in x[1] for x in o['groups'] if x)
+
+
 def true_program(d, rd=None):
     """{'fix': {image address: (kind, space)}, 'near': {calls the compiler resolved}, strings, variables, spans}"""
     M = rebuild.read_map(os.path.join(d, 'P.MAP')); place = {}
@@ -54,29 +59,38 @@ def true_program(d, rd=None):
     for para, off, n, cls, seg, mod in M:
         if cls != 'STUBSEG': place.setdefault((os.path.splitext(mod)[0].upper(), seg), (para * 16 + off, n))
     dg = next(p for p, o, n, c, g, m in M if g == '_DATA') * 16
-    T = dict(fix={}, numbers=set(), strings=set(), vars={}, spans=[], dg=dg, publics={}, parts={})
+    T = dict(fix={}, numbers=set(), strings=set(), vars={}, spans=[], dg=dg, publics={}, parts={}); named = []; reached = []; common = set()
     for p in sorted(glob.glob(os.path.join(d, '*.OBJ'))):
         st = os.path.splitext(os.path.basename(p))[0]; b = open(p, 'rb').read(); o = fixups.fixups(b)
         at = {i: place[(st, g[0])][0] for i, g in enumerate(o['segs']) if g and (st, g[0]) in place}
         code = next(i for i, g in enumerate(o['segs']) if g and g[1] == 'CODE'); T['spans'].append((at[code], at[code] + o['segs'][code][2], st))
+        far = {i for i in range(1, len(o['segs'])) if own_data(o, i)}          # huge: the data are reached as far as code is, and the target tells them apart
         for f in o['fixups']:
             m, t = f['target']; a = at[f['seg']] + f['off']
+            if far and f['rel'] and m == 0: T['fix'][a] = f['loc'], 'data' if t in far else 'code'; continue
+            if far and f['rel'] and m == 2: named.append((a, f['loc'], o['ext'][t])); common |= set(o['common']); continue
             if f['loc'] == 3: sp = 'data' if f['frame'][0] == 1 else 'code'
             elif not f['rel']: sp = 'call'
             else: sp = 'data' if f['frame'][0] == 1 or m == 2 and o['ext'][t] in DATA else 'code'
             T['fix'][a] = (f['loc'], sp)
-        di = next((i for i, g in enumerate(o['segs']) if g and g[0] == '_DATA'), None)
+            if m == 2 and f['rel'] and f['loc'] != 3 and sp == 'code': reached.append((a, f['loc'], o['ext'][t]))         # a variable of DGROUP can be reached by its segment
+        di = next((i for i, g in enumerate(o['segs']) if g and (g[0] == '_DATA' or i in far)), None)
         # the file's parts of _DATA and _BSS, by the function it begins with
-        T['parts'][at[code]] = {k: next(((at[i] - dg, at[i] - dg + g[2]) for i, g in enumerate(o['segs']) if g and g[0] == k and g[2] and i in at), None) for k in ('_DATA', '_BSS')}
+        T['parts'][at[code]] = {k: next(((at[i] - dg, at[i] - dg + g[2]) for i, g in enumerate(o['segs']) if g and (g[0] == k or k == '_DATA' and i in far) and g[2] and i in at), None) for k in ('_DATA', '_BSS')}
         for n, (g, a) in o['pubs'].items():
             T['publics'][n] = at[g] + a
             if g != code: T['vars'][at[g] + a - dg] = n
         asm = os.path.join(d, st + '.ASM')
         if os.path.exists(asm) and di:
             refs, n = strings_of(open(asm, 'rb').read()); pool = at[di] + o['segs'][di][2] - n - dg
-            fl = {int(x or 0) for x in re.findall(r'\bf(?:ld|add|subr?|mul|divr?|comp?)\s+[dqt]\w* ptr DGROUP:s@(?:\+(\d+))?(?![\w@])', open(asm, encoding='latin1').read(), re.I)}
+            fl = {int(x or 0) for x in re.findall(r'\bf(?:ld|add|subr?|mul|divr?|comp?)\s+[dqt]\w* ptr (?:DGROUP:)?s@(?:\+(\d+))?(?![\w@])', open(asm, encoding='latin1').read(), re.I)}
             T['strings'] |= {pool + r for r in refs - fl if r < n}; T['numbers'] |= {pool + r for r in fl if r < n}
             T.setdefault('pools', []).append((pool, pool + n, st))
+    # (an external of a huge object says nothing of what it is: another file's variable, or the library's, or else a function)
+    data = {n for n, a in T['publics'].items() if a >= dg}; code = {n for n, a in T['publics'].items() if a < dg}
+    for a, loc, n in reached:
+        if n in data and T['publics'][n] - dg < 0x10000 and any(x <= T['publics'][n] - dg < y for p in T['parts'].values() for k, r in p.items() if r for x, y in [r]): T['fix'][a] = loc, 'data'
+    for a, loc, n in named: T['fix'][a] = loc, 'data' if n in data | common or n not in code and loc != 3 and '@' not in n else 'code'
     T['spans'].sort(); return T
 
 
@@ -85,11 +99,14 @@ def recovered(d):
     S = [l.rstrip('\n').split('\t') for l in open(os.path.join(d, 'modules.tsv')) if l[0] != '#']
     import config
     dg = config.load(os.path.join(d, 'exhume.toml')).dgroup_para * 16
+    known = {l.split('\t')[1] for l in open(os.path.join(d, 'names.tsv')) if l.rstrip('\n').endswith('\tfunction')}
     for m in S:
         o = fixups.fixups(open(os.path.join(d, 'objects', m[0] + '.OBJ'), 'rb').read()); base = {1: int(m[1], 16), 2: dg + int(m[3].split('-')[0], 16)}
-        R['mods'].append((int(m[1], 16), int(m[2], 16) + 1, m))
+        R['mods'].append((int(m[1], 16), int(m[2], 16) + 1, m)); far = {i for i in range(1, len(o['segs'])) if own_data(o, i)}
         for f in o['fixups']:
-            sp = 'call' if not f['rel'] else 'data' if f['frame'][0] == 1 or f['target'][0] == 2 and o['ext'][f['target'][1]] in DATA else 'code'
+            if far and f['rel']:
+                k, t = f['target']; R['fix'][base[f['seg']] + f['off']] = f['loc'], 'data' if t in far and k == 0 or k == 2 and o['ext'][t][:3] == '_g_' or k == 2 and f['loc'] != 3 and o['ext'][t] not in known and '@' not in o['ext'][t] else 'code'; continue
+            sp = 'call' if not f['rel'] else 'data' if f['frame'][0] == 1 or f['target'][0] == 2 and (o['ext'][f['target'][1]] in DATA or f['loc'] != 3 and o['ext'][f['target'][1]][:3] == '_g_') else 'code'
             R['fix'][base[f['seg']] + f['off']] = (f['loc'], sp)
     for l in open(os.path.join(d, 'names.tsv')):
         if l[0] == '#': continue

@@ -23,14 +23,14 @@ def placed(P, spans):
 
 
 def order(P, m):
-    """[(segment, place)] of module m's relocated words, 1 its code, 2 its _DATA and 4 and 5 its rows, in the order of the EXE's table;
+    """[(segment, place)] of module m's relocated words, 1 its code, 2 its _DATA and 4 and 5 its rows (3 and 4 in huge, which has no _BSS), in the order of the EXE's table;
     None when that is sorted, as in an EXE that was packed: it says nothing then"""
     if not hasattr(P, '_table'):
         e = P.cfg.exe; n, at = struct.unpack_from('<H', e, 6)[0], struct.unpack_from('<H', e, 0x18)[0]
         P._table = [s * 16 + o for o, s in struct.iter_unpack('<HH', e[at:at + 4 * n])]
         if P._table == sorted(P._table): P._table = []
     d = P.dg + m.data[0], P.dg + m.data[1]
-    where = {r[0] + 4: (k, 6 * n + 4) for k, (_, L) in enumerate(P.rows.get(m.name, ()), 4) for n, r in enumerate(L)}
+    where = {r[0] + 4: (k, 6 * n + 4) for k, (_, L) in enumerate(P.rows.get(m.name, ()), 4 - P.huge) for n, r in enumerate(L)}
     return [(1, a - m.start) if m.start <= a < m.end else (2, a - d[0]) if d[0] <= a < d[1] else where[a] for a in P._table if m.start <= a < m.end or d[0] <= a < d[1] or a in where] or None
 
 
@@ -95,16 +95,16 @@ def lost(P, where):
 
 def common(P, wanted):
     """(an object with nothing but common variables, their names): the near ones in the order of their places, as the linker lays
-    them end to end by the order in which it meets them; the far ones from the stack down, each a whole number of paragraphs.
+    them end to end by the order in which it meets them; the far ones from their end down, each a whole number of paragraphs.
     None if the program has none"""
     from context_omf import make_record
     nm = lambda n: bytes([len(n)]) + n.encode('latin1'); size = lambda v: bytes([v]) if v <= 0x80 else b'\x81' + struct.pack('<H', v) if v < 0x10000 else b'\x88' + struct.pack('<I', v)
     lo, hi = P.common; name = {a: n for n, a in sorted(wanted.items(), reverse=True)}; L = []
     at = sorted({lo} | {a[1] for a in wanted.values() if a[0] == 'DS' and lo <= a[1] < hi}) if lo < hi else []
     for v, e in zip(at, at[1:] + [hi]): L.append((name.get(('DS', v), f'_g_{v:04X}'), b'\x62' + size(e - v)))
-    F = sorted(getattr(P, 'far_common', ()), reverse=True); low, top = -(-(P.dg + P.bss_end) // 16), struct.unpack_from('<H', P.cfg.exe, 0x0E)[0]
+    F = sorted(getattr(P, 'far_common', ()), reverse=True); low, top = P.far_room()
     if F and F[-1] > low: F.append(low)                         # ones that nothing uses, below the last that something does
-    for p, e in zip(F, [top] + F): L.append((name.get((p, 0), P.far_name(p)), b'\x61' + size((e - p) * 16) + b'\x01'))
+    for p, e in zip(F, [top] + [16 * x for x in F]): L.append((name.get((p, 0), P.far_name(p)), b'\x61' + size(e - p * 16) + b'\x01'))
     if not L: return None
     recs = [make_record(0xB0, b''.join(nm(n) + b'\0' + x for n, x in L[k:k + 20])) for k in range(0, len(L), 20)]
     return b''.join([make_record(0x80, nm('COMMON')), make_record(0x96, nm('')), *recs, make_record(0x8A, b'\0')]), {n for n, _ in L}
@@ -113,7 +113,7 @@ def common(P, wanted):
 def tail(P, wanted):
     """(an object, its bytes) of what the program has in DGROUP behind the stack: data in a class that C0 does not
     know (another language's CONST). None if there is none"""
-    k = next(g[2] for g in P.libmods[0][3]['segs'] if g and g[0] == '_STACK'); at = (P.bss_end + 15 & ~15) + k; body = P.image[P.dg + at:]
+    k = next(g[2] for g in P.libmods[0][3]['segs'] if g and g[0] == '_STACK'); at = (P.stack_at if P.huge else P.bss_end + 15 & ~15) + k; body = P.image[P.dg + at:]
     # with overlays the image holds the stack, and a module of the library can make it longer (the emulator's): the linker's table has its end
     if getattr(P, 'flat', None) and P.flat['ends'].get(P.flat['stack'], 0) - P.dg > at: at = P.flat['ends'][P.flat['stack']] - P.dg; body = P.image[P.dg + at:]
     if P.bss_end >= 0x10000 or not body: return None
@@ -170,5 +170,5 @@ def around(P, objs):
 def options(P):
     """the linker's switches: the project's; and /i when the image holds the uninitialised data, as one linked for the
     debugger (/v) does"""
-    o = P.r.link_opts(); whole = len(P.image) >= P.dg + P.bss_end > P.dg + P.bss_start
+    o = P.r.link_opts(); whole = len(P.image) > P.dg + P.stack_at if P.huge else len(P.image) >= P.dg + P.bss_end > P.dg + P.bss_start
     return o + ' /i' if whole and 'slashi' in P.rules and '/i' not in o.lower() and not P.flat else o       # with /o the block is behind them: they are in the image whatever the switch

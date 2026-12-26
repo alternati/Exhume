@@ -14,7 +14,7 @@ recovered object is used but the places and the names' addresses.
 A file whose code and `_DATA` are right by name and whose `_BSS` has the same variables with the same sizes,
 in another order, is told apart (`order`): the compiler orders them by its table of names, and the names
 are the decompiler's."""
-import re, struct
+import re, struct, hugedata
 from collections import namedtuple
 import fixups as omffix, fpu
 from iced_x86 import FlowControl, OpKind
@@ -34,10 +34,10 @@ class Placed:
         """named: the object of the same text without `static`: the same bytes, and a name for each static"""
         s.P, s.m = P, m; s.o = omffix.fixups(objb); s.n = omffix.fixups(named) if named else s.o; seg = s.o['segs']
         find = lambda t: next((i for i, g in enumerate(seg) if g and t(g)), None)
-        s.code = find(lambda g: P.cfg.is_code_class(g[1])); s.data = find(lambda g: g[0] == '_DATA'); s.bss = find(lambda g: g[0] == '_BSS')
+        s.code = find(lambda g: P.cfg.is_code_class(g[1])); s.data = find(lambda g: g[0] == '_DATA' or P.huge and g[1] == 'DATA'); s.bss = find(lambda g: g[0] == '_BSS')
         s.other = [g[0] for i, g in enumerate(seg) if g and g[2] and i not in (s.code, s.data, s.bss)]
         s.base = {s.code: m.start - P.dg, s.data: m.data[0], s.bss: m.bss[0]}        # as offsets from DGROUP
-        s.size = lambda k: seg[k][2] if k else 0
+        s.size = lambda k: seg[k][2] if k else 0; s.data_para = P.dpara.get(P.para(m.start), P.r.dgroup)             # DGROUP's, but in huge
         s.pubs = {}
         for n, (g, a) in s.n['pubs'].items(): s.pubs.setdefault(g, []).append((a, n))
         for v in s.pubs.values(): v.sort()
@@ -83,16 +83,16 @@ class Placed:
                 if v is None: bad.append((at, f'{name} has no address')); continue
             else: v = s.base[t]
             to = v; v += held
-            if m == 0 and byname:
+            if m == 0 and byname and not (f['loc'] == 2 and t in (s.data, s.bss)):
                 n, d = s.owner(t, held); a = s.address(n) if n else None
                 if t == s.data and (a is None or s.literal(held)):
                     # a string or constant: the same text where the EXE points to
-                    e = W(P.image, here + P.dg + at); q = s.same_text(held, e)
+                    e = s.P.virtual(s.data_para, W(P.image, here + P.dg + at)) if P.huge else W(P.image, here + P.dg + at); q = s.same_text(held, e)
                     if not q: bad.append((at, f'another text at {e:04X}'))
                     v = e
                 elif a is None: bad.append((at, f'nothing says where +{held:X} is')); continue
                 else: v = a + d
-            para = s.segment(name) if name and v < 0 else P.para(v + P.dg) if m == 0 and t == s.code else P.r.dgroup
+            para = s.segment(name) if name and v < 0 else P.para(v + P.dg) if m == 0 and t == s.code else s.data_para if m == 0 else P.paragraph_of(to)[0]
             if f['rel']:
                 # what the linker writes is counted from the frame the object names, which can be another than the
                 # segment the target is in: C that takes a function for an array says DGROUP. What is not
@@ -174,6 +174,7 @@ def judge(P, m, objb, named):
         if data and n:                                       # by name: is it only what it points to in _BSS that moved?
             d, r2, b2 = x.resolve(x.data, True)
             if d == want[:n] and even(n) == even(len(want)) and r2 == real and not b2: data = 'order'
+        if not data and P.huge and m.data[1] > P.held_data and hugedata.bytes_end(objb, x.data) > max(0, P.held_data - m.data[0]): data = 'zeros at its end that the image does not have'
     n = x.size(x.bss) if x.bss else 0; have = {q: (a, x.address(q)) for a, q in x.pubs.get(x.bss, ())}; lo, hi = m.bss
     moved = [q for q, (a, v) in have.items() if v is None or v != lo + a]
     if moved: bss = 'order' if all(v is not None for _, v in have.values()) else 'a name without an address'

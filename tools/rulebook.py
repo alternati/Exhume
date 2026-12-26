@@ -63,6 +63,7 @@ MORE = {
     'interleaved': 'the linker lays the _DATA of the root\'s and the overlaid files in the one order of the link, and the overlays\' code apart: an overlaid file whose own strings lie before those of a root file was linked before it, and its code is read in front of that file\'s (exeobj.linked_before)',
     'stuborder': 'the compiler lists a file\'s publics by their names and the linker numbers a stub\'s entries from the last one listed: an overlaid file\'s object from C, whose names are not the EXE\'s, gets its publics in the order of the stub\'s entries for the link, and no public for a function that has no entry (it was static) (relink.stub_order)',
     'overlayopt': 'an overlaid file was compiled with -Yo, which the linker needs (a comment and the location of a function\'s offset, in the object): for the link its C is compiled with it, and that object is taken when its bytes are those judged (exe2c.overlaid)',
+    'huge': 'in the huge model a file\'s data is a segment of its own that each of its functions loads into DS at its entry: the paragraph there says which, and what another file or the library defines is reached by a segment and an offset, each a fixup to its name (hugedata.py)',
     'paragraph': 'the zeros between the last file\'s pool and a library\'s _DATA that begins at a paragraph (the emulator\'s) are the linker\'s',
     # the C (exe2c.py)
     'fill': 'between a function\'s initial values and its strings lies data of the rest of the file',

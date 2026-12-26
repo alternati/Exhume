@@ -42,7 +42,9 @@ def items(P):
 
 
 def pointed(P, v):
-    """can something in the program hold the address v? An empty string is a zero byte too"""
+    """can something in the program hold the address v? An empty string is a zero byte too.
+    (In huge a pointer in the data has its segment beside it, relocated, and so is known; the offset alone, a small number, says nothing)"""
+    if P.huge: return any(d['val'] == v for d in P.doubts) or any(r.val == v for r in P.refs + P.dref if r.space == 'data')
     w = v.to_bytes(2, 'little')
     return w in P.ds[P.c0_data:P.lib_data] or any(d['val'] == v for d in P.doubts) or any(r.val == v for r in P.refs if r.space == 'data')
 

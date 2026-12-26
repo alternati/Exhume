@@ -1,10 +1,10 @@
-"""From a stripped small-, compact- or large-model Turbo C++ 1.01 EXE to the objects it was linked from: one
+"""From a stripped Turbo C++ 1.01 EXE (small, medium, compact, large or huge model) to the objects it was linked from: one
 OBJ for each module found, with the module's functions, data, fixups and names, as a decompiler
 that works from objects wants them (tools/exe2c.py joins the two).
 
     python3 tools/exeobj.py [--config PATH] [--no-listing] [--out DIR]
 
-It reads [binary] exe, [toolchain] c_opts (the memory model) and the toolchain's libraries and
+It reads [binary] exe, whose start-up says the memory model, [toolchain] c_opts and the toolchain's libraries and
 headers; [binary] listing (IDA's) and dgroup_para when the project gives them, and nothing else.
 Written into DIR (default <build>/objects, deleted first):
 
@@ -46,9 +46,10 @@ modules     besides that: a switch is a file's, so two functions that show diffe
 Names: _sub_1XXXX and _g_XXXX (capitals and no underscore for a pascal function), the library's own
 where it is the library's. A string has no name, nor have the values a local array begins with.
 
-In the large model each file has a code segment, and what follows from that is in farcode.py.
+In medium, large and huge each file has a code segment, and what follows from that is in farcode.py; in huge each
+has a data segment too: hugedata.py.
 
-Limits: no medium or huge model. In small and compact two files side by side with the same switches, no
+Limits: no tiny model. In small and compact two files side by side with the same switches, no
 strings and no variable between them are taken for one: limits.tsv says where that can be."""
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
@@ -58,6 +59,7 @@ import ovlflat
 import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook, compiled
 from rulebook import N
 from farcode import FarCode
+from hugedata import HugeData
 from cfunc import Fn, NotRead, WORD
 import objwrite
 from iced_x86 import Decoder, Code, FlowControl, Mnemonic as M, OpKind, Register as R
@@ -91,11 +93,11 @@ class Function:
 
 
 class Module:
-    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range', 'ties', 'leans')
+    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range', 'ties', 'leans', 'apart')
 
     def __init__(s, fns):
         s.fns = fns; s.start, s.end = fns[0].start, fns[-1].end; s.name = f'M{s.start:04X}'
-        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []; s.leans = []
+        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []; s.leans = []; s.apart = []
 
 
 def seen_model(cfg):
@@ -129,7 +131,7 @@ def library_code(r, e):
     return min(out, default=None)
 
 
-class Program(FarCode):
+class Program(FarCode, HugeData):
     def __init__(s, path, out=None, listing=True, rules=RULES, before=None):
         s.r = rebuild.Rebuild(path); s.cfg = s.r.cfg; s.rules = rules; s.init_args = (path, out, listing, rules)
         # an EXE with overlays is read as the program it is without them (ovlflat). The configuration is one for its path: it
@@ -148,8 +150,8 @@ class Program(FarCode):
         m = re.search(r'-m([tsmclh])', s.cfg.c_opts); s.model = m.group(1) if m else 's'; seen = seen_model(s.cfg) if 'model' in s.rules else None; s.told = None
         if seen and seen != s.model:              # the EXE says it: the compiles and the libraries are that model's
             s.told = s.model if m else ''; s.model = seen; print(f'exeobj: the EXE begins with the start-up of model {seen}: ' + (f'-m{s.told} of the configuration is not followed' if m else 'the configuration names none'), file=sys.stderr); s.cfg.c_opts = (re.sub(r'-m[tsmclh]', '', s.cfg.c_opts) + ' -m' + seen).strip()
-        if s.model not in 'scml': sys.exit(f'exeobj: the {s.model} model is not handled: small, compact, medium and large only')
-        s.far_data = s.model in 'cl'; s.far_code = s.model in 'ml'
+        if s.model not in 'scml' + 'h' * ('huge' in rules): sys.exit(f'exeobj: the {s.model} model is not handled: ' + ('small, compact, medium, large and huge only' if 'huge' in rules else 'small, compact, medium and large only'))
+        s.far_data = s.model in 'clh'; s.far_code = s.model in 'mlh'; s.huge = s.model == 'h'
         s.doubts = []; s.trial = {}; s.firm = set(); s.new = {}
         s.ovl = ovlflat.stubs(s.cfg.whole) if 'overlays' in s.rules else []
 
@@ -161,7 +163,7 @@ class Program(FarCode):
         s.r.write_config(); s.r.exe_facts()
         s.image = s.r.image; s.dg = s.r.dgroup * 16; s.rel = s.r.rel
         # the segments a relocation names above _TEXT: _TEXT ends at the first
-        s.text_end = s.r.seg_end(0); s.find_segments(); s.restore(); s.map()
+        s.text_end = s.r.seg_end(0); s.find_segments(); s.data_segments(); s.restore(); s.map()
         s.base = 0x10000; s.procs = {}
         if s.use_listing:
             import listing
@@ -258,7 +260,9 @@ class Program(FarCode):
                 p = ((end + page - 1) // page) * page
         s.holds = holds
         for v, n in s.loose:
-            if n in holds: s.libdata.setdefault(v, n)
+            # (in huge what the library takes from another module has its own segment there: a variable that the program defines for it)
+            if s.huge and s.libseg.get(n) in s.data_paras - {s.r.dgroup}: s.libdata.setdefault((s.libseg[n] - s.r.dgroup) * 16 + v, n)
+            elif n in holds: s.libdata.setdefault(v, n)
         # an address with several names: the one the compiler calls a helper by (N_ in near code),
         # then the shortest
         helper = 'F_' if s.far_code else 'N_'
@@ -323,8 +327,8 @@ class Program(FarCode):
                 if n not in s.manager or n not in s.holds: continue
                 a, size, sg, pubs, data, mask = s.holds[n]; b = v - a
                 if data and s.c0_data <= b < s.lib_data and libplace.same(s.image[s.dg + b:s.dg + b + size], data, mask): s.lib_data = b
-        s.loose_objects()
-        s.ds = bytes(s.image[s.dg:s.dg + min(0x10000, len(s.image) - s.dg)]).ljust(0x10000, b'\0')
+        s.loose_objects(); s.files_data()
+        s.ds = bytes(s.image[s.dg:s.dg + (len(s.image) if s.huge else min(0x10000, len(s.image) - s.dg))]).ljust(max(0x10000, s.lib_data + 16 if s.huge else 0), b'\0')
 
     def loose_objects(s):
         """the toolchain's objects that are in no library and that the program was linked with (libplace.loose): what
@@ -488,13 +492,13 @@ class Program(FarCode):
             d = Decoder(16, s.image[p:min(p + 16, code)], ip=p); i = d.decode()
             if i.code == Code.INVALID: break
             dec.append((i, d.get_constant_offsets(i))); p += i.len
-        f.code = dec
+        f.code = dec; s.rebase(f)
         r = next((i for i, _ in reversed(dec) if i.flow_control == FC.RETURN), None)
         if r is not None and r.op_count and r.op0_kind == OpKind.IMMEDIATE16: f.pascal = r.immediate(0)
 
     # ================================================================ addresses and numbers
     def refs_of_code(s):
-        s.refs = []; s.cls = {}; s.values = {}; s.stack = None; s.checks = set(); s.far_segments()
+        s.refs = []; s.cls = {}; s.values = {}; s.stack = None; s.checks = set(); s.far_of = {}; s.seg_of = {}; s.far_segments()
         for f in s.fns:
             if f.fn: s.classes(f)
         if 'use' in s.rules: s.params()
@@ -502,7 +506,7 @@ class Program(FarCode):
         for f in s.fns: s.fn_refs(f)
         # what a stack check compares SP with has one name for the compiler
         for f in s.fns:
-            for i, c in f.code[:N['stack_check'] if 'checked' in s.rules else 0]:
+            for i, c in f.code[:(N['stack_check'] + 5 * s.huge) if 'checked' in s.rules else 0]:            # (in huge DS and ES are loaded before)
                 if i.mnemonic == M.CMP and i.op0_kind == OpKind.MEMORY and i.op1_kind == OpKind.REGISTER and i.op1_register == R.SP and i.memory_base == R.NONE:
                     s.libdata[i.memory_displacement] = '__stklen' if s.far_data else '___brklvl'             # cgexpr.c:828-834: by the data's model, not the code's
                     s.checks.add(i.ip)
@@ -531,7 +535,7 @@ class Program(FarCode):
             for j, t in f.fn.tabat.items():
                 for k, v in enumerate(f.fn.tables[j]): add(Ref(t + 2 * k, v, 'code', 'table', True, 'switch table', f.start))
                 if j in f.fn.search: tables[f.fn.search[j][0]] = f.fn.search[j][1]
-        half = s.halves_of(f); es = s.through_es(f); org = s.origin(f.start)
+        half = s.halves_of(f); es = s.through_es(f); org = s.origin(f.start); mine = s.data_base(f) // 16 + s.r.dgroup if s.huge else 0; far, _ = s.through_segments(f) if s.huge else ({}, 0)
         for n, (i, c) in enumerate(f.code):
             fc = i.flow_control
             if fc == FC.CALL and i.op0_kind == OpKind.NEAR_BRANCH16:
@@ -542,9 +546,12 @@ class Program(FarCode):
                 add(Ref(i.ip + 1, i.far_branch_selector * 16 + i.far_branch16, 'far', 'call', True, 'far call', f.start, i.ip, loc=3, add=i.far_branch_selector)); continue
             if fc in BRANCH or i.mnemonic in (M.LOOP, M.JCXZ): continue
             if c.has_displacement and c.displacement_size == 2:
-                at = i.ip + c.displacement_offset; v = i.memory_displacement & 0xFFFF; reg = (i.memory_base, i.memory_index)
+                at = i.ip + c.displacement_offset; v = i.memory_displacement if s.huge else i.memory_displacement & 0xFFFF; reg = (i.memory_base, i.memory_index)
                 size = i.memory_size
                 if at in s.rel: add(Ref(at, v, 'seg', 'seg', True, 'relocated', f.start, i.ip, loc=2))
+                elif at in far:                      # another file's variable, or the library's, by its own segment (huge)
+                    p, q = s.far_of[at] = far[at]; w = s.virtual(p, v); s.seg_of.setdefault(q, w)
+                    add(Ref(at, w, 'data', 'direct' if reg == (R.NONE, R.NONE) else 'indexed', True, 'through its own segment', f.start, i.ip, s.msize(i)))
                 elif at in es: add(Ref(at, v, 'fardata', 'operand', True, 'through the segment of a far variable', f.start, i.ip, s.msize(i), add=es[at]))
                 elif i.memory_segment == R.CS: add(Ref(at, v + org, 'code', 'cs', i.ip in (f.fn.tabat if f.fn else ()) and i.ip not in f.fn.search, 'code segment operand', f.start, i.ip)) if not (f.fn and i.ip in f.fn.search) else None
                 elif s.in_ds(i):
@@ -557,12 +564,15 @@ class Program(FarCode):
                 at = i.ip + c.immediate_offset; v = i.immediate(i.op_count - 1) & 0xFFFF
                 if at in s.rel:
                     add(Ref(at, v, 'seg', 'seg', True, 'relocated', f.start, i.ip, loc=2))
+                elif at in far:
+                    p, q = s.far_of[at] = far[at]; w = s.virtual(p, v); s.seg_of.setdefault(q, w)
+                    add(Ref(at, w, 'data', 'imm', True, 'the offset of a far address, beside its segment', f.start, i.ip))
                 elif at in half: add(Ref(at, half[at] * 16 + v, 'code', 'imm', True, 'the offset of a far address', f.start, i.ip, add=half[at]) if half[at] not in s.far_vars else Ref(at, v, 'fardata', 'imm', True, 'the offset of a far address', f.start, i.ip, add=half[at]))
                 elif i.ip in tables: add(Ref(at, v + org, 'code', 'table', True, 'search table', f.start, i.ip))
                 elif s.far_code and org + v in s.at and s.with_ds(f, n, i, R.CS): add(Ref(at, org + v, 'code', 'imm', True, 'the offset of a function of the file: its segment is CS', f.start, i.ip))
                 elif fc in (FC.RETURN,) or i.mnemonic in (M.ENTER,): pass
                 elif i.op_count > 1 and i.op0_kind == OpKind.REGISTER and i.op0_register == R.SP: pass
-                else: s.pending.append((f, n, at, v, 'imm'))
+                else: s.pending.append((f, n, at, s.virtual(mine, v) if s.huge else v, 'imm'))
 
     @staticmethod
     def msize(i):
@@ -733,7 +743,7 @@ class Program(FarCode):
         """is the constant of instruction n the offset of a far pointer whose segment is DS?"""
         if 'withds' not in s.rules and DS == R.DS: return False
         def ds(j):
-            return j.op_count and any(j.op_kind(k) == OpKind.REGISTER and j.op_register(k) == DS for k in range(j.op_count)) and j.mnemonic in (M.PUSH, M.MOV)
+            return j.op_count and any(j.op_kind(k) == OpKind.REGISTER and j.op_register(k) == DS for k in range(j.op_count)) and j.mnemonic in (M.PUSH, M.MOV) and not (s.huge and j.op0_kind == OpKind.REGISTER and j.op0_register == R.DS and j.mnemonic == M.MOV)
         C = f.code; J = lambda k: C[k][0] if 0 <= k < len(C) else None
         a, b = J(n - 1), J(n + 1)
         if b is not None and b.flow_control == FC.UNCONDITIONAL_BRANCH: b = next((x for x, _ in C if x.ip == s.near(b)), None)     # a tail the compiler shares
@@ -800,9 +810,13 @@ class Program(FarCode):
             sure = u == 'idx'
             if not sure: doubt('address', 'an index into something: its base is not seen used as a pointer')
             add('data', sure, 'an index into an array' if sure else 'an index, taken for one into an array'); return
-        word = i.op_count > 1 and i.mnemonic in (M.CMP, M.ADD, M.SUB) and not (i.op0_kind == OpKind.REGISTER and i.op0_register == R.AX) and (v < 0x80 or v >= 0xFF80)
+        word = i.op_count > 1 and i.mnemonic in (M.CMP, M.ADD, M.SUB) and not (i.op0_kind == OpKind.REGISTER and i.op0_register == R.AX) and (v - s.data_base(f) & 0xFFFF < 0x80 or v - s.data_base(f) & 0xFFFF >= 0xFF80)
         if word and 'wide' in s.rules: add('data', True, 'a word though it fits in a byte'); return
         if s.far_data and not data and 'before' in s.rules and s.c0_data <= v < s.bss_end and s.with_ds(f, n, i): add('data', True, 'the offset of a far pointer into DS, before what it is an index into'); return
+        # in huge a file's offsets begin at 0, as numbers do: what tells one is DS beside it, which the compiler puts there. But for `p > &x`, which compares the offsets alone
+        if s.huge and not s.with_ds(f, n, i):
+            if data: doubt('number', 'compared, and no segment beside it' if i.mnemonic == M.CMP else 'small, and no segment beside it')        # (a `near` pointer has none: typeflow.py)
+            return
         if not data and not code: return
         logic = i.mnemonic in (M.AND, M.OR, M.XOR, M.TEST, M.IMUL, M.ADC, M.SBB)
         if logic and 'logic' in s.rules: doubt('number', i.mnemonic and 'an operand of logic or of a long') if data and not s.far_data else None; return
@@ -906,12 +920,13 @@ class Program(FarCode):
             o = a - s.dg
             if not s.user_data(o): continue
             t = w16(s.ds, o - 2)
-            if v == s.r.dgroup: s.dref.append(Ref(s.dg + o - 2, t, 'data', 'pointer', True, 'far pointer', loc=3))
+            if s.huge and v in s.data_paras: s.dref.append(Ref(s.dg + o - 2, s.virtual(v, t), 'data', 'pointer', True, 'far pointer', loc=3))
+            elif v == s.r.dgroup: s.dref.append(Ref(s.dg + o - 2, t, 'data', 'pointer', True, 'far pointer', loc=3))
             else: s.dref.append(Ref(s.dg + o - 2, t if v in s.far_vars else v * 16 + t, 'fardata' if v in s.far_vars else 'code' if s.far_code and (v * 16 + t in s.at or v * 16 + t in s.lib) else 'far', 'pointer', True, 'far pointer', loc=3, add=v))
         if 'data' not in s.rules: return
         used = {r.val for r in s.refs if r.space == 'data'}; taken = {r.at - s.dg + k for r in s.dref for k in range(4)}
         flow = s.flow.words() if 'words' in s.rules and 'flow' in s.rules else {}      # words that code follows or calls
-        def seen(o, k, ip): s.dref.append(Ref(s.dg + o, w16(s.ds, o), 'code' if k == 'fn' else 'data', 'pointer', True, f'{"called" if k == "fn" else "used as a pointer"} at {ip:04X}')); taken.update((o, o + 1))
+        def seen(o, k, ip): s.dref.append(Ref(s.dg + o, w16(s.ds, o) if k == 'fn' else s.near_word(o), 'code' if k == 'fn' else 'data', 'pointer', True, f'{"called" if k == "fn" else "used as a pointer"} at {ip:04X}')); taken.update((o, o + 1))
         for o, (k, ip) in sorted(flow.items()):
             if k == 'fn' and not {o, o + 1} & taken: seen(o, k, ip)
         texts = {r.val: s.text(r.val) for r in s.refs if r.space == 'data' and r.form == 'imm' and s.text(r.val)}
@@ -1008,10 +1023,10 @@ class Program(FarCode):
         for v, rs in sorted(point.items()):
             t = s.text(v) if s.user_data(v) else 0
             if v in s.values: continue
-            # a direct operand inside it: an array
-            if v in direct or not t or any(v < x < v + t for x in direct): s.vars.add(v); continue
+            # a direct operand inside it: an array. (In huge the last file's variables with no value can lie behind the end of the image, a string cannot)
+            if v in direct or not t or s.huge and v + t > s.held_data or any(v < x < v + t for x in direct): s.vars.add(v); continue
             fs = [order[r.fn] for r in rs if r.fn is not None]
-            nxt = min([x for x in direct if x > v] + [x for x in point if x > v] + [x for x in num if x > v] + [s.lib_data])
+            nxt = min([x for x in direct if x > v] + [x for x in point if x > v] + [x for x in num if x > v] + [min(s.lib_data, s.held_data) if s.huge else s.lib_data])
             if 'alltext' in s.rules and not s.all_text(v, nxt): s.vars.add(v); s.doubts.append(dict(at=s.dg + v, fn=None, val=v, kind='string or variable', taken='variable', why='a text, but what follows it is none')); continue
             cand.append((v, t, fs, len(rs)))
         # the longest run in which functions do not go back
@@ -1406,7 +1421,7 @@ class Program(FarCode):
             m.range = s.span(a, m, s.mods[k - 1] if k else None); m.early = (F[m.range.lo].start, F[m.range.hi].start)
             for f in m.fns: f.module = m
         for v in s.held: s.consts.pop(v); s.vars.add(v)
-        s.held = set(); s.users = users; filedata.share(s, users)
+        s.held = set(); s.users = users; s.divide_data() if s.huge else filedata.share(s, users)
         if 'held' in s.rules: s.hold(users)
 
     def hold(s, users):
@@ -1547,7 +1562,8 @@ class Program(FarCode):
             if n not in num: ext.append(new.get(n, n)); num[n] = len(ext)
             return num[n]
         text = bytearray(s.image[m.start:m.end]); dat = bytearray(s.ds[m.data[0]:m.data[1] - s.aligned(m)])
-        DS, CS = (1, 1), (5, None)
+        if s.huge and getattr(s, 'flat', None) and not m.apart: del dat[max(0, s.flat['ends'].get(s.dpara.get(s.para(m.start)), s.dg + m.data[1]) - s.dg - m.data[0]):]        # the linker's table of segments has its end
+        CS = (5, None); DS = CS if s.huge else (1, 1)            # (in huge the data are in no group: each fixup is from its target's own segment)
         def target(r):
             """(frame, (method, index), the value the bytes hold) for an address"""
             v = r.val
@@ -1556,10 +1572,17 @@ class Program(FarCode):
             if r.space == 'code':
                 if m.start <= v < m.end: return CS, (0, 1), v - m.start
                 return CS, (2, E(s.func(v))), 0
-            if m.data[0] <= v < m.data[1]: return DS, (0, 2), v - m.data[0]
+            # (in huge a variable of the file itself is reached by its segment when it was declared `extern` before it was defined, as a header
+            # does; a function says so of it, and the C of one that has only its definition would reach it by DS: extdecl.c:677)
+            if r.at in s.far_of and not (v in s.strings or v in s.values or v in s.consts): n, o = s.var(v); return CS, (2, E(n)), o
+            # (`a[i - 100]`: the offset of DS is below the file's segment, where the linker lets it reach nothing else)
+            if m.data[0] <= v < m.data[1] or s.huge and v < m.data[0] and r.form == 'indexed' and r.at not in s.far_of and r.fn is not None: return DS, (0, 2), v - m.data[0] & 0xFFFF
             if m.bss[0] <= v < m.bss[1]: return DS, (0, 3), v - m.bss[0]
             if v in s.strings or v in s.values or v in s.consts: s.given[f'_g_{v:04X}'] = f'DS:{v:04X}'; return DS, (2, E(f'_g_{v:04X}')), 0
-            n, o = s.var(v); return CS if r.ip in s.checks else DS, (2, E(n)), o          # the compiler's own name has no group
+            n, o = s.var(v)
+            # (in huge, through DS and yet not this file's: `extern int near x` of another. The offset is from this file's segment all the same)
+            if s.huge and r.at not in s.far_of and r.fn is not None: return (0, 2), (2, E(n)), o
+            return CS if r.ip in s.checks else DS, (2, E(n)), o          # the compiler's own name has no group
         for r in refs:
             at = r.at - m.start
             if r.space == 'code' and r.form == 'call' and r.loc == 3:
@@ -1570,7 +1593,11 @@ class Program(FarCode):
             if r.space == 'far':
                 fx[1][at] = (3, True, CS, (2, E(s.routine(r)))); struct.pack_into('<HH', text, at, 0, 0); continue
             if r.space == 'seg':
-                if r.val == s.r.dgroup: fx[1][at] = (2, True, DS, (1, 1))
+                if s.huge and r.val in s.data_paras:
+                    v = s.seg_of.get(r.at); own = v is None and r.val == s.dpara.get(s.para(m.start)) or v is not None and target(Ref(next(x for x, y in s.far_of.items() if y[1] == r.at), v, 'data', 'imm', True, '', r.fn, r.ip))[1] == (0, 2)
+                    fx[1][at] = (2, True, CS, (0, 2) if own else (2, E(s.var(v)[0] if v is not None else s.segment_name(r.val))))
+                elif r.at in s.seg_of and not any(s.seg_of[r.at] in x for x in (s.strings, s.values, s.consts)): fx[1][at] = (2, True, CS, (2, E(s.var(s.seg_of[r.at])[0])))
+                elif r.val == s.r.dgroup: fx[1][at] = (2, True, DS, (1, 1))
                 elif r.val in s.far_vars: fx[1][at] = (2, True, CS, (2, E(s.far_name(r.val))))
                 else:
                     # the segment half of a function's address: the function its offset half names
@@ -1594,11 +1621,13 @@ class Program(FarCode):
         if 'argv' in s.rules and '__setargv__' in s.libpubs and any(f.name == '_main' for f in m.fns): E('__setargv__')
         s.nfix += len(fx[1]) + len(fx[2]); tables = []
         for which, body, F in rows:
-            tables.append((2, which, which.strip('_') + 'DATA', body)); fx[3 + len(tables)] = {a: (loc, True, CS, (2, E(n))) for a, (loc, n) in F.items()}
-        return objwrite.write(m.name + '.C', [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, '_DATA', 'DATA', dat), (2, '_BSS', 'BSS', m.bss[1] - m.bss[0]), *tables], [('DGROUP', [2, 3])], ext,
-                              [(0, 1, stub and s.entries(m) or [(f.name, f.start - m.start) for f in m.fns]),
-                               (1, 2, [(new.get(s.name_of[v], s.name_of[v]), v - m.data[0]) for v in s.starts if m.data[0] <= v < m.data[1]]),
-                               (1, 3, [(new.get(s.name_of[v], s.name_of[v]), v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])], fx, order, borland=bool(stub and s.entries(m)))
+            tables.append((2, which, which.strip('_') + 'DATA', body)); fx[3 - s.huge + len(tables)] = {a: (loc, True, CS, (2, E(n))) for a, (loc, n) in F.items()}
+        data = dat if not s.huge or m.data[1] <= s.held_data else objwrite.Short(dat[:max(0, s.held_data - m.data[0])], len(dat))
+        segs = [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, m.name + '_DATA' if s.huge else '_DATA', 'DATA', data), *([] if s.huge else [(2, '_BSS', 'BSS', m.bss[1] - m.bss[0])]), *tables]
+        named = lambda part: [(new.get(s.name_of[v], s.name_of[v]), v - part[0]) for v in s.starts if part[0] <= v < part[1]]
+        pubs = [(0, 1, stub and s.entries(m) or [(f.name, f.start - m.start) for f in m.fns]), (int(not s.huge), 2, named(m.data)), *([] if s.huge else [(1, 3, named(m.bss))])]
+        if s.huge and m.apart: segs, pubs, fx, order = s.apart(m, segs, pubs, fx, order)
+        return objwrite.write(m.name + '.C', segs, [] if s.huge else [('DGROUP', [2, 3])], ext, pubs, fx, order, borland=bool(stub and s.entries(m)))
 
     # ================================================================ the tables
     def tables(s):

@@ -160,5 +160,5 @@ def behind_exit(ctx, fn, limit):
         return False
     if fn.bp and not (step(lambda i: i.mnemonic == M.LEAVE) or step(lambda i: i.mnemonic == M.POP and is_reg(i, 0, R.BP)) and (step(lambda i: i.mnemonic == M.MOV and is_reg(i, 0, R.SP) and is_reg(i, 1, R.BP)) or not fn.frame)): return None
     for r in fn.saved:
-        if not step(lambda i: i.mnemonic == M.POP and is_reg(i, 0, {'si': R.SI, 'di': R.DI}[r])): return None
+        if not step(lambda i: i.mnemonic == M.POP and is_reg(i, 0, {'si': R.SI, 'di': R.DI, 'ds': R.DS}[r])): return None
     return p

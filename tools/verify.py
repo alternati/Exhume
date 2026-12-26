@@ -475,6 +475,14 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
     code = next((i for i, s in enumerate(segs) if s and s[2] and CFG.is_code_class(s[1])), None)
     # an assembly module may define no _DATA at all
     datas = next((i for i, s in enumerate(segs) if s and s[0] == '_DATA'), None)
+    # huge model: a file's data is one segment of its own, FILE_DATA, class DATA, in no group (tcc101's driver/segnames.c:233-241), and its
+    # functions load DS with it. What is said of _DATA below holds for it, counted from its own paragraph in place of DGROUP's
+    own_ds = None
+    if datas is None and code is not None:
+        grouped = {k for g in o['groups'][1:] for k in g[1]}
+        datas = next((i for i, s in enumerate(segs) if s and s[1] == 'DATA' and s[0].endswith('_DATA') and i not in grouped), None)
+        loads = {word(exe, base + f['off']) for f in o['fixups'] if f['seg'] == code and f['loc'] == 2 and f['target'] == (0, datas)} if datas is not None else ()
+        if len(loads) == 1: own_ds = DS_PARA = loads.pop(); DS_FILE = CFG.dgroup_file + (own_ds - CFG.dgroup_para) * 16
     bss = next((i for i, s in enumerate(segs) if s and s[0] == '_BSS'), None)
     fars = {i for i, s in enumerate(segs) if s and s[1] == 'FAR_DATA'}
     farref = {}; farfx = []     # far segment -> {'seg'|'off': [(value, where)]}; fixups inside them
@@ -521,8 +529,9 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
         except ValueError as error:
             problems.append(str(error))
 
+    if own_ds is not None: own_variables(o, code, datas, base, exe, own_ds, read_symbols(), problems)
     # the file's floating constants that stand before this function's own data: checked, and left out
-    fconst.settle(CFG, o, code, datas, rows, base, DS_FILE, problems)
+    fconst.settle(CFG, o, code, datas, rows, base, DS_FILE, problems, own_ds)
     for f in o['fixups']:
         if f['seg'] == datas:
             datafx.append(f); continue      # checked once the data base is known
@@ -601,7 +610,7 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                 # DS, so the variable is near data in DGROUP; the offset is from its segment's
                 # start, which is DGROUP's when that segment is _DATA (C0's _DATA opens DGROUP,
                 # DS:0). A wrong name or address still shows against symbols.tsv.
-                note(name, ('DS', (word(exe, base + at) - add) & 0xFFFF), at)
+                note(name, ('DS', (word(exe, base + at) - add) & 0xFFFF) if own_ds is None else ('FAR', own_ds, (word(exe, base + at) - add) & 0xFFFF), at)
             elif loc in (1, 5) and f['frame'] and f['frame'][0] == 5:
                 # the offset half of a far address used as data (say, a callback argument)
                 halves.setdefault(name, {}).setdefault('off', []).append(((word(exe, base + at) - add) & 0xFFFF, at))
@@ -720,7 +729,7 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                             if physical_caller != base:
                                 raise ValueError(f'{name}: caller target disagrees with original overlay body')
                             overlay_location(CFG, address[1], address[2])
-                        accepted = address[0] in ('FAR', 'OVL') and address[2] == h['off'][0][0]
+                        accepted = address[0] in ('FAR', 'OVL') and address[2] == h['off'][0][0] and (own_ds is None or address[1] == own_ds)
                     except ValueError as error:
                         problems.append(str(error))
                 if accepted:
@@ -793,8 +802,8 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
             elif tm == 0 and ti == datas and loc == 3:
                 # cpp20: a far pointer from this file's _DATA into its own _DATA (DGROUP is resident)
                 internal += 1
-                if word(exe, here) != (db + add) & 0xFFFF or word(exe, here + 2) != CFG.dgroup_para:
-                    problems.append(f'_DATA+{at:X}: far pointer {word(exe, here + 2):04X}:{word(exe, here):04X}, expected {CFG.dgroup_para:04X}:{(db + add) & 0xFFFF:04X}')
+                if word(exe, here) != (db + add) & 0xFFFF or word(exe, here + 2) != DS_PARA:
+                    problems.append(f'_DATA+{at:X}: far pointer {word(exe, here + 2):04X}:{word(exe, here):04X}, expected {DS_PARA:04X}:{(db + add) & 0xFFFF:04X}')
             elif tm == 0 and ti == code and loc in (1, 5) and base < mzend:
                 # cpp20: a near code offset in _DATA (a table of near handlers in this file's segment)
                 internal += 1
@@ -876,7 +885,7 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
         lo = hdr + sp * 16
         stub = (sp, {word(exe, lo + e + 2): e for e in range(0x20, smax, 5) if exe[lo + e:lo + e + 2] == b'\xcd\x3f'})
     for name, (si, off) in o['pubs'].items():
-        if si == datas and db is not None: pubs[name] = ('DS', (db + off) & 0xFFFF)
+        if si == datas and db is not None: pubs[name] = ('DS', (db + off) & 0xFFFF) if own_ds is None else ('FAR', own_ds, (db + off) & 0xFFFF)
         elif si == bss and len(bss_bases) == 1: pubs[name] = ('DS', (min(bss_bases) + off) & 0xFFFF)
         elif si in farat: pubs[name] = ('FAR', farat[si][0], farat[si][1] + off)
         elif si == code and base < mzend: pubs[name] = ('FAR', para, org + off)
@@ -988,6 +997,46 @@ def record_ranges(cfg, stem, placed):
         f.write('# near data of each verified file (verify.py --update): file, segment, DS offset, length\n')
         for r in sorted(rows, key=lambda r: (r[2], r[0])):
             f.write(f'{r[0]}\t{r[1]}\t{r[2]:04X}\t{r[3]:X}\n')
+
+def own_variables(o, code, datas, base, exe, para, known, problems):
+    """The object of one function in huge defines the variables of its file, since the function reaches them by DS: they stand in its
+    FILE_DATA as they came, not where the original has them. Each is taken out, as fconst.settle does with a constant: a
+    reference to one whose place in the EXE is that of its name (symbols.tsv) becomes one to the name, and its bytes, zeros or
+    the EXE's, leave the data. A reference that does not agree stays one to the data, and is refused with it"""
+    W = lambda b, a: struct.unpack_from('<H', b, a)[0]; data = o['data'][datas]; dg = CFG.dgroup_file + (para - CFG.dgroup_para) * 16
+    P = sorted((off, n) for n, (si, off) in o['pubs'].items() if si == datas); at = {}
+    for off, n in P:
+        v = known.get(n, '').split(':')
+        if len(v) == 2 and v[0] == f'{para:04X}': at[off] = int(v[1], 16)
+    F = [f for f in o['fixups'] if f['target'] == (0, datas) and f['loc'] in (1, 3, 5)]; mine = []; rest = []
+    for f in F:
+        add = (W(o['data'][f['seg']], f['off']) + f['disp']) & 0xFFFF; q = max(((off, n) for off, n in P if off <= add), default=None)
+        # (a string right behind the file's last variable, here and in the EXE, has a place inside it too, as far as the numbers say)
+        text = bytes(data[add:]).split(b'\0')[0]; string = q is not None and q == P[-1] and add > q[0] and text and at.get(q[0]) is not None and exe[dg + at[q[0]] + add - q[0]:][:len(text) + 1] == text + b'\0'
+        if f['seg'] == code and q and not string and q[0] in at and W(exe, base + f['off']) == (at[q[0]] + add - q[0]) & 0xFFFF: mine.append((f, q))
+        else: rest.append(add)
+    cut = []
+    for k, (off, n) in enumerate(P):
+        end = min([x for x in (P[k + 1][0] if k + 1 < len(P) else len(data), *rest) if x > off], default=off)
+        if off not in at or any(off <= f['off'] < end for f in o['fixups'] if f['seg'] == datas): continue
+        b = bytes(data[off:end]); there = exe[dg + at[off]:dg + at[off] + len(b)]
+        if off not in rest and (not any(b) or b == there): cut.append((off, end))
+    if not cut and not mine: return
+    gone = lambda a: sum(min(e, a) - s for s, e in cut if s < a); names = {id(f): q for f, q in mine}; out = []
+    for f in o['fixups']:
+        f = dict(f, disp=f['disp']) if id(f) not in names else dict(f, disp=f['disp'] - names[id(f)][0], target=(2, _external(o, names[id(f)][1])))
+        if f['target'] == (0, datas) and f['loc'] != 2: f['disp'] -= gone((W(o['data'][f['seg']], f['off']) + f['disp']) & 0xFFFF)
+        if f['seg'] == datas: f['off'] -= gone(f['off'])
+        out.append(f)
+    o['fixups'] = out; starts = {s for s, _ in cut}
+    o['pubs'] = {n: (si, off - gone(off) if si == datas else off) for n, (si, off) in o['pubs'].items() if not (si == datas and off in starts)}
+    o['data'][datas] = bytearray(b for i, b in enumerate(data) if not any(s <= i < e for s, e in cut))
+
+
+def _external(o, name):
+    if name not in o['ext']: o['ext'].append(name)
+    return o['ext'].index(name)
+
 
 def place_far(o, fars, farref, farfx, exe, hdr, word, note, problems):
     """Place each of the file's own far segments and compare its bytes with the EXE's.

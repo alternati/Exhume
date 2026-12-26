@@ -150,15 +150,22 @@ class FarCode:
                 if t in s.at or t in s.lib or p in s.far_vars: out[b] = p; break
         return out
 
+    def far_room(s):
+        """(the first paragraph, the end in bytes) of where the far common variables are: each is a segment of its own, of class ENDBSS, and the EXE has no
+        byte of them. C0 names that class (_BSSEND) in front of the stack, but for C0H.OBJ, which has no _BSS and does not: there the linker lays
+        it behind the stack, and it goes to the end of the memory that the EXE asks for (its length and minalloc, in the header)"""
+        last, pages, _, head, more, _, ss, sp = struct.unpack_from('<8H', s.cfg.exe, 2)
+        if not s.huge: return -(-(s.dg + s.bss_end) // 16), ss * 16
+        return ss + -(-sp // 16), pages * 512 - (512 - last if last else 0) + (more - head) * 16
+
     def far_segments(s):
         """s.far_vars: the paragraphs of the program's far variables: relocated words of the C files' code
         and data that are not DGROUP nor code"""
         code = {p for _, p in getattr(s, 'segments', [])} | {0}; s.far_vars = set(); s.far_common = set()
-        # a far common variable is a segment of its own, of class ENDBSS: behind DGROUP and before the stack, where the EXE has no byte
-        low, top = -(-(s.dg + s.bss_end) // 16), struct.unpack_from('<H', s.cfg.exe, 0x0E)[0]
+        low, top = s.far_room()
         spans = [(f.start, f.end) for f in s.fns]; begins = [a for a, _ in spans]
         for a, v in s.rel.items():
-            far = 'common' in s.rules and low <= v < top
+            far = 'common' in s.rules and low <= v and v * 16 < top
             if v in code or v >= s.r.dgroup and not far or v * 16 < s.text_end: continue
             k = bisect.bisect_right(begins, a) - 1
             if k >= 0 and a < spans[k][1] or s.user_data(a - s.dg): s.far_vars.add(v); s.far_common |= {v} if far else set()

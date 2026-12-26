@@ -48,13 +48,13 @@ def copied(P, m, wanted):
 def named(P, m, b, wanted):
     """the object b of module m with those names among `wanted` too that lie in it and that it does not have: one
     more name for a place, no byte"""
-    o = omffix.fixups(b); more = {}; at = {n: next((k for k, g in enumerate(o['segs']) if g and (g[0] == n or n == 'CODE' and P.cfg.is_code_class(g[1]))), None) for n in ('CODE', '_DATA', '_BSS')}
+    o = omffix.fixups(b); more = {}; at = {n: next((k for k, g in enumerate(o['segs']) if g and (g[0] == n or n == 'CODE' and P.cfg.is_code_class(g[1]) or P.huge and n == '_DATA' and g[1] == 'DATA')), None) for n in ('CODE', '_DATA', '_BSS')}
     for n, a in wanted.items():
         if n in o['pubs']: continue
         if a[0] == 'DS' and m.data[0] <= a[1] < m.data[1]: more.setdefault(at['_DATA'], []).append((n, a[1] - m.data[0]))
         elif a[0] == 'DS' and m.bss[0] <= a[1] < m.bss[1]: more.setdefault(at['_BSS'], []).append((n, a[1] - m.bss[0]))
         elif a[0] != 'DS' and m.start <= a[0] * 16 + a[1] < m.end: more.setdefault(at['CODE'], []).append((n, a[0] * 16 + a[1] - m.start))
-    end = make_record(0x8A, b'\0'); extra = b''.join(make_record(0x90, bytes([k != at['CODE'], k]) + b''.join(nm(n) + struct.pack('<HB', a, 0) for n, a in L[q:q + 20])) for k, L in more.items() if k for q in range(0, len(L), 20))
+    end = make_record(0x8A, b'\0'); extra = b''.join(make_record(0x90, bytes([k != at['CODE'] and not P.huge, k]) + b''.join(nm(n) + struct.pack('<HB', a, 0) for n, a in L[q:q + 20])) for k, L in more.items() if k for q in range(0, len(L), 20))
     if not b.endswith(end): return b
     # the publics go before the data they do not depend on: any place before the end will do
     return b[:-len(end)] + extra + end
@@ -124,7 +124,7 @@ def plan(P, files, out, replace={}, unnamed=0):
     def empty(upto):
         while none and (upto is None or none[0] <= upto):
             st = f'E{none.pop(0):04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(objwrite.write(st, [(1, st + '_TEXT', 'CODE', b'')], [], [], [], {})); rows.append((st, 'between', 0, 0))
-    P.reordered = []; P.hollow = []; paras = [q for _, q, _, _, _ in P.flat['overlays']] if getattr(P, 'flat', None) else []; nocode = sorted(P.flat['hollow']) if paras or getattr(P, 'flat', None) else []
+    P.reordered = []; P.unlisted = 0; P.hollow = []; paras = [q for _, q, _, _, _ in P.flat['overlays']] if getattr(P, 'flat', None) else []; nocode = sorted(P.flat['hollow']) if paras or getattr(P, 'flat', None) else []
     def hollow(upto):
         # (an overlaid file with no code has a stub all the same)
         while nocode and (upto is None or nocode[0] <= upto):
@@ -137,7 +137,7 @@ def plan(P, files, out, replace={}, unnamed=0):
         b = named(P, m, objs[m.name], wanted) if m.name in objs else copied(P, m, wanted)
         if m.name in objs and getattr(P, 'flat', None) and 'stuborder' in P.rules:
             x = stub_order(P, m, b)
-            if x and x != b: b = x; P.reordered.append(m.name)
+            if x and x != b: P.unlisted += len(omffix.fixups(b)['pubs']) - len(omffix.fixups(x)['pubs']); b = x; P.reordered.append(m.name)
         open(os.path.join(out, m.name + '.OBJ'), 'wb').write(b); have |= set(omffix.fixups(b)['pubs'])
         rows.append((m.name, 'C' if m.name in right else 'copied', m.end - m.start, m.data[1] - m.data[0])); prev = prev if P.far_code else m.end
         if m.name in P.rows and m.name in right: b, n = linkparts.rows_object(P, m); st = f'I{m.start:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', n, 0))
