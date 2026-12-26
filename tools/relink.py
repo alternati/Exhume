@@ -38,10 +38,10 @@ def unrelocated(P, lo, hi, o=None):
 
 def copied(P, m, wanted):
     """the object of module m with the EXE's bytes, and the names of `wanted` (a string another file seems to use)"""
-    code = [r for r in P.refs if P.at[r.fn].module is m]; b = P.module_object(m, code, [r for r in P.dref if m.data[0] <= r.at - P.dg < m.data[1]], P.new, linkparts.order(P, m), linkparts.rows(P, m))
+    code = [r for r in P.refs if P.at[r.fn].module is m]; b = P.module_object(m, code, [r for r in P.dref if m.data[0] <= r.at - P.dg < m.data[1]], P.new, linkparts.order(P, m), linkparts.rows(P, m), stub=True)
     # a relocated word in code that no function was found in is a segment's all the same
     lost = unrelocated(P, m.start, m.end, omffix.fixups(b))
-    if lost: b = P.module_object(m, code + [exeobj.Ref(at, v, 'seg', 'seg', True, 'relocated', None, at, loc=2) for at, v in lost], [r for r in P.dref if m.data[0] <= r.at - P.dg < m.data[1]], P.new, linkparts.order(P, m), linkparts.rows(P, m))
+    if lost: b = P.module_object(m, code + [exeobj.Ref(at, v, 'seg', 'seg', True, 'relocated', None, at, loc=2) for at, v in lost], [r for r in P.dref if m.data[0] <= r.at - P.dg < m.data[1]], P.new, linkparts.order(P, m), linkparts.rows(P, m), stub=True)
     return named(P, m, b, wanted)
 
 
@@ -62,7 +62,7 @@ def named(P, m, b, wanted):
 
 def stub_order(P, m, b):
     """the object b of an overlaid file, compiled from C, with the publics of its code in the order that gives the stub's
-    entries (None if they are not the stub's). The compiler lists a file's publics by their names, and the linker numbers
+    entries, and no others (None if it lacks one of them). The compiler lists a file's publics by their names, and the linker numbers
     a stub's entries from the last one listed: the names are not in the EXE, their order is, in the stub"""
     ents = P.entries(m) if P.flat else None; o = omffix.fixups(b)
     code = next((k for k, g in enumerate(o['segs']) if g and P.cfg.is_code_class(g[1])), None)
@@ -79,7 +79,8 @@ def stub_order(P, m, b):
         if not mine: recs.append(b[p:p + 3 + n])
         p += 3 + n
     want = [a for _, a in ents]
-    if sorted(x[0] for x in items) != sorted(want) or len(set(want)) != len(want): return None
+    # (a public with no entry was static, and nothing outside the file names it: it is no public in the link)
+    if not set(want) <= {x[0] for x in items} or len(set(want)) != len(want): return None
     by = {x[0]: x for x in items}; new = [make_record(0x90, bytes([items[0][2], code]) + b''.join(by[a][1] for a in want[q:q + 20])) for q in range(0, len(want), 20)]
     return b''.join(recs[:first] + new + recs[first:])
 

@@ -1512,7 +1512,7 @@ class Program(FarCode):
         return next((k for k in range(n - 1, 0, -1) if e % n == 0 and m.data[0] < e - k and not any(s.ds[e - k:e]) and any(v + q == e - k for d in (s.strings, s.consts) for v, q in d.items())
                      and not any(filecuts.pointed(s, a) for a in range(e - k, e))), 0)
 
-    def module_object(s, m, refs, drefs, new={}, order=None, rows=()):
+    def module_object(s, m, refs, drefs, new={}, order=None, rows=(), stub=False):
         """rows: its rows of the start-up's tables, [(segment's name, its bytes, {place: a fixup with a name})]"""
         ext = []; fx = {1: {}, 2: {}}
         num = {}
@@ -1565,7 +1565,7 @@ class Program(FarCode):
         for which, body, F in rows:
             tables.append((2, which, which.strip('_') + 'DATA', body)); fx[3 + len(tables)] = {a: (loc, True, CS, (2, E(n))) for a, (loc, n) in F.items()}
         return objwrite.write(m.name + '.C', [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, '_DATA', 'DATA', dat), (2, '_BSS', 'BSS', m.bss[1] - m.bss[0]), *tables], [('DGROUP', [2, 3])], ext,
-                              [(0, 1, s.entries(m) or [(f.name, f.start - m.start) for f in m.fns]),
+                              [(0, 1, stub and s.entries(m) or [(f.name, f.start - m.start) for f in m.fns]),
                                (1, 2, [(new.get(s.name_of[v], s.name_of[v]), v - m.data[0]) for v in s.starts if m.data[0] <= v < m.data[1]]),
                                (1, 3, [(new.get(s.name_of[v], s.name_of[v]), v - m.bss[0]) for v in s.starts if m.bss[0] <= v < m.bss[1]])], fx, order)
 
@@ -1631,7 +1631,8 @@ class Program(FarCode):
     def entries(s, m):
         """the publics of an overlaid file's code, or None for another: TLINK gives every public of an overlaid segment an entry
         in its stub, numbered from the last the object lists (profiles/borland-tc101/linker.md). So the functions with an entry
-        are its publics, the last entry's first, and one with none was static"""
+        are its publics, the last entry's first, and one with none was static. The object the link gets has these (stub=True
+        in module_object); the one in objects/ names every function, as any file's does"""
         v = next((v for v in s.flat['overlays'] if v[1] * 16 == m.start), None) if s.flat else None
         return v and [(s.at[m.start + o].name, o) for o in reversed(v[4]) if m.start + o in s.at]
 
