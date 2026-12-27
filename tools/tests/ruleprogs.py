@@ -186,6 +186,18 @@ P('withds', 'near', {'MAIN': (GO, 'char b[200]; long n; extern int two(int, int)
 P('fardx', 'near', {'MAIN': (GO, 'struct s { char pad[150]; int n; }; struct s v; int f(struct s near *p) { return p->n; } int main(void) { v.n = 3; return f((struct s near *)&v); }\n')}, model='c',
   wrong='through a near pointer a member 128 bytes on or more is a word displacement of DS too, and no address')
 P('dxbx', 'near', {'MAIN': (GO, '#include <dos.h>\nint a = 1, b = 2, c; int main(void) { _DX = b; _BX = a; c = _BX + _DX; return c; }\n')}, model='c')
+# two words side by side of which one is reached through ES and the other through DS are two variables (exeobj.pairs): in huge every file has them, with
+# `extern` before the one definition and not before the other; elsewhere a far variable at DGROUP's own segment would be needed
+P('oneway', 'acts', two(PUTS + 'extern int first; int first, second; int other(void); int main(void) { second = first = 1; other(); puts("one"); return first + second; }\n', PUTS + 'extern int first; int other(void) { puts("two"); return first; }\n'), model='h', equal=True)
+P('oneway', 'near', two(PUTS + 'extern long first; long first; int second; long other(void); int main(void) { first = other(); second = 4; puts("one"); return (int)(first >> 16) + second; }\n', PUTS + 'extern long first; long other(void) { puts("two"); return first; }\n'), model='h', equal=True)
+# four bytes copied to a far place (exeobj.fourbytes): the high word, the low one, ES once, and both stored
+for m, far in ('h', ''), ('l', 'far '), ('m', 'far '):
+    P('fourbytes', 'acts', two(PUTS + f'extern long {far}there; long here = 7; int more(void); int main(void) {{ there = here; puts("one"); return more(); }}\n', PUTS + f'long {far}there = 3; int more(void) {{ puts("two"); return (int)there; }}\n'), model=m, equal=True, name='long_' + m)
+P('fourbytes', 'acts', {'MAIN': (GO, PUTS + 'long far there = 3; long here = 7; int main(void) { there = here; puts("one"); return (int)there; }\n')}, equal=True, name='long_s')
+P('fourbytes', 'acts', two(PUTS + 'extern long there[]; int k = 1; long here = 7; int more(void); int main(void) { there[k] = here; puts("one"); return more(); }\n', PUTS + 'long there[4] = { 3 }; int more(void) { puts("two"); return (int)there[1]; }\n'), model='h', equal=True, name='index')
+# two variables: ES is set before each
+P('fourbytes', 'near', two(PUTS + 'extern int there[]; int low = 7, high = 8; int more(void); int main(void) { there[1] = high; there[0] = low; puts("one"); return more(); }\n', PUTS + 'int there[2] = { 3 }; int more(void) { puts("two"); return there[1]; }\n'), model='h', equal=True)
+P('fourbytes', 'near', two('#include <dos.h>\n' + PUTS + 'extern int there[]; int low = 7, high = 8; int more(void); int main(void) { _DX = high; _BX = low; there[0] = _BX; there[1] = _DX; puts("one"); return more(); }\n', PUTS + 'int there[2] = { 3 }; int more(void) { puts("two"); return there[1]; }\n'), model='h', equal=True, name='registers')
 # the compiler loads a far pointer into DX:BX to add to its offset (exeobj.dxbx): a sum of a far pointer, stored, passed on, compared, and with equal tails joined by -O
 TAKE = 'int take(int *p, int *q) { return *p + *q; }\n'
 P('dxbx', 'acts', {'MAIN': (GO, 'int *base; int wide = 2, n = 1; extern int take(int *, int *); int main(void) { int *p, *q; p = base + n * wide; q = p + wide; return take(p, q); }\n' + TAKE)}, model='c', name='stored')

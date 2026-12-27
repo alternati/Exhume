@@ -68,6 +68,8 @@ MORE = {
     'marked': 'with -Y (or -Yo) the compiler writes `inc bp` in front of the frame of a function declared near, and `dec bp` behind it, before its return (codegen/frame.c, overlay_marker): such a function begins at that byte, and its file was compiled with -Y; a near function with a frame and without the mark is of a file that was not (farcode.find_marks)',
     'nearargs': 'a function declared near in a model with far code returns near, and its parameters begin at bp+4, not at bp+6: what a call pushes goes to the parameter that is two bytes lower (farcode.args_of)',
     'nearextern': 'in huge, a variable of another file that is declared near is reached through DS, which has this file\'s segment, at the offset it has in the other\'s: an offset behind the file\'s own data is of the file that has a variable beginning there (hugedata.near_others)',
+    'oneway': 'a value of four bytes has both its words reached by one segment register: a word through ES beside one through DS is another variable (exeobj.pairs)',
+    'fourbytes': 'a value of four bytes that is copied to a far place: its high word is loaded, then its low one, into registers other than DX:AX, and ES is set once for the two that are stored. For two variables the compiler sets it for each (exeobj.fourbytes)',
     'farnear': 'a variable of DGROUP can be reached by its segment too, as a static member of a class is in compact and large: DGROUP\'s paragraph loaded into ES, or beside an offset, makes the offset an address, and the segment a fixup to its name (hugedata.py, through_segments)',
     'paragraph': 'the zeros between the last file\'s pool and a library\'s _DATA that begins at a paragraph (the emulator\'s) are the linker\'s',
     # the C (exe2c.py)
@@ -91,7 +93,7 @@ N = {
     # texts
     'text_long': 4, 'text_share': 0.75, 'text_begins': 2, 'short_text': 2,
     # witnesses
-    'low': 0x100, 'lonely_times': 2, 'lonely_near': 8, 'side_by_side': 3, 'chain_words': 32, 'chain_bytes': 64, 'early_steps': 8,
+    'low': 0x100, 'lonely_times': 2, 'lonely_near': 8, 'side_by_side': 3, 'chain_words': 32, 'chain_bytes': 64, 'early_steps': 8, 'fourbytes_within': 8,
     'fpu_share': 2,
     # typeflow.py; the first three are its own DEEP, ROUNDS and MANY, which sieve.py sets
     'deep': 7, 'rounds': 40, 'many': 100000, 'settles': 6,

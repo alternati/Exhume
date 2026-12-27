@@ -1221,6 +1221,27 @@ class Program(FarCode, HugeData):
                 if i.flow_control != FC.NEXT or i.mnemonic in (M.CWD, M.MUL, M.IMUL, M.DIV, M.IDIV, M.XCHG) or r in (R.DX, R.DL, R.DH, R.BX, R.BL, R.BH) and i.mnemonic not in (M.CMP, M.TEST, M.PUSH): break
         return out
 
+    def fourbytes(s, I):
+        """the instructions that begin the loading or the storing of a value of four bytes that is copied to a far place through two registers
+        and not AX and DX alone, which another value or the segment holds: `mov dx,[y+2]; mov bx,[y]; mov es,ax; mov es:[x],bx; mov es:[x+2],dx`.
+        The compiler loads the high word first, stores the low one first, and sets ES once for the two. For two variables it sets ES before each"""
+        reg = lambda i, k: i.op_register(k) if i.op_kind(k) == OpKind.REGISTER else None; out = set(); words = {R.AX, R.BX, R.CX, R.DX, R.SI, R.DI}
+        place = lambda i: (i.memory_segment, i.memory_base, i.memory_index); memory = lambda i, k: i.mnemonic == M.MOV and i.op_kind(k) == OpKind.MEMORY
+        beside = lambda a, b: place(a) == place(b) and (b.memory_displacement - a.memory_displacement) & 0xFFFF == 2          # b is the word behind a
+        for n, (h, l) in enumerate(zip(I, I[1:])):
+            if not (memory(h, 1) and memory(l, 1) and beside(l, h)): continue
+            H, L = reg(h, 0), reg(l, 0); es = low = None
+            if not {H, L} <= words or H == L or H == l.memory_base or H == l.memory_index: continue
+            for k in range(n + 2, min(n + 2 + N['fourbytes_within'], len(I))):
+                i = I[k]; r = reg(i, 0) if i.op_count else None
+                if low is None and memory(i, 0) and i.memory_segment == R.ES and es is not None and reg(i, 1) == L: low = k; continue
+                if low is not None and memory(i, 0) and reg(i, 1) == H and beside(I[low], i): out |= {n, low}; break
+                if i.mnemonic != M.MOV or low is not None and r is None or r in (H, L) or r is not None and r not in words and r != R.ES: break
+                if r == R.ES:
+                    if low is not None: break
+                    es = k
+        return out
+
     def pairs(s):
         four = {r.val for r in s.refs if r.space == 'data' and r.size == 4}
         byfn = defaultdict(list)
@@ -1228,11 +1249,12 @@ class Program(FarCode, HugeData):
             if r.space == 'data' and r.form in ('direct', 'indexed') and r.size == 2: byfn[r.fn].append(r)
         for a, rs in byfn.items():
             f = s.at[a]; pos = {i.ip: n for n, (i, c) in enumerate(f.code)}; I = [i for i, c in f.code]
-            rs.sort(key=lambda r: r.ip); far = s.dxbx(I) if s.far_data and 'dxbx' in s.rules else ()
+            rs.sort(key=lambda r: r.ip); far = s.dxbx(I) if s.far_data and 'dxbx' in s.rules else (); copied = s.fourbytes(I) if 'fourbytes' in s.rules else ()
             for x, y in zip(rs, rs[1:]):
                 if abs(x.val - y.val) != 2 or pos[y.ip] - pos[x.ip] > 2: continue
                 lo, hi = (x, y) if x.val < y.val else (y, x); p, q = I[pos[lo.ip]], I[pos[hi.ip]]
                 if (p.memory_base, p.memory_index) != (q.memory_base, q.memory_index): continue
+                if p.memory_segment != q.memory_segment and 'oneway' in s.rules: continue           # `far = near = 1`: a value has both its words in one segment
                 reg = lambda i, k: i.op_register(k) if i.op_kind(k) == OpKind.REGISTER else None
                 m = {p.mnemonic, q.mnemonic}
                 # a long compared with 0 is its low word ORed with its high one, for the jump alone (cgoper.c); an int's OR is kept
@@ -1242,7 +1264,7 @@ class Program(FarCode, HugeData):
                     or m == {M.MOV} and q.op0_kind == OpKind.MEMORY and q.op1_kind == OpKind.REGISTER and q.op1_register == R.DS \
                     or m == {M.PUSH} and (lo.ip > hi.ip) and s.far_data and lo.val in four \
                     or p.mnemonic == M.MOV and q.mnemonic == M.OR and q.ip == p.next_ip and reg(p, 0) is not None and reg(p, 0) == reg(q, 0) and pos[hi.ip] + 1 < len(I) and I[pos[hi.ip] + 1].mnemonic in (M.JE, M.JNE) \
-                    or pos[y.ip] - pos[x.ip] == 1 and pos[x.ip] in far
+                    or pos[y.ip] - pos[x.ip] == 1 and pos[x.ip] in far or pos[x.ip] in copied
                 if long: s.halves.add(hi.val)
         s.halves |= {v + 2 for v in four}
         if 'inside' in s.rules:                           # a relocated far pointer is one: its two words can be pushed as any two
