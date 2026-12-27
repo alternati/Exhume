@@ -602,7 +602,7 @@ TURN = {'A': ('-O -Y', PUTS + 'int k = 2; int b(int); int c(int); int d(int); in
         'B': ('-O -Yo', PUTS + 'extern int k; int tb[] = {3, 4}; int d(int); int b(int n) { puts("overlay b"); return n > 4 ? n : d(n + 3) + tb[n & 1]; }\n'),
         'C': ('-O -Y', PUTS + 'extern int k; int tc[] = {5, 6, 7}; int c(int n) { puts("root c"); puts("again c"); return tc[n % 3] + k; }\n'),
         'D': ('-O -Yo', PUTS + 'extern int k; int c(int); int d(int n) { puts("overlay d"); return c(n) * k; }\n')}
-# an overlaid file with data and no string between two of the root: nothing says where it was linked, and it is taken behind them
+# an overlaid file with data and no string between two of the root
 MUTE = dict(TURN, B=('-O -Yo', 'extern int k; int tb[] = {3, 4}; int d(int); int b(int n) { return n > 4 ? n : d(n + 3) + tb[n & 1]; }\n'), D=('-O -Y', TURN['D'][1]))
 # a text that is an array of the root's, and that only the overlaid file names: it is no string of the overlay's
 LENT = {'B': ('-O -Yo', PUTS + 'extern char msg[]; extern int k; int b(int n) { puts(msg); return n * k; }\n'),
@@ -612,8 +612,14 @@ for m in 'lm':
     P('interleaved', 'acts', TURN, model=m, libs=('OVERLAY.LIB',), equal=True, name='turn_' + m)
     P('interleaved', 'near', OVL, model=m, libs=('OVERLAY.LIB',), equal=True, name='last_' + m)
     P('interleaved', 'near', {n: ('-O -Y', c) for n, (_, c) in TURN.items()}, model=m, equal=True, name='none_' + m)
-P('interleaved', 'acts', MUTE, model='l', libs=('OVERLAY.LIB',), equal=True, name='mute',
-  wrong='an overlaid file with no string of its own between two files of the root: nothing says where it was linked, it is taken behind them, and its _DATA is given to another')
+# it goes where the variables lie that only it uses (rule ownvars), when the files around have theirs apart from them
+for m in 'lm': P('ownvars', 'acts', MUTE, model=m, libs=('OVERLAY.LIB',), equal=True, name='mute_' + m)
+P('ownvars', 'acts', dict(MUTE, C=(TURN['C'][0], TURN['C'][1].replace('puts("root c"); puts("again c"); ', ''))), model='l', libs=('OVERLAY.LIB',), equal=True, name='quiet')          # the root's file behind it has no string either
+# its variables on both sides of another file's string, or among another's: nothing is said
+APART = {'A': ('-O -Y', PUTS + 'int k = 2; int one = 7; int b(int); int c(int); int main(void) { puts("root a"); return b(k) + c(k); }\n'), 'B': ('-O -Yo', 'extern int k, one; int two = 8; int b(int n) { return n * k + one + two; }\n'),
+         'C': ('-O -Y', PUTS + 'extern int k; int tc[] = {5, 6, 7}; int c(int n) { puts("root c"); return tc[n % 3] + k; }\n')}
+P('ownvars', 'near', APART, model='l', libs=('OVERLAY.LIB',), equal=True, name='both')
+P('ownvars', 'near', dict(MUTE, B=('-O -Yo', 'extern int k; extern int tb[]; int d(int); int b(int n) { return n > 4 ? n : d(n + 3) + tb[n & 1]; }\n'), C=(TURN['C'][0], TURN['C'][1].replace('int tc[]', 'int tb[] = {3, 4}; int tc[]'))), model='l', libs=('OVERLAY.LIB',), equal=True, name='lent')          # a variable of the root's file behind it, that only the overlaid one uses: the EXE is MUTE's, and the limit is said as a range
 P('interleaved', 'acts', LENT, model='l', libs=('OVERLAY.LIB',), equal=True, name='lent',
   wrong='a char array of a root file that only the overlaid file names reads as a string of the overlay\'s: the overlay is read in front of that file, with the array as its _DATA (TWINS: another source gives this EXE)')
 TWINS['interleaved_acts_lent'] = {'B': ('-O -Yo', PUTS + 'extern int k; int b(int n) { puts("of the root"); return n * k; }\n'), 'A': ('-O -Y', PUTS + 'int k = 2; int b(int); int main(void) { puts("root a"); puts("more a"); return b(k); }\n')}

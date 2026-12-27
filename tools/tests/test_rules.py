@@ -301,14 +301,16 @@ class Overlays(unittest.TestCase):
     def test_two_with_no_code(self):
         """huge: two files with only data beside each other, one of the root and one overlaid. The EXE is the same with either first, and that is
         said, in overlays.tsv and with the link; where an overlay's code or the numbers of files decide, nothing is. In the other models
-        what is said is an overlaid file with data and no string"""
+        what is said is an overlaid file with data and no string: taken where its own variables lie, or nowhere sure. That is no more
+        than likely: a root file that has the variable, and lends it, gives the same EXE"""
         import exeobj, relink
+        self.assertEqual(exe(PROGS['ownvars_near_lent']), exe(PROGS['ownvars_acts_mute_l']))
         a = PROGS['filerows_acts_twodata']; F = a.files; b = a._replace(files={'MAIN': F['MAIN'], 'DA': ('-O -Yo', F['DA'][1]), 'DB': ('-O -Y', F['DB'][1]), 'OVER': F['OVER']}); self.assertEqual(exe(a), exe(b))
-        for p, n in ((a, 1), (PROGS['filerows_acts_onlydata'], 0), (PROGS['filerows_acts_mute'], 0), (PROGS['filerows_acts_other'], 0), (PROGS['interleaved_acts_mute'], -1), (PROGS['interleaved_acts_turn_l'], 0), (PROGS['overlaid_acts_two_l'], 0)):
+        for p, n in ((a, 1), (PROGS['filerows_acts_onlydata'], 0), (PROGS['filerows_acts_mute'], 0), (PROGS['filerows_acts_other'], 0), (PROGS['ownvars_near_both'], -1), (PROGS['ownvars_acts_mute_l'], 'likely'), (PROGS['interleaved_acts_turn_l'], 0), (PROGS['overlaid_acts_two_l'], 0)):
             d = tempfile.mkdtemp(prefix='rule')
             try:
                 make(d, p); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse(); Q.write()
-                with self.subTest(p.name if hasattr(p, 'name') else n): t = open(os.path.join(d, 'o', 'overlays.tsv')).read(); self.assertEqual(len(Q.order_open), abs(n)); self.assertEqual((t.count('linked first'), t.count('nothing says where it was linked')), (max(n, 0), max(-n, 0)))
+                with self.subTest(p.name if hasattr(p, 'name') else n): t = open(os.path.join(d, 'o', 'overlays.tsv')).read(); self.assertEqual(t.count('which is likely and not sure'), n == 'likely'); n = 0 if n == 'likely' else n; self.assertEqual(len(Q.order_open), abs(n) or t.count('which is likely and not sure')); self.assertEqual((t.count('linked first'), t.count('nothing says where it was linked')), (max(n, 0), max(-n, 0)))
             finally: shutil.rmtree(d, True)
 
     def test_check_under_y(self):

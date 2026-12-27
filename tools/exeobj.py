@@ -1734,15 +1734,39 @@ class Program(FarCode, HugeData):
         def read(): s.load(fresh); s.find(); s.pending = []; s.decided = []; s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
         s.near_of = {}; s.near_open = []; read()
         # the overlaid files were read behind the root's: where the data says they were linked among them, read again so
-        s.loose = set(); b = s.linked_before() if s.flat and 'interleaved' in s.rules and not any(s.flat['before']) else None; loose = s.loose
+        s.loose = set(); s.told = set(); s.gaps = []; b = s.linked_before() if s.flat and 'interleaved' in s.rules and not any(s.flat['before']) else None; loose, told, gaps = s.loose, s.told, s.gaps
         if b and any(b): s.__init__(*s.init_args, before=b); read()
         # and with what a file reaches through DS and another has: such a place is no variable's of the file it seemed to lie in
         near = s.near_others()
         if near: s.__init__(*s.init_args, before=b if b and any(b) else None); s.near_of = near; read()
         s.doubts += s.near_open
         if s.flat and not (s.huge and s.order):
-            for k in sorted(loose): s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has data and no string of its own: nothing says where it was linked, and ' + ('it is taken with the overlaid file beside it' if b and any(b) else 'it is taken behind the root'))
+            for k, x, y in gaps:
+                P = s.parts['data']; q = [n for n, p in enumerate(P[:-1]) if n and p.how == 'shown' and x < p.lo <= y]
+                for n in q: P[n] = P[n]._replace(how='likely')
+                if q and k not in loose: s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has no variable or string that is seen to be its own: it can lie anywhere between the overlaid files beside it, so of {len(q)} limits of data there the place is shown, and not which file begins at it')
+            for k in sorted(loose): s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has data and no string of its own: ' + ('it is taken for linked where the variables lie that only it uses, which is likely and not sure' if k in told else 'nothing says where it was linked, and ' + ('it is taken with the overlaid file beside it' if b and any(b) else 'it is taken behind the root')))
         return s
+
+    def beside(s, over, known, span, by, ovs):
+        """{overlay: the root's file it goes in front of} for the overlaid files with data and no string (s.loose), as far as the variables that only one file
+        uses say it. Such a file lies in the gap between two files with strings; there each file's own variables have a stretch, and
+        the one of this file has to lie apart from the others'. It is likely and no more: a file beside it could define what only this one uses"""
+        out = {}; at = {k: m for m, k in over.items()}; own = defaultdict(set)
+        for v, ms in by.items():
+            if len(ms) == 1: own[next(iter(ms))].add(v)
+        for k in sorted(s.loose - known):
+            m = at[k]; L = own[m]; lo = max((b for a, b in span.values() if b < min(L)), default=-1); hi = min((a for a, b in span.values() if a > max(L)), default=1 << 30)
+            # (all its variables in one gap, and no string of another between them)
+            if any(min(L) <= x <= max(L) for ab in span.values() for x in ab) or max(L) >= s.lib_data: continue
+            near = {f.start: {v for v in own[f.start] if lo < v < hi} for f in s.mods if f.start != m}; near = {f: v for f, v in near.items() if v}
+            if any(min(v) < max(L) and max(v) > min(L) for v in near.values()): continue
+            begins = {f: min([*near.get(f, ()), *span.get(f, ())[:1]]) for f in {*near, *span} if f not in over}; nxt = min((f for f in begins if begins[f] > max(L)), key=begins.get, default=None)
+            # the order of the overlays holds for it too, and the root's
+            place = lambda x: float('inf') if x is None else x
+            if any(place(nxt) < place(next((r for r in sorted(span) if r not in over and span[r][0] > span[q][0]), None)) for q in ovs if over[q] < k) or any(f < place(nxt) and begins[f] > max(L) for f in begins) or any(f > place(nxt) and begins[f] < min(L) for f in begins): continue
+            out[k] = nxt
+        return out
 
     def linked_before(s):
         """for each overlay, where the root's file begins that it was linked in front of (None: behind them all), or None when the
@@ -1751,7 +1775,7 @@ class Program(FarCode, HugeData):
         only a string is surely its own (the compiler gives it no name: no other file reaches it). So each file that has
         strings no other file points to has a stretch of _DATA; the stretches must lie apart, and in the order of the root's
         files and in that of the overlays; an overlay goes in front of the first root file whose stretch is higher. One with
-        no string of its own goes with the overlay before it (with the next one, when it is the first)"""
+        no string of its own goes where its own variables lie (beside), or else with the overlay before it (with the next one, when it is the first)"""
         if s.huge and s.order:
             # (the linker's table of segments says it: hugedata.link_order)
             nxt = None; out = []
@@ -1783,6 +1807,12 @@ class Program(FarCode, HugeData):
         out = [None] * len(over); known = set()
         for m in ovs:
             nxt = next((r for r in roots if span[r][0] > span[m][0]), None); out[over[m]] = nxt; known.add(over[m])
+        if 'ownvars' in s.rules:
+            for k, nxt in s.beside(over, known, span, by, ovs).items(): out[k] = nxt; known.add(k); s.told.add(k)
+            # one that nothing places can lie anywhere between the overlays beside it: which file begins at a limit there is not shown
+            end = lambda k: span[at[k]][1] if at[k] in span else max(own[at[k]]); first = lambda k: span[at[k]][0] if at[k] in span else min(own[at[k]])
+            at = {k: m for m, k in over.items()}; own = {m: {v for v, ms in by.items() if ms == {m}} for m in over}
+            s.gaps = [(k, max((end(j) for j in known if j < k), default=-1), min((first(j) for j in known if j > k), default=s.lib_data)) for k in range(len(out)) if k not in known]
         # where a root file begins is where its segment does
         last = None
         for k in range(len(out)):
