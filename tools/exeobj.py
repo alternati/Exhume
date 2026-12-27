@@ -1641,6 +1641,8 @@ class Program(FarCode, HugeData):
             # the compiler has the offset of a far address of a function as one the loader resolves (location 5), and for that one, in an
             # overlaid file, the linker takes the entry in the stub: of the file's own functions only this tells it from a plain offset
             if stub and s.entries(m) and r.space == 'code' and t == (0, 1) and any(x.space == 'seg' and x.val == r.add and 0 < abs(x.at - r.at) < 16 for x in refs): loc = 5
+            # with -Y it has that for every far address of a function, of other files too, and for what the stack check compares with
+            if m.sw.get('Y') and (r.ip in s.checks and r.space == 'data' or r.space == 'code' and r.form == 'imm' and any(x.space == 'seg' and x.val == r.add and 0 < abs(x.at - r.at) < 16 for x in refs)): loc = 5
             fx[1][at] = (loc, True, fr, t); struct.pack_into('<H', text, at, held)
         for r in drefs:
             at = r.at - s.dg - m.data[0]; size = 4 if r.loc == 3 else 2

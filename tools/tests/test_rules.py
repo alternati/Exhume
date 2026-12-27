@@ -325,6 +325,23 @@ class Overlays(unittest.TestCase):
             ok, why = S.judge([p])[p]; self.assertTrue(ok, why)
         finally: shutil.rmtree(d, True)
 
+    def test_kinds_under_y(self):
+        """with -Y the offset half of a far function's address, and the stack check's variable, have another kind of fixup (location 5): the stage's object
+        has the compiler's, and without -Y the plain one"""
+        import exeobj, fixups
+        nf = 'static int near nf(int n) { int t[4]; t[n & 3] = n; return t[n & 3]; }'
+        for m, y in (('m', '-Y'), ('l', '-Y'), ('m', ''), ('l', '')):
+            d = tempfile.mkdtemp(prefix='rule')
+            try:
+                make(d, PROGS['cuts_near']._replace(files={'MAIN': (f'-O -N {y}'.strip(), nf + ' extern int more(int); int (*p)(int); int own(int n) { return n + nf(n); } int main(void) { p = own; if (p(2)) p = more; return p(3); }\n'), 'MORE': ('-O -N', 'int more(int n) { return n * 3; }\n')}, model=m))
+                Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse(); Q.write(); M = Q.mods[0]
+                def kinds(path):
+                    o = fixups.fixups(open(path, 'rb').read()); code = next(k for k, x in enumerate(o['segs']) if x and x[1] == 'CODE')
+                    return Counter((f['loc'], f['target'][0]) for f in o['fixups'] if f['seg'] == code and f['loc'] in (1, 5) and f['frame'] != (0, code) and not (f['target'][0] == 0 and f['target'][1] != code))
+                a, b = kinds(os.path.join(d, 'MAIN.OBJ')), kinds(os.path.join(d, 'o', 'objects', M.name + '.OBJ'))
+                with self.subTest((m, y)): self.assertEqual(bool(M.sw.get('Y')), bool(y)); self.assertEqual({k: n for k, n in a.items() if k[0] == 5}, {k: n for k, n in b.items() if k[0] == 5}); self.assertEqual(any(k[0] == 5 for k in b), bool(y))
+            finally: shutil.rmtree(d, True)
+
     def test_day(self):
         """the block has the day of the link: an EXE of another day links equal but for it, and that is said"""
         import exeobj, relink, ovlflat, struct
