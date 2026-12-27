@@ -5,6 +5,9 @@ one of its numbers (rulebook.py has them all).
     python3 tools/sieve.py objects --config TOML --out DIR [--truth DIR] [--trials DIR] VARIANT ...
     python3 tools/sieve.py compare BASE.json OTHER.json [...]
 
+    python3 tools/sieve.py programs LIST --out DIR [...]        all the programs of a list: sieverun.py says how
+    python3 tools/sieve.py clean [--cache DIR] [--days N]       removes from the cache what no run has used in N days
+
 `stage` runs the steps of exe2c.py and writes DIR/result.json: the functions that match, the files, the link, what
 objtruth.py counts against the true objects (--truth), and the time. The decompiler, the judge and TLINK are asked
 once for each question: their answers are kept in $SIEVE_CACHE by all that decides them (answers.py), with the
@@ -306,6 +309,7 @@ def compare(paths):
 
 def main(a):
     if a and a[0] == 'compare': return compare(a[1:])
+    if a and a[0] in ('programs', 'clean'): import sieverun; return sieverun.main(a)
     if not a or a[0] not in ('stage', 'objects'): sys.exit(__doc__)
     CACHE.append(answers.Cache(os.environ['SIEVE_CACHE'], bool(os.environ.get('SIEVE_FRESH')), os.environ.get('SIEVE_RUN') or f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}')); typeflow.settle = remembered(CACHE[0], typeflow.settle)
     what = a.pop(0); o = dict(config=None, out=None, truth=None, trials=None, without=[], set={}, closed=[], steps=[])

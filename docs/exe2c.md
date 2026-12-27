@@ -68,7 +68,25 @@ A trial has few compiles. A function exact under other switches than its file's 
 
 A class's static data member that a file declares and does not define is no public of that file: the compiler writes a common variable, and the linker gives it its place. The near ones lie end to end, with no alignment between them, in a segment of the linker's own behind the library's last `_BSS` and before `_BSSEND`; each far one has whole paragraphs of its own between DGROUP and the stack (in huge, behind the stack). The stage takes what lies there for common variables and gives them to the link in an object of their own, `COMMON.OBJ`, in the order of their places (`common`). One that a module of the library declares too would be laid a second time by the link: it gets an absolute name instead, as a file that defines the member would give it. The assembler's `COMM` gives the same record, and is laid the same. The EXE does not say which file declared one, nor how many lie in a place nothing refers to: such neighbours come out as one variable, at the same places.
 
-`--without RULE,...` leaves rules out, to measure them (`exeobj.RULES`). A rule stays only if it finds more and loses nothing. What the stage infers without a rule of its author's has a name in `tools/rulebook.py`, with the numbers in the code; `tools/sieve.py` measures a program with rules off or a number changed (its cache asks each question once, for all runs: `tools/answers.py` has what each answer is kept by), and `tools/tests/ruleprogs.py` has small invented programs where a rule has to act, or must not, with the ones where it is wrong today.
+`--without RULE,...` leaves rules out, to measure them (`exeobj.RULES`). A rule stays only if it finds more and loses nothing. What the stage infers without a rule of its author's has a name in `tools/rulebook.py`, with the numbers in the code; `tools/sieve.py` measures a program with rules off or a number changed (next section), and `tools/tests/ruleprogs.py` has small invented programs where a rule has to act, or must not, with the ones where it is wrong today.
+
+## Testing a change of the stage
+
+A change of the stage, the decompiler or the judge is tested on every program there is. `tools/sieve.py programs` does it at the price of what the change reaches:
+
+    python3 tools/sieve.py programs LIST.toml --out DIR --cache CACHE --processes 5        what has changed
+    python3 tools/sieve.py programs LIST.toml --out DIR --cache CACHE --processes 5 --full  everything, from nothing
+
+The list is a file of the project's: a `[[program]]` for each, with its configuration, and its true objects if there are any. The head of `tools/sieverun.py` has its fields and all the options.
+
+- **What is kept.** Each answer of the decompiler, the judge and the linker, under a key made of the question and of who answers: the code (without its comments), the compiler library, the headers, the linker, the emulator. `tools/answers.py` lists which of them each kind of question has. So a change of the judge asks the judge again and not the decompiler, and a change of a comment asks nobody. A program for which nothing has changed is not run at all: its result is taken from the run that has it, and the output and the summary name that run.
+- **What is asked all the same.** A key can only have what somebody thought of. So every run asks 300 of the kept answers again, chosen at random, and all those that changed in the run before, each from what the cache has of its question and nothing else. A fault that is in one of a hundred answers shows 19 times in 20. A single bad answer among N shows with a chance of 300/N, which the run prints. An answer that is another one makes the run fail.
+- **When a full run is needed.** After such a failure, and when `tools/answers.py` changes: the command then runs nothing and says so. A changed library, toolchain, decompiler, judge or stage needs none, and the run says that too.
+- **Order.** What changed in the last run, then the cheapest. A tool that fails, or a link that was equal and is not, stops the run (`--go-on`: not). Counts that change are printed and do not stop it. A run that stopped or failed says so, and leaves the next run no results; the answers it was given are kept.
+- **`DIR/summary.json`** has the commit, the hashes, the sample, and the counts of each program. What is not known is null. A program with `totals = true` in the list has only its totals there.
+- **The cache** is one directory for all runs. Several may write to it at a time, and one that is cut leaves no half answer. `tools/sieve.py clean --days N` removes what no run used in so many days.
+
+`tools/sieve.py stage` runs one program with the same cache.
 
 ## What to trust
 

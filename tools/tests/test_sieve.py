@@ -59,7 +59,7 @@ DECIDES = {                                                     # {what is chang
     'the cache': ('x/tools/answers.py', CODE, 'one whole judge link flow')}
 DOES_NOT = {
     'a comment of the judge': ('x/tools/verify.py', NOTE), 'a comment of the decompiler': ('dec/tools/cgen.py', NOTE), 'a comment of the cache': ('x/tools/answers.py', NOTE), 'the text of the profile': ('x/profiles/borland-tc101/compiler.md', 'more'),
-    'what the linker alone can read, for the others': ('tc/CL.LIB', b'\0'), 'a file no tool reads': ('tc/NOTES.TXT', 'notes'), 'a step of the stage that asks nobody': ('x/tools/linkparts.py', CODE),
+    'what the linker alone can read, for the others': ('tc/CL.LIB', b'\0'), 'a file no tool reads': ('tc/NOTES.TXT', 'notes'), 'a step of the stage that asks nobody': ('x/tools/linkparts.py', CODE), 'how a run goes': ('x/tools/sieverun.py', CODE),
     'how many work at once': ('p/exhume.toml', 'native_workers = 1\nsessions = 1\n')}
 
 
@@ -114,6 +114,17 @@ class Keys(unittest.TestCase):
         for a in (['build.py', src], ['match.py', src, '--no-build'], ['verify.py', src]):
             r = subprocess.run([sys.executable, '-X', 'importtime', os.path.join(T, a[0]), '--config', os.path.join(o, 'exhume.toml'), *a[1:]], env=self.c.env, capture_output=True, text=True); self.assertEqual(r.returncode, 0, r.stderr[-300:])
             got = {l.split('|')[-1].strip() for l in r.stderr.splitlines() if l.startswith('import time')}; mine = {n for n in got if os.path.exists(os.path.join(T, n + '.py'))}; self.assertGreater(len(mine), 2); self.assertEqual(mine - known, set())
+
+
+    def test_files_the_stage_reads(self):
+        """every file of Python that a run of the stage reads, in all its processes, is in a program's fingerprint"""
+        import sieverun
+        h, log = self.c.at('hook'), self.c.at('opened'); os.makedirs(h); open(os.path.join(h, 'sitecustomize.py'), 'w').write("import os, sys\nf = os.open(os.environ['OPENED'], os.O_WRONLY | os.O_APPEND | os.O_CREAT)\n"
+            "sys.addaudithook(lambda e, a: os.write(f, (str(a[0]) + '\\n').encode()) if e == 'open' and str(a[0]).endswith(('.py', '.pyc')) else None)\n")
+        self.c.run(PYTHONPATH=h, OPENED=log, SIEVE_CACHE=self.c.at('cache2')); T = self.c.at('x/tools'); C = answers.Cache(self.c.at('cache2')); P = self.c.at('x/profiles')
+        read = {re.sub(r'__pycache__/(\w+)\.[\w-]+\.pyc$', r'\1.py', l) for l in open(log).read().split('\n')}; mine = {os.path.normpath(p) for p in read if p.startswith(T) and '<' not in p}
+        known = set(answers.reached(C, *(os.path.join(T, os.path.relpath(p, TOOLS)) for p in sieverun.STAGE), leave=('sieverun',))); self.assertGreater(len(mine), 30); self.assertEqual(mine - known, set())
+        self.assertEqual({os.path.dirname(p) for p in read if p.startswith(P)}, {os.path.join(P, 'borland-tc101')})      # all of which is in the judge's part
 
 
 def key(what, path, more, kinds):
