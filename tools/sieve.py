@@ -7,9 +7,10 @@ one of its numbers (rulebook.py has them all).
 
 `stage` runs the steps of exe2c.py and writes DIR/result.json: the functions that match, the files, the link, what
 objtruth.py counts against the true objects (--truth), and the time. The decompiler, the judge and TLINK are asked
-once for each question: their answers are kept in $SIEVE_CACHE by the content of everything they are given, with the
-seconds each took the first time. A run with a rule off then costs what the rule changes. What a run takes from the
-cache is counted in result.json, and `time` has the seconds as if nothing had been there.
+once for each question: their answers are kept in $SIEVE_CACHE by all that decides them (answers.py), with the
+seconds each took the first time, for all the runs that name that directory. A run with a rule off then costs what the
+rule changes. What a run takes from the cache is counted in result.json, and `time` has the seconds as if nothing had
+been there. DIR/asked.json has every question, its key and the run its answer is from.
 
 `objects` runs the analysis alone for each VARIANT (`-`: nothing off; `cuts,pads`; `trial=80`; both kinds joined by
 `,`) and says which of its products are not the same: before the trials of the switches, and again with the trials of
@@ -18,47 +19,46 @@ a run of `stage` (--trials: its output). A rule that changes neither changes not
 `compare` prints what one result has and the other has not.
 
 --closed A,B: files of the true program whose functions are counted and not named."""
-import hashlib, json, os, pickle, shutil, sys, tempfile, time, zlib
+import contextlib, functools, json, os, pickle, random, shutil, sys, tempfile, time, tomllib
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here); sys.path.insert(1, os.path.join(here, 'tests'))
-import exe2c, exeobj, relink, typeflow
-try: import rulebook
-except ImportError: rulebook = None                             # the stage as it was before its rules had names
+import answers, config, exe2c, exeobj, rebuild, relink, rulebook, typeflow
+from answers import digest
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'link', 'report')
+CACHE = []                                                      # the one of this process
 
 
-# ---------------------------------------------------------------- the cache
-def digest(*parts):
-    h = hashlib.sha256()
-    for p in parts:
-        b = p if isinstance(p, bytes) else repr(p).encode(); h.update(b'%d:' % len(b)); h.update(b)
-    return h.hexdigest()
+# ---------------------------------------------------------------- how many work at once
+class Turn:
+    """one of the places of $SIEVE_TURNS (`N:DIRECTORY`): of all the processes of a run, over all its programs, N compute at a
+    time and the others wait. A place is a lock on a file, so one whose process dies is free. Without it nothing waits"""
+    def __init__(s): n, _, s.dir = os.environ.get('SIEVE_TURNS', '0:').partition(':'); s.n = int(n); s.f = None
+
+    def take(s):
+        if not s.n: return s
+        import fcntl
+        with open(os.path.join(s.dir, 'next'), 'w') as line:       # who is first here looks for a place: nobody passes by the others
+            fcntl.flock(line, fcntl.LOCK_EX)
+            while True:
+                for k in range(s.n):
+                    f = open(os.path.join(s.dir, str(k)), 'w')
+                    try: fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); s.f = f; return s
+                    except OSError: f.close()
+                time.sleep(0.01)
+
+    def give(s):
+        if s.f: s.f.close(); s.f = None
+
+    __enter__ = take
+    def __exit__(s, *x): s.give()
 
 
-class Cache:
-    def __init__(s, root): s.root = root; s.hits = s.asked = 0
-    def path(s, k): return os.path.join(s.root, k[:2], k)
-
-    def get(s, k):
-        s.asked += 1
-        try: v = pickle.loads(zlib.decompress(open(s.path(k), 'rb').read()))
-        except (OSError, EOFError, zlib.error): return None
-        s.hits += 1; return v
-
-    def put(s, k, v):
-        p = s.path(k); os.makedirs(os.path.dirname(p), exist_ok=True); fd, t = tempfile.mkstemp(dir=os.path.dirname(p))
-        with os.fdopen(fd, 'wb') as o: o.write(zlib.compress(pickle.dumps(v), 1))
-        os.replace(t, p)
+def _start(*a):
+    with Turn(): exe2c._start(*a)
 
 
-def untimed(d):
-    """an object without the times the compiler writes in it (the comments E9)"""
-    if d[:1] != b'\x80': return d
-    o = b''; i = 0
-    while i + 3 <= len(d):
-        n = int.from_bytes(d[i + 1:i + 3], 'little'); r = d[i:i + 3 + n]; i += 3 + n
-        o += r[:5] + b'TIME' + r[9:-1] if r[0] == 0x88 and r[4:5] == b'\xe9' else r
-    return o
+def _turned(run, job):
+    with Turn(): return run(job)
 
 
 def _both(job):
@@ -66,70 +66,106 @@ def _both(job):
     key, path, name, opts, budget = job; t0 = time.time(); blob = None
     try:
         r = exe2c._tool['d'].decompile(exe2c._object(path, opts, open(path, 'rb').read()), name, opts, budget)
-        out = dict(verdict=r.verdict, text=r.text, score=r.score, why=list(r.why or []), gotos=r.gotos, compiles=r.compiles); blob = pickle.dumps(r)
+        out = dict(verdict=r.verdict, text=r.text, score=r.score, why=list(r.why or []), gotos=r.gotos, compiles=r.compiles)
+        # (how long it took is no part of what a file is made from)
+        if hasattr(r, 'seconds'): r.seconds = 0
+        blob = pickle.dumps(r)
     except Exception as x: out = dict(verdict='INCOMPLETE', text='', score=None, why=[f'the decompiler stopped: {type(x).__name__}: {x}'], gotos=0, compiles=0)
     out['seconds'] = time.time() - t0; return key, (out, blob)
 
 
 # ---------------------------------------------------------------- the stage, asking the cache first
+def passing(kind, a):
+    """an answer that says what happened to the machine and not to the question: it is not kept"""
+    if kind == 'judge': return not a[0] and (a[1] == 'build: no object' or a[1].endswith('no output'))
+    if kind == 'link': return not a[0][1] and not any(x.endswith('.EXE') for x in a[1])
+    return any(x.startswith(('the decompiler stopped: MemoryError', 'the decompiler stopped: OSError')) for x in (a[0] if kind == 'one' else a)['why'])
+
+
 class Stage(exe2c.Stage):
-    def __init__(s, *a, cache, controls=True, **k):
-        super().__init__(*a, **k); s.cache = cache; s.spent = {}; s.jobs = {}; s.controls = controls; s.step = ''
-        s.who = digest(*(open(os.path.join(s.decompiler, 'tools', f), 'rb').read() for f in sorted(os.listdir(os.path.join(s.decompiler, 'tools'))) if f.endswith('.py')))
-        s.tlink = s.r.tlink; s.r.tlink = s.linked
+    """asked: [(what was asked, its key, the digest of the answer, the run it is from)]"""
+    def __init__(s, *a, cache, **k):
+        super().__init__(*a, **k); s.cache = cache; s.spent = {}; s.jobs = {}; s.step = ''; s.asked = []; s.seen = {}; s.main = Turn()
+        s.who = answers.Who(cache, s.cfg, s.decompiler, s.lib, s.include); s.tlink = s.r.tlink; s.r.tlink = s.linked; tool = s.r.tool
+        def held(*a, **k):                                      # (a tool the stage itself waits for works in the stage's place)
+            with contextlib.nullcontext() if s.main.f else Turn(): return tool(*a, **k)
+        s.r.tool = held
 
-    def given(s, path):
-        """an object file with its two lists"""
-        return open(path, 'rb').read(), *(open(f'{path[:-4]}.{x}').read() for x in ('strings', 'constants'))
+    def ask(s, kind, L, answer):
+        """{name: answer} of the questions L, {name: (what it is called, its key, the question)}. answer: {name: (answer, seconds)}
+        of those the cache has not"""
+        got = {n: s.cache.get(k) for n, (_, k, _) in L.items()}; left = [n for n in L if got[n] is None]; s.main.give()
+        try: new = answer(left) if left else {}
+        finally: s.main.take()
+        for n, (a, sec) in new.items(): got[n] = dict(answer=a, seconds=sec, run=s.cache.run) if passing(kind, a) else s.cache.put(L[n][1], kind, L[n][2], a, sec)
+        for n, e in got.items():
+            s.spent[s.step] = s.spent.get(s.step, 0) + e['seconds']; s.jobs[s.step] = s.jobs.get(s.step, 0) + 1
+            if not passing(kind, e['answer']): s.asked.append((f'{kind} {L[n][0]}', L[n][1], answers.told(kind, e['answer']), e['run']))
+        return {n: e['answer'] for n, e in got.items()}
 
-    def count(s, seconds, n=1): s.spent[s.step] = s.spent.get(s.step, 0) + seconds; s.jobs[s.step] = s.jobs.get(s.step, 0) + n
+    def kept(s, path, opts):
+        """the names in the cache of an object and its two lists. In huge the decompiler is not given the lists (exe2c._object)"""
+        k = path, '-mh' in opts
+        if k not in s.seen: s.seen[k] = tuple(s.cache.blob(open(p, 'rb').read()) if p else None for p in (path, *(None if k[1] else f'{path[:-4]}.{x}' for x in ('strings', 'constants'))))
+        return s.seen[k]
 
     def pool(s, jobs, run=exe2c._run):
-        if run is exe2c._join or not jobs: return super().pool(jobs, run)
-        whole = run is exe2c._whole; seen = {}
-        def key(j):
-            if j[1] not in seen: seen[j[1]] = digest(*s.given(j[1]))
-            if whole: return digest('whole', s.who, seen[j[1]], list(j[2]), j[3], *(x for n, b in sorted(j[4].items()) for x in (n, b or b'')), sorted(j[5].items()) if j[5] is not None else None)
-            return digest('one', s.who, seen[j[1]], j[2], list(j[3]), j[4])
-        K = {j[0]: key(j) for j in jobs}; got = {k: s.cache.get(c) for k, c in K.items()}; left = [j for j in jobs if got[j[0]] is None]
-        new = super().pool(left, exe2c._whole if whole else _both)
-        for k, v in new.items(): s.cache.put(K[k], v); got[k] = v
-        for v in got.values(): s.count((v if whole else v[0])['seconds'])
-        return got if whole else {k: v[1] if run is exe2c._alone else v[0] for k, v in got.items()}
+        by = {j[0]: j for j in jobs}; s.seen.clear()
+        if not jobs: return {}
+        if run is exe2c._join:
+            s.main.give()
+            try: return s.workers_of(run, jobs)
+            finally: s.main.take()
+        if run is exe2c._whole:
+            L = {n: (os.path.basename(j[1]), *answers.whole(s.cache, s.who, s.kept(j[1], j[2]), j[2], j[3], {f: b and s.cache.blob(b) for f, b in j[4].items()}, j[5])) for n, j in by.items()}
+            return s.ask('whole', L, lambda left: {n: (a, a['seconds']) for n, a in s.workers_of(exe2c._whole, [by[n] for n in left]).items()})
+        L = {n: (' '.join((j[2], *j[3], str(j[4]))), *answers.one(s.cache, s.who, s.kept(j[1], j[3]), j[2], j[3], j[4])) for n, j in by.items()}
+        got = s.ask('one', L, lambda left: {n: (a, a[0]['seconds']) for n, a in s.workers_of(_both, [by[n] for n in left]).items()})
+        return {n: a[1] if run is exe2c._alone else a[0] for n, a in got.items()}
+
+    def workers_of(s, run, jobs): return super().pool(jobs, functools.partial(_turned, run), _start)
 
     def judge(s, files, where=None):
-        same = digest(*(open(os.path.join(s.out, f), 'rb').read() for f in ('symbols.tsv', 'constants.tsv')), s.P.model, s.P.cfg.exe, sorted(s.P.given))
-        table = lambda p: os.path.join(s.out, 'targets', os.path.basename(p)[:-2] + '.tsv')
-        K = {p: digest('judge', same, open(p, 'rb').read(), *(open(os.path.join(s.out, 'targets', f), 'rb').read() for f in s.tables(p))) for p in files}
-        got = {p: s.cache.get(k) for p, k in K.items()}; left = [p for p in files if got[p] is None]; t0 = time.time(); new = super().judge(left, where); each = (time.time() - t0) / max(1, len(left))
-        for p, v in new.items(): got[p] = v, each; s.cache.put(K[p], got[p])
-        for v in got.values(): s.count(v[1])
-        return {p: v[0] for p, v in got.items()}
-
-    def tables(s, p):
-        n = os.path.basename(p)[:-2]; return sorted(f for f in os.listdir(os.path.join(s.out, 'targets')) if f.split('.')[0] == n)
+        if not files: return {}
+        raw = tomllib.load(open(s.r.dcfg_path, 'rb')); text = lambda p: open(p, 'rb').read().decode('latin1'); stem = lambda p: os.path.basename(p)[:-2]; T = os.path.join(s.out, 'targets')
+        exe, *tables = (s.cache.blob(open(p, 'rb').read()) for p in (raw['binary']['exe'], os.path.join(s.out, 'symbols.tsv'), os.path.join(s.out, 'constants.tsv')))
+        of = {}
+        for f in sorted(os.listdir(T)): of.setdefault(f.split('.')[0], []).append((f, text(os.path.join(T, f))))
+        L = {p: (stem(p), *answers.judged(s.cache, s.who, raw, exe, tables, s.P.far_code, stem(p), text(p), of[stem(p)])) for p in files}
+        def new(left):
+            t = time.time(); r = super(Stage, s).judge(left, where); t = (time.time() - t) / len(left); return {p: (answers.cleared(v, where or s.out), t) for p, v in r.items()}
+        return s.ask('judge', L, new)
 
     def linked(s, objs, outdir, name, libs, opts, overlaid=()):
-        # (the files that are overlaid are part of the link: nothing is added to the key of one that has none)
-        k = digest('tlink', [os.path.basename(o) for o in objs], *(untimed(open(o, 'rb').read()) for o in objs), name, list(libs), opts, s.P.model, *(['overlaid', sorted(overlaid)] if overlaid else [])); v = s.cache.get(k); os.makedirs(outdir, exist_ok=True)
-        if v is None:
-            t0 = time.time(); r = s.tlink(objs, outdir, name, libs, opts, overlaid); f = {x: open(os.path.join(outdir, x), 'rb').read() for x in (name + '.EXE', name + '.MAP') if os.path.exists(os.path.join(outdir, x))}
-            v = r, f, time.time() - t0
-            if f or r[1]: s.cache.put(k, v)
-        for x, b in v[1].items(): open(os.path.join(outdir, x), 'wb').write(b)
-        s.count(v[2]); return v[0]
+        q = answers.link(s.cache, s.who, [(os.path.basename(o), s.cache.blob(answers.untimed(open(o, 'rb').read()))) for o in objs], name, [(x, answers.content(s.r.lib_file(x))) for x in libs], opts, overlaid)
+        def new(left):
+            t = time.time()
+            with Turn(): r = s.tlink(objs, outdir, name, libs, opts, overlaid)
+            return {0: ((r, answers.linked(outdir, name)), time.time() - t)}
+        r, F = s.ask('link', {0: (name, *q)}, new)[0]; os.makedirs(outdir, exist_ok=True)
+        for x, b in F.items(): open(os.path.join(outdir, x), 'wb').write(b)
+        return r
 
 
 def closed_spans(truth, names):
     """the code of those files of the true program, from the linker's map"""
+    if not truth or not names: return []
     import objtruth
-    return [(a, b) for a, b, n in objtruth.true_program(truth)['spans'] if n in names] if truth and names else []
+    return [(a, b) for a, b, n in objtruth.true_program(truth)['spans'] if n in names]
+
+
+def placed(path, d):
+    """a copy of a configuration in d, where the stage writes: its own paths are from where it was"""
+    c = config.Config(path); raw = json.loads(json.dumps(c.raw)); at = lambda t, k: t.__setitem__(k, os.path.normpath(os.path.join(c.root, os.path.expanduser(t[k])))) if t.get(k) else None
+    for t, k in (('binary', 'exe'), ('binary', 'listing'), ('toolchain', 'home'), ('exe2c', 'decompiler')): at(raw.get(t, {}), k)
+    raw.setdefault('project', {})['root'] = '.'; raw['toolchain']['stage'] = [os.path.normpath(os.path.join(c.root, x)) for x in raw['toolchain'].get('stage', [])]
+    p = os.path.join(d, 'exhume.toml'); open(p, 'w').write(rebuild.toml_dump(raw)); return p
 
 
 def stage(o):
-    out = o['out']; shutil.rmtree(out, ignore_errors=True); os.makedirs(out); config = os.path.join(out, 'exhume.toml'); shutil.copy(o['config'], config)
-    keep = set_up(o); rules = tuple(r for r in exeobj.RULES if r not in o['without']); cache = Cache(os.environ['SIEVE_CACHE'])
-    S = Stage(config, True, rules, cache=cache)
+    out = o['out']; shutil.rmtree(out, ignore_errors=True); os.makedirs(out); conf = placed(o['config'], out)
+    keep = set_up(o); rules = tuple(r for r in exeobj.RULES if r not in o['without']); cache = CACHE[0]
+    S = Stage(conf, True, rules, cache=cache); S.main.take()
     if not o.get('controls'): relink.faults = lambda P, files: ()
     res = dict(without=sorted(o['without']), set=o['set'], steps={}, failed=None); t0 = time.time()
     for x in o['steps'] or STEPS:
@@ -138,18 +174,20 @@ def stage(o):
         except (Exception, SystemExit) as e:
             import traceback; traceback.print_exc(); res['failed'] = f'{x}: {type(e).__name__}: {e}'[:300]; break
         res['steps'][x] = round(time.time() - t, 1)
-    res.update(wall=round(time.time() - t0, 1), time={k: round(v, 1) for k, v in S.spent.items()}, jobs=S.jobs, asked=cache.asked, hits=cache.hits)
+    res.update(wall=round(time.time() - t0, 1), time={k: round(v, 1) for k, v in S.spent.items()}, jobs=S.jobs, asked=cache.asked, hits=cache.hits, damaged=cache.damaged, differ=cache.differ, flows=cache.flows, settled=cache.settled, run=cache.run)
     hidden = closed_spans(o['truth'], o['closed']); inside = lambda a: any(x <= a < y for x, y in hidden); J = lambda f: json.load(open(os.path.join(S.out, f))) if os.path.exists(os.path.join(S.out, f)) else None
     F = J('exe2c.json')
     if F:
-        ok = [f for f in F if f.get('match')]; res.update(functions=len(F), match=len(ok), doubtful=sum(bool(f.get('doubtful')) for f in ok), closed_match=sum(inside(f['start']) for f in ok))
+        ok = [f for f in F if f.get('match')]; res.update(functions=len(F), match=len(ok), doubtful=sum(bool(f.get('doubtful')) for f in ok), closed_match=sum(inside(f['start']) for f in ok), compiles=sum(f['compiles'] for f in F))
         res['matching'] = {f'{f["start"]:05X}': bool(f.get('doubtful')) for f in ok if not inside(f['start'])}
     W = J('files.json')
     if W: res['files'] = {e['name']: [e['whole'], e['exe'], e['bytes'] + e['data']] for e in W}; res['equal'] = sum(e['exe'] == 'equal' for e in W)
     L = J('link.json')
     if L: c = L['compare']; res['link'] = dict(equal=bool(c and c['equal']), differ=sum(c['differ'].values()) if c else None, errors=L['errors'][:3], C=sum(L['bytes']['C'][:2]), copied=sum(L['bytes'][k][0] + L['bytes'][k][1] for k in ('copied', 'between')), relocations=c and c['relocations'], header=c and c['header'], controls=L['controls'], **({'whole': c['whole'], 'stamp': c.get('stamp')} if c and c.get('whole') else {}))
     if o['truth'] and os.path.exists(os.path.join(S.out, 'data.tsv')): import objtruth; res['truth'] = dict(objtruth.compare(S.out, o['truth'])[0])
-    json.dump(res, open(os.path.join(out, 'result.json'), 'w'), indent=1)
+    text = lambda d: [(f, open(os.path.join(S.out, d, f), 'rb').read()) for f in sorted(os.listdir(os.path.join(S.out, d))) if f.endswith('.C')] if os.path.isdir(os.path.join(S.out, d)) else []
+    res['texts'] = {d: digest(*(x for f in text(d) for x in f)) if text(d) else None for d in ('src', 'files')}
+    json.dump(S.asked, open(os.path.join(out, 'asked.json'), 'w')); json.dump(res, open(os.path.join(out, 'result.json'), 'w'), indent=1)
     if not o.get('keep'):                                      # what a comparison does not need
         for d in ('obj', 'link', 'control', 'files', 'headers', 'map', 'targets', 'src'): shutil.rmtree(os.path.join(S.out, d), ignore_errors=True)
     print(line(res))
@@ -163,7 +201,6 @@ def line(r):
 # ---------------------------------------------------------------- the analysis alone
 def set_up(o):
     """the numbers of --set; what they were"""
-    if not rulebook: return {}
     old = dict(rulebook.N)
     for k, v in o['set'].items():
         if k not in rulebook.N: sys.exit(f'sieve: no number {k}')
@@ -186,20 +223,35 @@ class Told:
 
 
 def remembered(cache, settle):
+    """typeflow.settle, asked once. $SIEVE_FLOWS (`SEED:SHARE`): that share of what the cache answers is asked again and compared"""
+    who = answers.Who(cache, None, None, None); seed, _, share = os.environ.get('SIEVE_FLOWS', '0:0').rpartition(':'); chance = random.Random(seed)
+    ref = lambda r: tuple(getattr(r, k) for k in r.__slots__)
+    def new(P): t = time.time(); settle(P); return ([ref(r) for r in P.refs], P.doubts, P.flow.words(), any('near' in P.flow.why(n) for n in P.flow.nodes())), time.time() - t
     def asked(P):
-        f = lambda f: (f.start, f.end, f.code_end, f.pascal, f.framed, f.fn and (sorted(f.fn.tables.items()), sorted(f.fn.tabat.items()), sorted(f.fn.search.items())))
-        ref = lambda r: tuple(getattr(r, k) for k in r.__slots__)
-        k = digest('flow', hashlib.sha256(b''.join(open(os.path.join(here, x), 'rb').read() for x in ('typeflow.py', 'cfunc.py', 'farcode.py'))).hexdigest(), P.image, P.model, [ref(r) for r in P.refs], P.doubts, [f(x) for x in P.fns], sorted(P.lib.items()), sorted(P.libdata.items()), P.ranges, sorted(P.proto.items()), sorted(P.gives.items()),
-                   sorted(P.rel.items()), P.dg, P.c0_data, P.lib_data, P.bss_start, P.lib_bss, P.bss_end, P.text_end, getattr(P, 'segments', None), sorted(P.far_vars), [r for r in rulebook.FLOW if r in P.rules], [rulebook.N[r] for r in rulebook.FLOW if r in rulebook.N], [rulebook.N[x] for x in ('text_long', 'text_share')])
-        v = cache.get(k)
-        if v is None:
-            t = time.time(); settle(P); v = [ref(r) for r in P.refs], P.doubts, P.flow.words(), any('near' in P.flow.why(n) for n in P.flow.nodes()), time.time() - t; cache.put(k, v)
-        P.refs = []
+        k = who.key('flow', *flow_question(P)); e = cache.get(k); again = e and chance.random() < float(share)
+        if e is None or again:
+            v, t = new(P); cache.settled += 1
+            if again: cache.flows.append((k, answers.same('flow', e['answer'], v)))
+            else: cache.put(k, 'flow', None, v, t)
+            return
+        v = e['answer']; P.refs = []
         for x in v[0]:
             r = exeobj.Ref.__new__(exeobj.Ref); P.refs.append(r)
             for n, y in zip(r.__slots__, x): setattr(r, n, y)
         P.doubts[:] = v[1]; P.flow = Told(*v[2:4])
     return asked
+
+
+# what typeflow.settle reads of a Program besides what flow_question() takes apart, and what follows from the rest: test_sieve.py looks
+# at what it does read. (based, dpara, stack_at: huge changes the instructions themselves, by these)
+FLOW_READS = ('model', 'doubts', 'ranges', 'dg', 'c0_data', 'lib_data', 'bss_start', 'lib_bss', 'bss_end', 'text_end', 'segments', 'stack_at', 'held_data', 'huge', 'far_code', 'far_data', 'args')
+FLOW_SORTED = ('lib', 'libdata', 'proto', 'gives', 'rel', 'dpara')
+
+
+def flow_question(P):
+    f = lambda f: (f.start, f.end, f.code_end, f.pascal, f.framed, f.fn and (sorted(f.fn.tables.items()), sorted(f.fn.tabat.items()), sorted(f.fn.search.items())))
+    return (P.image, [tuple(getattr(r, k) for k in r.__slots__) for r in P.refs], [f(x) for x in P.fns], *(getattr(P, x, None) for x in FLOW_READS), *(sorted(getattr(P, x, {}).items()) for x in FLOW_SORTED), sorted(P.far_vars), sorted(getattr(P, 'based', ())),
+            [r for r in rulebook.FLOW if r in P.rules], [rulebook.N[r] for r in rulebook.FLOW if r in rulebook.N], [rulebook.N[x] for x in ('text_long', 'text_share')])
 
 
 def products(P):
@@ -219,9 +271,9 @@ def variant(text):
 
 def analysed(o, text):
     """{'first': products, 'trials': products with the trials of a finished run, 'truth': counts, 'time'}"""
-    off, num = variant(text); keep = set_up(dict(set=num)); t0 = time.time(); d = tempfile.mkdtemp(prefix='sieve'); config = os.path.join(d, 'exhume.toml'); shutil.copy(o['config'], config)
+    off, num = variant(text); keep = set_up(dict(set=num)); t0 = time.time(); d = tempfile.mkdtemp(prefix='sieve'); conf = placed(o['config'], d)
     try:
-        P = exeobj.Program(config, os.path.join(d, 'rec'), True, tuple(r for r in exeobj.RULES if r not in off)).analyse(); P.write(); r = dict(first=products(P), time=round(time.time() - t0, 2))
+        P = exeobj.Program(conf, os.path.join(d, 'rec'), True, tuple(r for r in exeobj.RULES if r not in off)).analyse(); P.write(); r = dict(first=products(P), time=round(time.time() - t0, 2))
         t = o.get('trials') and os.path.join(o['trials'], 'trial.json')
         if t and os.path.exists(t):
             P.trial = {int(a, 16): {tuple(x == '+' for x in c): v for c, v in q.items()} for a, q in json.load(open(t)).items()}; f = os.path.join(o['trials'], 'firm.json')
@@ -231,7 +283,7 @@ def analysed(o, text):
     except (Exception, SystemExit) as x: return dict(failed=f'{type(x).__name__}: {x}'[:300])
     finally:
         shutil.rmtree(d, True)
-        if rulebook: rulebook.N.update(keep); own()
+        rulebook.N.update(keep); own()
 
 
 def objects(o):
@@ -253,9 +305,9 @@ def compare(paths):
 
 
 def main(a):
-    if rulebook and not os.environ.get('SIEVE_PLAIN'): typeflow.settle = remembered(Cache(os.environ['SIEVE_CACHE']), typeflow.settle)
     if a and a[0] == 'compare': return compare(a[1:])
     if not a or a[0] not in ('stage', 'objects'): sys.exit(__doc__)
+    CACHE.append(answers.Cache(os.environ['SIEVE_CACHE'], bool(os.environ.get('SIEVE_FRESH')), os.environ.get('SIEVE_RUN') or f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}')); typeflow.settle = remembered(CACHE[0], typeflow.settle)
     what = a.pop(0); o = dict(config=None, out=None, truth=None, trials=None, without=[], set={}, closed=[], steps=[])
     while a:
         x = a.pop(0)

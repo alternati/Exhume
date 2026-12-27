@@ -138,13 +138,13 @@ class Stage:
         r = subprocess.run(['git', '-C', s.decompiler, 'rev-parse', 'HEAD'], capture_output=True, text=True)
         return r.stdout.strip() or 'unknown'
 
-    def pool(s, jobs, run=_run):
+    def pool(s, jobs, run=_run, start=_start):
         """{key: result}, in parallel; big functions first so that no long one is left for the end"""
         if not jobs: return {}
         # no object is a mistake of the caller's, not something the decompiler says of the function
         gone = sorted({j[1] for j in jobs if isinstance(j[1], str) and not os.path.exists(j[1])})
         if gone: raise FileNotFoundError('not written: ' + ' '.join(gone))
-        with cf.ProcessPoolExecutor(s.workers, mp_context=mp.get_context('spawn'), initializer=_start, initargs=(s.decompiler, s.lib, s.include)) as ex:
+        with cf.ProcessPoolExecutor(min(s.workers, len(jobs)), mp_context=mp.get_context('spawn'), initializer=start, initargs=(s.decompiler, s.lib, s.include)) as ex:
             return dict(ex.map(run, jobs))
 
     # ---------------------------------------------------------------- objects, switches
@@ -389,7 +389,7 @@ class Stage:
             v = s.r.tool('verify.py', p, check=False)
             if v.returncode or 'fixups and data verified' not in v.stdout: return p, (False, 'verify: ' + last(v.stdout + v.stderr, 3))
             return p, (True, ' / '.join(x for x in v.stdout.splitlines() if x.startswith('DOUBTFUL')))
-        with cf.ThreadPoolExecutor(os.cpu_count() or 2) as ex: return dict(ex.map(one, files))
+        with cf.ThreadPoolExecutor(s.workers) as ex: return dict(ex.map(one, files))
 
     def between(s, a):
         """(address, bytes) of the data between the initial values function a copies and its strings"""
