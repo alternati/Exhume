@@ -44,7 +44,7 @@ class Runs(unittest.TestCase):
         code, b = self.go(); self.assertEqual((code, b['mode'], b['why'], self.ran, [p['reused_from'] for p in b['programs']]), (0, 'incremental', None, [], [a['run']] * 4)); self.assertIn(f'a: taken from run {a["run"]}', self.said)
         self.assertEqual([p['exact'] for p in a['programs']], [p['exact'] for p in b['programs']]); self.go(only=['a']); self.assertEqual(self.ran, [])
         # another EXE is another question, and only of that program
-        add(self.at('c/P.EXE'), b'1'); self.go(); self.assertEqual(self.ran, ['c']); self.go(full=True); self.assertEqual(self.ran, ['b', 'c', 'a', 'd'])
+        add(self.at('c/P.EXE'), b'1'); self.go(); self.assertEqual(self.ran, ['c']); add(self.at('lib'), 'y = 1\n'); self.go(full=True); self.assertEqual(self.ran, ['b', 'c', 'a', 'd']); self.assertNotIn('no full run', self.said)
 
     def test_a_result_stands_for_its_parts(self):
         self.go()

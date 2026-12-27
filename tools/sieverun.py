@@ -19,10 +19,11 @@ A program whose fingerprint (the stage's code, the decompiler, the library, the 
 EXE) already has a result is not run again: the result is taken, and from which run is said. The others run with the cache of
 answers.py, which asks what the change reaches. What changed in the last run goes first, then the cheapest.
 
-Then a sample of the answers that came from the cache, N of them at random (300: enough to see, 19 times in 20, a fault that is in one of a hundred), and all that changed in the run before, is asked
-again. An answer that is another one makes the run fail, and the next has to be --full. Such a run takes nothing from the cache
-of before, and says which answers there were other than its own. It is needed too when answers.py has changed, and never for the
-library, the toolchain, the decompiler, the judge or the stage: each is in the key of what it decides, and the run says so.
+Then a sample of the answers that came from the cache is asked again: N of them at random (300: enough to see, 19 times in 20, a
+fault that is in one of a hundred), and all that changed in the run before. An answer that is another one makes the run fail, and
+the next has to be --full. Such a run takes nothing from the cache of before, and says which answers there were other than its
+own. It is needed too when answers.py has changed, and never for the library, the toolchain, the decompiler, the judge or the
+stage: each is in the key of what it decides, and the run says so.
 
 A tool that fails, or a link that was equal in the last run and is not, stops the run; with --go-on it goes to the end. A run
 that stopped or failed leaves no results for the next to take. DIR/summary.json has all of it. The exit code is 0, or 1 for such a run, or
@@ -197,7 +198,7 @@ def runs(path, o):
     say(f'run {cache.run}: {S["mode"]}' + (f' ({S["why"]})' if S['why'] else '') + f', {len(L)} programs, {o["processes"]} processes')
     if why and not o['full']:
         S.update(needs_full=why, stopped='a full run is needed'); say(f'a full run is needed: {why}. Nothing was run: --full'); return end(2)
-    for k in moved: say(f'the {k} changed: no full run is needed for it, ' + ('a program is run again for it, and an answer is asked again only where its own question is another' if k == 'stage' else 'it is in the key of every answer it decides, and those are asked again'))
+    for k in () if o['full'] else moved: say(f'the {k} changed: no full run is needed for it, ' + ('a program is run again for it, and an answer is asked again only where its own question is another' if k == 'stage' else 'it is in the key of every answer it decides, and those are asked again'))
     was = {p.name: kept.get('last', p.id) for p in L}; have = {} if o['full'] else {p.name: kept.get('results', p.fingerprint) for p in L}; R = {}; T = {}; done = {}
     def tell(p, r, asked, frm=None):
         R[p.name] = r; T[p.name] = asked; w = was[p.name]; e = done[p.name] = summed(p, r, w and w['result'], frm); L_ = r.get('link') or {}
