@@ -237,6 +237,18 @@ class Overlays(unittest.TestCase):
                 with self.subTest(p.name if hasattr(p, 'name') else n): t = open(os.path.join(d, 'o', 'overlays.tsv')).read(); self.assertEqual(len(Q.order_open), abs(n)); self.assertEqual((t.count('linked first'), t.count('nothing says where it was linked')), (max(n, 0), max(-n, 0)))
             finally: shutil.rmtree(d, True)
 
+    def test_check_under_y(self):
+        """with -N and -Y the stack check names __stklen by another location in the object: the judge takes it as the same word"""
+        import exe2c
+        d = tempfile.mkdtemp(prefix='rule')
+        try:
+            make(d, PROGS['marked_acts_check_l']); S = exe2c.Stage(os.path.join(d, 'exhume.toml')); S.step_objects(); P = S.P; m = next(m for m in P.mods if len(m.fns) == 2); f = m.fns[0]
+            self.assertTrue(f.fn.marked and f.fn.stkchk and m.sw['Y'] and m.sw['N']); k = next(r.val for r in P.refs if r.fn == f.start and r.space == 'data' and P.user_data(r.val))
+            t = f'extern int g_{k:04X};\nint near {f.name[1:]}(int n)\n{{\n    int t[4]; t[n & 3] = g_{k:04X}; return t[n & 3] + n;\n}}\n'
+            e = dict(name=f.name, start=f.start, end=f.end, module=m.name, opts=' '.join(S.opts({**m.sw, 'O': True})), stem=f'F{f.start:04X}', note='', verdict='EXACT'); p = S.source(e, t, 'src')
+            ok, why = S.judge([p])[p]; self.assertTrue(ok, why)
+        finally: shutil.rmtree(d, True)
+
     def test_day(self):
         """the block has the day of the link: an EXE of another day links equal but for it, and that is said"""
         import exeobj, relink, ovlflat, struct

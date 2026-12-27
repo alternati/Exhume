@@ -604,11 +604,12 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                 para = word(exe, segtab + 8 * n)
                 disp = struct.unpack_from('<h', exe, base + at)[0]
                 note_body(name, n, (org + at + 2 + disp) & 0xFFFF, at, (add,))
-            elif (loc == 1 and f['frame'] == (5, None) and f['rel'] and base < mzend
+            elif (loc in (1, 5) and f['frame'] == (5, None) and f['rel'] and base < mzend
                     and segtab is None and ds_memory_operand(exe, base, rows, at)):
                 # small and compact model (no overlays): a variable read or written through
                 # DS whose fixup names the target's own segment as frame, as Turbo C's stack
-                # check does for __stklen (`cmp ds:[__stklen],sp`). The operand goes through
+                # check does for __stklen (`cmp ds:[__stklen],sp`; with -Y its location is 5, the
+                # loader's offset, for 1: the same word). The operand goes through
                 # DS, so the variable is near data in DGROUP; the offset is from its segment's
                 # start, which is DGROUP's when that segment is _DATA (C0's _DATA opens DGROUP,
                 # DS:0). A wrong name or address still shows against symbols.tsv.

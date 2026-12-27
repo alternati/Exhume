@@ -691,6 +691,7 @@ MARK = {'over': one(NEARS + 'int g(int n) { puts("ov"); return one(n) + pas(n, k
         'registers': one('static char *near find(char *p, int c) { while (*p && *p != c) p++; return p; } static long near sum(int *p, int n) { long t = 0; while (n--) t += *p++; return t; } int t[4] = { 1, 2 }; int g(int n) { return *find("some text", n) + (int)sum(t, k); }'),
         'noend': one('static void near spin(int *p) { int i = k; for (;;) { *p += i++; puts("round"); } } int g(int n) { if (n) spin(&n); return n; }'),              # its exit is there, and nothing comes to it
         'root': {'MAIN': ('-O -Y', PUTS + 'int k = 2; int g(int); int h(int); int main(void) { puts("root"); return g(k) + h(k); }\n'), 'USER': ('-O -Y', 'extern int k; ' + NEARS + 'int h(int n) { return one(n) + pas(n, 1); }\n'), 'OVER': ('-O -Yo', PUTS + 'extern int k; int g(int n) { puts("ov"); return n * k; }\n')}}
+MARK['check'] = dict(MARK['over'], OVER=('-O -Yo -N', 'extern int k; static int near nf(int n) { int t[4]; t[n & 3] = k; return t[n & 3] + n; } int g(int n) { return nf(n) - k; }\n'))
 for m in 'lmh':
     for n, f in MARK.items(): P('marked', 'acts', f, model=m, libs=('OVERLAY.LIB',), equal=True, name=f'{n}_{m}')
     P('marked', 'near', {n: (o.replace('-Yo', '-Y'), c) for n, (o, c) in MARK['over'].items()}, model=m, equal=True, name=f'nooverlay_{m}')         # -Y and no overlay
