@@ -150,6 +150,17 @@ class Questions(unittest.TestCase):
         self.assertEqual(a[1], b[1]); self.assertTrue(answers.same('one', a, b)); self.assertNotEqual(pickle.loads(a[1]).text, '')
         self.assertFalse(answers.same('one', a, (dict(b[0], text='int g;'), b[1])))
 
+    def test_order_of_a_set(self):
+        """a packed result is the same whatever the order its sets were written in, and is another with another member, or in another order of a list"""
+        code = "import pickle, sys, types\nm = types.ModuleType('cgen'); sys.modules['cgen'] = m\nclass Struct: pass\nStruct.__module__ = 'cgen'; m.Struct = Struct\nr = Struct(); r.used = set(sys.argv[1].split()); r.list = [r, 'a', {'k': frozenset(sys.argv[1].split())}, sys.argv[2:]]\nsys.stdout.buffer.write(pickle.dumps(r))"
+        def packed(seed, *a): return subprocess.run([sys.executable, '-c', code, *a], env=dict(os.environ, PYTHONHASHSEED=str(seed)), capture_output=True, check=True).stdout
+        a = [packed(k, 'one two three four five six', 'x', 'y') for k in (1, 2, 3)]; self.assertGreater(len(set(a)), 1); self.assertEqual(len(set(map(answers.meaning, a))), 1); one = dict(verdict='EXACT', seconds=1)
+        self.assertTrue(answers.same('one', (one, a[0]), (one, a[1]))); self.assertNotEqual(answers.meaning(a[0]), answers.meaning(packed(1, 'one two three four five', 'x', 'y'))); self.assertNotEqual(answers.meaning(a[0]), answers.meaning(packed(1, 'one two three four five six', 'y', 'x')))
+        with tempfile.TemporaryDirectory() as d:
+            c = answers.Cache(d); w = types.SimpleNamespace(key=lambda *q: answers.digest(*q)); K = [answers.whole(c, w, ('o', None, None), ['-mh'], 9, {'_f': b, '_g': None}, None) for b in a[:2]]; self.assertEqual(K[0][0], K[1][0]); self.assertEqual(c.input(K[1][1][5][0][1]), a[1])
+            # the order of a file's functions, and of its new names, is the decompiler's to go by
+            of = lambda F, N: answers.whole(c, w, ('o', None, None), ['-mh'], 9, dict(F), dict(N)); F, N = [('_main', a[0]), ('_f', a[1])], [('_x', '_p'), ('_a', '_q')]; k, q = of(F, N); self.assertEqual((list(dict(q[5])), list(q[6])), (['_main', '_f'], N)); self.assertEqual(len({k, of(F[::-1], N)[0], of(F, N[::-1])[0]}), 3)
+
     def test_places_in_memory(self):
         """a text with an object of Python in it is the same in every process"""
         import exe2c

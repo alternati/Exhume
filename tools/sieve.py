@@ -103,7 +103,7 @@ class Stage(exe2c.Stage):
         for n, (a, sec) in new.items(): got[n] = dict(answer=a, seconds=sec, run=s.cache.run) if passing(kind, a) else s.cache.put(L[n][1], kind, L[n][2], a, sec)
         for n, e in got.items():
             s.spent[s.step] = s.spent.get(s.step, 0) + e['seconds']; s.jobs[s.step] = s.jobs.get(s.step, 0) + 1
-            if not passing(kind, e['answer']): s.asked.append((f'{kind} {L[n][0]}', L[n][1], answers.told(kind, e['answer']), e['run']))
+            if not passing(kind, e['answer']): s.asked.append((f'{kind} {L[n][0]}', L[n][1], e['told'], e['run']))
         return {n: e['answer'] for n, e in got.items()}
 
     def kept(s, path, opts):
@@ -120,7 +120,7 @@ class Stage(exe2c.Stage):
             try: return s.workers_of(run, jobs)
             finally: s.main.take()
         if run is exe2c._whole:
-            L = {n: (os.path.basename(j[1]), *answers.whole(s.cache, s.who, s.kept(j[1], j[2]), j[2], j[3], {f: b and s.cache.blob(b) for f, b in j[4].items()}, j[5])) for n, j in by.items()}
+            L = {n: (os.path.basename(j[1]), *answers.whole(s.cache, s.who, s.kept(j[1], j[2]), j[2], j[3], j[4], j[5])) for n, j in by.items()}
             return s.ask('whole', L, lambda left: {n: (a, a['seconds']) for n, a in s.workers_of(exe2c._whole, [by[n] for n in left]).items()})
         L = {n: (' '.join((j[2], *j[3], str(j[4]))), *answers.one(s.cache, s.who, s.kept(j[1], j[3]), j[2], j[3], j[4])) for n, j in by.items()}
         got = s.ask('one', L, lambda left: {n: (a, a[0]['seconds']) for n, a in s.workers_of(_both, [by[n] for n in left]).items()})

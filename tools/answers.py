@@ -25,7 +25,7 @@ An entry has the question too, so that any answer can be asked again by itself (
 input that the question lacks shows as another answer. Large inputs are kept once each, by their content. Several programs may
 write at a time: an entry is written beside its place and moved there. One cut in the middle, or damaged, does not have the
 digest it begins with, and is asked again."""
-import ast, hashlib, json, os, pickle, shutil, sys, tempfile, time, types, zlib
+import ast, hashlib, io, json, os, pickle, shutil, sys, tempfile, time, types, zlib
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 
 USES = dict(one=('python', 'decompiler', 'library', 'headers'), whole=('python', 'decompiler', 'library', 'headers'),
@@ -86,7 +86,7 @@ class Cache:
         b = s.read(s.path(k)); return pickle.loads(zlib.decompress(b)) if b is not None else None
 
     def get(s, k):
-        """the entry of a key: {kind, question, answer, seconds, run, was}, or None"""
+        """the entry of a key: {kind, question, answer, seconds, run, told: the digest of what the answer says}, or None"""
         s.asked += 1; e = s.entry(k)
         if e is None or s.fresh and e['run'] != s.run: return None
         s.hits += 1; return e
@@ -95,7 +95,7 @@ class Cache:
         """keeps an answer; one that a run from nothing finds other than it was kept is noted"""
         was = s.entry(k) if s.fresh else None
         if was and was['run'] != s.run and not same(kind, was['answer'], answer): s.differ.append((kind, k))
-        e = dict(kind=kind, question=question, answer=answer, seconds=seconds, run=s.run); s.write(s.path(k), zlib.compress(pickle.dumps(e), 1)); return e
+        e = dict(kind=kind, question=question, answer=answer, seconds=seconds, run=s.run, told=told(kind, answer)); s.write(s.path(k), zlib.compress(pickle.dumps(e), 1)); return e
 
     def blob(s, b):
         """keeps a large input once; the name it has in a question"""
@@ -235,8 +235,9 @@ def one(cache, who, obj, name, opts, budget):
 
 
 def whole(cache, who, obj, opts, budget, funcs, names):
-    """funcs: {name: the function's own result, a blob or None}"""
-    q = (*obj, tuple(opts), budget, tuple(sorted(funcs.items())), None if names is None else tuple(sorted(names.items()))); return who.key('whole', q), q
+    """funcs: {name: the function's own result, packed, or None}. The key has what each means, and the question has it as it is; both have their
+    order, which the decompiler goes by"""
+    q = lambda of: (*obj, tuple(opts), budget, tuple((n, b and of(b)) for n, b in funcs.items()), None if names is None else tuple(names.items())); return who.key('whole', q(meaning)), q(cache.blob)
 
 
 def judged(cache, who, raw, exe, tables, far, stem, text, targets):
@@ -249,9 +250,39 @@ def link(cache, who, objs, name, libs, opts, overlaid):
     q = (tuple(objs), name, tuple(libs), opts, tuple(sorted(overlaid))); return who.key('link', q), q
 
 
+class _Any:
+    """an object of the decompiler's, whose classes are not loaded here: what it was made with, and its state"""
+    def __new__(cls, *a, **k): s = object.__new__(cls); s.__dict__['made'] = a, k; return s
+    def __init__(s, *a, **k): pass
+    def __setstate__(s, state): s.__dict__['state'] = state
+
+
+class _Reader(pickle.Unpickler):
+    def find_class(s, module, name): return super().find_class(module, name) if module.split('.')[0] in sys.stdlib_module_names else type(name, (_Any,), {'__module__': module})
+
+
+def meaning(b):
+    """a digest of what a packed result has in it. Its bytes are not that: a set is written in an order that is another in each process"""
+    done = {}; on = set()
+    def tell(v):
+        if isinstance(v, (str, bytes, int, float, complex, type(None))): return repr(v)
+        k = id(v)
+        if k in on: return '...'                                # an object that leads to itself
+        if k not in done:
+            on.add(k)
+            if isinstance(v, (set, frozenset)): x = sorted(map(tell, v))
+            elif isinstance(v, dict): x = [tell(a) + ':' + tell(b) for a, b in v.items()]
+            elif isinstance(v, (list, tuple)): x = list(map(tell, v))
+            elif isinstance(v, _Any): x = [a + '=' + tell(b) for a, b in sorted(vars(v).items())]
+            else: x = [repr(v)]
+            on.discard(k); done[k] = f'{type(v).__name__}({",".join(x)})'
+        return done[k]
+    return digest(tell(_Reader(io.BytesIO(b)).load()))
+
+
 def shown(kind, a):
     """an answer without what is not of it: how long it took, and in a link with overlays the day it was made"""
-    if kind == 'one': return {k: v for k, v in a[0].items() if k != 'seconds'}, a[1]
+    if kind == 'one': return {k: v for k, v in a[0].items() if k != 'seconds'}, a[1] and meaning(a[1])
     if kind == 'whole': return {k: v for k, v in a.items() if k != 'seconds'}
     if kind == 'link':
         import ovlflat

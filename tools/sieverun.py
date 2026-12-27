@@ -174,12 +174,12 @@ def commit():
     return c and c + (' and changes that are not committed' if d else '')
 
 
-def needed(kept, now):
-    """(why a full run is needed, or None, [what has changed and is in the keys])"""
-    old = kept.get('state'); mark = kept.get('full'); why = mark['why'] if mark and mark['cache'] == now['cache'] else None
+def needed(kept, has):
+    """(why a full run is needed, or None, [what has changed and is in the keys]). has: {part: its digests, over the programs of this run}"""
+    old = kept.get('state'); mark = kept.get('full'); why = mark['why'] if mark and mark['cache'] == has['cache'] else None
     if not old: return why, []
-    if old['parts']['cache'] != now['cache']: why = 'the cache or the way its keys are made has changed (tools/answers.py)'
-    return why, [k for k in PARTS if k != 'cache' and old['parts'].get(k) != now[k]]
+    new = [k for k in PARTS if set(has[k]) - set(old['parts'][k])]
+    return 'the cache or the way its keys are made has changed (tools/answers.py)' if 'cache' in new else why, [k for k in new if k != 'cache']
 
 
 def runs(path, o):
@@ -188,7 +188,7 @@ def runs(path, o):
     os.makedirs(o['out'], exist_ok=True); say = functools.partial(print, flush=True)
     cache = answers.Cache(o['cache'], o['full'], f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'); kept = Kept(cache); L = [Program(p, cache, o) for p in programs(path, o['only'])]
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    now = {k: L[0].parts[k] if len({p.parts[k] for p in L}) == 1 else digest(sorted({p.parts[k] for p in L})) for k in PARTS}; why, moved = needed(kept, now); none = not os.path.isdir(kept.path('answers'))
+    has = {k: sorted({p.parts[k] for p in L}) for k in PARTS}; now = {k: v[0] if len(v) == 1 else digest(v) for k, v in has.items()}; why, moved = needed(kept, has); none = not os.path.isdir(kept.path('answers'))
     S = dict(run=cache.run, commit=commit(), hashes=now, mode='full' if o['full'] or none else 'incremental', why='asked for' if o['full'] else 'nothing is kept yet' if none else None if kept.get('state') else 'no run was complete yet', needs_full=None, changed_since=moved, processes=o['processes'], without=sorted(o['without']), set=o['set'],
              complete=False, stopped='it did not get to its end', sample=None, other_than_kept=None, seconds=None, programs=[])
     def end(code):
@@ -221,7 +221,7 @@ def runs(path, o):
     say(f"sample: seed {n['seed']}, {n['at_random']} of {n['from_cache']} at random"  + (f" (the chance to see one bad answer: {n['chance_of_one']:.1%})" if n['chance_of_one'] else '') + f" and {n['changed_before']} that changed in the last run: {n['asked_again']} asked again in {n['seconds']} s, and {n['flows']} flows; {n['different']} different" + (f", {n['gone']} no longer kept" if n['gone'] else ''))
     for k, v in bad.items(): say(f'  {k[:16]} {v}')
     if n['different']:
-        S.update(stopped=S['stopped'] or 'an answer of the cache is not what is answered now', needs_full='an answer of the cache was wrong'); kept.put(dict(why=f'run {cache.run} found {n["different"]} answers of the cache that are not what is answered now', keys=sorted(bad), cache=now['cache']), 'full')
+        S.update(stopped=S['stopped'] or 'an answer of the cache is not what is answered now', needs_full='an answer of the cache was wrong'); kept.put(dict(why=f'run {cache.run} found {n["different"]} answers of the cache that are not what is answered now', keys=sorted(bad), cache=has['cache']), 'full')
         say('FAILED: a full run is needed: --full'); return end(1)
     if S['stopped']: say(f'FAILED ({S["stopped"]}): this is no complete run'); return end(1)
     S['complete'] = True
@@ -231,7 +231,7 @@ def runs(path, o):
         new = sorted({k for q, k, a, _ in T[p.name] if a not in told.get(q, ())}) if w and p.name in {x.name for x in todo} else []
         if p.name in {x.name for x in todo}: kept.put(dict(run=cache.run, result=R[p.name], asked=T[p.name], out=os.path.join(o['out'], p.name)), 'results', p.fingerprint)
         kept.put(dict(run=cache.run, result=R[p.name], asked=T[p.name], changed=new, cost=sum((R[p.name].get('time') or {}).values()) or R[p.name].get('wall') or 0), 'last', p.id)
-    kept.put(dict(run=cache.run, parts=now), 'state')
+    if not o['only']: kept.put(dict(run=cache.run, parts=has), 'state')          # (what the last run over the whole list was made with)
     if o['full'] and os.path.exists(kept.path('full')) and not o['only']: os.unlink(kept.path('full'))
     say(f'complete, in {time.time() - t0:.0f} s'); return end(0)
 

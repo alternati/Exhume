@@ -50,7 +50,11 @@ class Runs(unittest.TestCase):
         self.go()
         for f, said in (('dec/tools/decompile.py', 'decompiler'), ('lib', 'library'), ('server', 'library'), ('tc/TLINK.EXE', 'toolchain')):
             add(self.at(f), 'y = 2\n'); code, s = self.go(); self.assertEqual((code, s['mode'], sorted(self.ran)), (0, 'incremental', list('abcd')), f); self.assertIn(said, s['changed_since']); self.assertIn(f'the {said} changed: no full run is needed for it', self.said)
-        add(self.at('dec/tools/decompile.py'), '# a comment\n'); self.go(); self.assertEqual(self.ran, []); self.go(without=['cuts']); self.assertEqual(len(self.ran), 4)
+        add(self.at('dec/tools/decompile.py'), '# a comment\n'); self.go(); self.assertEqual(self.ran, []);
+        # one program that is built by another compiler: a run of a part of the list has not changed anything
+        c = open(self.at('d/exhume.toml')).read(); open(self.at('d/exhume.toml'), 'w').write(c.replace('native = "tcc101"\n', '')); self.go(); self.assertEqual(self.ran, ['d'])
+        for only in ('a', 'd'): _, s = self.go(only=[only]); self.assertEqual((s['changed_since'], self.ran), ([], []))
+        add(self.at('lib'), 'z = 1\n'); _, s = self.go(only=['a']); self.assertEqual(s['changed_since'], ['library']); _, s = self.go(); self.assertEqual((s['changed_since'], len(self.ran)), (['library'], 3)); self.go(without=['cuts']); self.assertEqual(len(self.ran), 4)
 
     def test_order(self):
         self.go(); self.asked['a'][0][2] = 'another'; add(self.at('dec/tools/decompile.py'), 'y = 2\n'); _, s = self.go(); self.assertEqual(self.ran, ['b', 'c', 'a', 'd']); add(self.at('dec/tools/decompile.py'), 'y = 3\n'); self.go(); self.assertEqual(self.ran, ['a', 'b', 'c', 'd'])
@@ -77,7 +81,7 @@ class Runs(unittest.TestCase):
         s = json.load(open(self.at('run1/summary.json'))); self.assertEqual((s['complete'], s['stopped']), (False, 'it did not get to its end')); self.assertEqual(self.go()[0], 0); self.assertEqual(len(self.ran), 4)
 
     def test_the_keys_changed(self):
-        self.go(); k = sieverun.Kept(answers.Cache(self.at('cache'))); s = k.get('state'); s['parts']['cache'] = 'as it was'; k.put(s, 'state'); code, s = self.go(); self.assertEqual((code, s['complete']), (2, False)); self.assertIn('answers.py', s['needs_full']); self.assertEqual(self.go(full=True)[0], 0); self.assertEqual(self.go()[0], 0)
+        self.go(); k = sieverun.Kept(answers.Cache(self.at('cache'))); s = k.get('state'); s['parts']['cache'] = ['as it was']; k.put(s, 'state'); code, s = self.go(); self.assertEqual((code, s['complete']), (2, False)); self.assertIn('answers.py', s['needs_full']); self.assertEqual(self.go(full=True)[0], 0); self.assertEqual(self.go()[0], 0)
 
     def test_summary(self):
         _, s = self.go(); a, b = s['programs'][:2]; self.assertEqual(a['exact_functions'], ['00000', '00001', '00002']); self.assertEqual(a['equal_files'], ['M0000']); self.assertNotIn('M0000', json.dumps(b)); self.assertNotIn('exact_functions', b); self.assertEqual((b['exact'], b['files'], b['compiles'], b['truth'], b['reused_from']), (3, 2, 40, None, None))
