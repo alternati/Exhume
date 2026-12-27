@@ -483,6 +483,8 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
         datas = next((i for i, s in enumerate(segs) if s and s[1] == 'DATA' and s[0].endswith('_DATA') and i not in grouped), None)
         loads = {word(exe, base + f['off']) for f in o['fixups'] if f['seg'] == code and f['loc'] == 2 and f['target'] == (0, datas)} if datas is not None else ()
         if len(loads) == 1: own_ds = DS_PARA = loads.pop(); DS_FILE = CFG.dgroup_file + (own_ds - CFG.dgroup_para) * 16
+    # (in huge an offset alone is of the file's data, beside DS, or of a function of the file, beside CS: `push cs; mov ax,offset f`)
+    own_cs = {int(v[:4], 16) for v in (read_symbols().get(n, '') for n, (si, _) in o['pubs'].items() if si == code) if re.fullmatch('[0-9A-F]{4}:[0-9A-F]{4}', v)} if own_ds is not None else set()
     bss = next((i for i, s in enumerate(segs) if s and s[0] == '_BSS'), None)
     fars = {i for i, s in enumerate(segs) if s and s[1] == 'FAR_DATA'}
     farref = {}; farfx = []     # far segment -> {'seg'|'off': [(value, where)]}; fixups inside them
@@ -729,7 +731,7 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                             if physical_caller != base:
                                 raise ValueError(f'{name}: caller target disagrees with original overlay body')
                             overlay_location(CFG, address[1], address[2])
-                        accepted = address[0] in ('FAR', 'OVL') and address[2] == h['off'][0][0] and (own_ds is None or address[1] == own_ds)
+                        accepted = address[0] in ('FAR', 'OVL') and address[2] == h['off'][0][0] and (own_ds is None or address[1] in (own_ds, *own_cs))
                     except ValueError as error:
                         problems.append(str(error))
                 if accepted:

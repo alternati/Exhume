@@ -654,3 +654,5 @@ IN_HUGE = """flow_acts scaled_still_used wide_acts dataonly_acts slashi_acts aft
 otherlibs_acts common_acts_s common_acts_unused_l common_acts_far common_acts_library_l interleaved_acts_first_l overlaid_acts_holds_buffer_l
 overlaid_acts_holds_float_l common_near_defined_l""".split()
 for _n in IN_HUGE: PROGS['huge_acts_with_' + _n] = PROGS[_n]._replace(rule='huge', kind='acts', model='h', equal=True, alone=(), known={'variables': 1, 'limits': int(_n == 'common_near_defined_l'), 'strings': 2 * (_n == 'relocs_acts')})
+# a function's own address, pushed as CS and an offset: the judge takes the offset alone, as in large (verify.py)
+HUGE('own_function', {'MAIN': (GO, PUTS + 'int k = 2; int run(int (*)(int), int); int twice(int n) { return n * k; } int main(void) { puts("one"); return run(twice, 3); }\n'), 'MORE': (O, 'int run(int (*f)(int), int n) { return f(n) + 1; }\n')})
