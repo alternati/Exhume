@@ -73,6 +73,25 @@ The same proof; `profiles/golang-180/compiler.md` and `linker.md` have the evide
   upstream commit under `golang:1.8.0` and matching 100% of its functions + line tables + 0 unmasked
   raw bytes proves the exact compiler version and flags before hand-decompiling first-party code.
 
+## Turbo Pascal / Borland Pascal (the turbo-pascal profile)
+
+The same proof; `profiles/turbo-pascal/compiler.md` and `linker.md` have the evidence.
+
+- Run `python3 tools/fingerprint.py GAME.EXE`. If packed by Microsoft EXEPACK, unpack first with
+  `python3 profiles/turbo-pascal/tools/tpimage.py unpack PACKED.EXE UNPACKED.EXE` (for LZEXE, use
+  `tools/unlzexe.py`). Look for a Turbo Pascal unit initialization far-call chain (`9A` sequence at
+  `CS:IP`), absence of a `TLINK` `0xFB` marker, and optional `FBOV` overlays (appended or in a
+  separate `.OVR`).
+- Run `python3 profiles/turbo-pascal/tools/tpimage.py inspect UNPACKED.EXE [GAME.OVR]` to list the
+  init chain, estimate `dgroup_para`, and validate any `FBOV` overlay stub segments.
+- Pin the exact `TPC.EXE` and `TURBO.TPL` point release with
+  `python3 profiles/turbo-pascal/tools/tptc.py probe --candidates DIR1 DIR2 ... --config exhume.toml`:
+  the right release matches the target's linked `SYSTEM` (and `CRT`/`DOS`/`OVERLAY`) unit with zero
+  unexplained bytes.
+- Bootstrap `re/units.toml`, `re/symbols.toml`, and `re/dseg.toml` with
+  `python3 profiles/turbo-pascal/tools/tpmap.py init --config exhume.toml`, then verify one small
+  routine end-to-end with `python3 tools/match.py UNIT -v`.
+
 ## Record
 
 - Write what you proved, with the evidence, in the profile's compiler.md, assembler.md or linker.md (or start a new profile directory with a profile.toml: command lines, name prefix and limit, library-name patterns, log patterns).
@@ -85,3 +104,42 @@ The same proof; `profiles/golang-180/compiler.md` and `linker.md` have the evide
 - If a backward jump that would fit in a byte is `E9`, or a same-segment call is `9A`, the code was not written as plain TASM source (raw bytes, compiled C, or MASM).
 - A new toolchain in emu2: emu2 has no COMMAND.COM, so each profile command line must be one program with at most one `>` or `>>` at its end; it refuses anything else by name. A compiler that runs a second program itself (a driver calling its passes, a linker spawned by the compiler) needs that to work in emu2 too; if it does not, use `EXHUME_DOS=dosbox-x`. Before trusting a fast DOS with a new toolchain, build the proof functions in it and in js-dos and compare the objects.
 - A toolchain that stamps the date or time into its output (TLINK's `__EXEDATE__`) needs a DOS that lets the date be set; see profiles/borland-tc101/linker.md.
+
+## Flash8/AVM1 profile
+
+For `flash-avm1`, use [the profile](../../profiles/flash-avm1/README.md) and
+[its measured linking rules](../../profiles/flash-avm1/linker.md), not the DOS/OMF
+routines. Shared build/match/verify/merge/gate commands operate on the whole movie.
+Accept Flash receipts only when their attempt ID matches a successful current
+`attempt.json`; failed preflight can preserve old artifacts as protected inputs.
+Only exact mode compares complete file bytes; editable publication permits changed
+source sizes. Keep passive drawings/fonts separate from application actions, and
+bind duplicate actions by symbol/timeline rather than an old digest. Check a real
+source edit in the delivered artifact. Fresh action provenance and exact bytes do
+not establish complete source coverage or runtime behavior. Proprietary tools,
+SDKs, target data and installed prefixes remain project-supplied. Flex/AS3 is outside
+this profile. Preserve normal compiler activation; do not automate installation or
+activation work as part of recovery.
+
+## Classic JVM profile
+
+Use [the JVM profile](../../profiles/jvm-classic/README.md) for `jvm-classic`.
+Pin the historical compiler and platform separately from its launcher/analysis host.
+Compile the seed and try bounded mechanical line recovery before agent repairs.
+Combine anchors from every class emitted by a SourceFile, including nested classes.
+Only raw classes plus the complete encoded JAR can establish exact acceptance;
+normalized instructions/CP order are diagnostic. Use `jvm_project.receipt_current`
+to check matching successful journals and failed-preflight invalidation markers. Editable builds consume current source without old source-hash edits.
+Supplied classpath/resource ownership, complete source coverage and runtime behavior
+remain independent claims. Use [schema2 Jar Jar/JiBX steps](../../profiles/jvm-classic/historical-steps.md)
+with pinned unchanged tools, retained before/after evidence and exact generated/modified
+ownership. Never replace them with application byte edits or a reference-class fallback.
+
+Use [JVM deployment graphs](../../profiles/jvm-classic/deployment-graphs.md) for
+fresh source dependency order and nested JAR/WAR/EAR packaging. Each class/archive
+member needs an explicit producer; extraction emits unresolved source ownership,
+never compiled resource fallbacks. Keep supplied vendor/compile-only artifacts,
+generated classes and source-built modules distinct. Check encoded bytes at every
+packaged level; unpacked intermediate JARs earn no invented whole-file reference
+identity. Graph journals, fresh dependency attempts and unproven runtime/source
+coverage follow the same consistency limits as individual modules.

@@ -112,6 +112,9 @@ class Config:
         # the floating-point library the program was linked with (tools/fpu.py): "emulator"
         # (EMU.LIB, the default) or "8087" (FP87.LIB); it fixes the FIxRQQ/FJxRQQ values
         self.fpu = t.get('fpu', 'emulator')
+        # the build lines in place of the profile's, for a project whose original build named
+        # other directories (Turbo C records each header's path as given: borland-tc20)
+        self.c_command = t.get('c_command'); self.asm_command = t.get('asm_command')
         # how match/merge/gate see a build: "omf-masked" (Borland: masked objects, then verify) or
         # "linked-image" (armcc5: link at the real addresses, compare finished bytes)
         self.object_model = self.profile.get('link', {}).get('object_model', 'omf-masked')
@@ -180,6 +183,11 @@ class Config:
         if not self.overlay_re: return None
         m = self.overlay_re.fullmatch(seg)
         return int(m.group(1)) if m else None
+
+    def command(self, kind):
+        """The DOS build line for 'c' or 'asm' sources: [toolchain] c_command / asm_command,
+        else the profile's."""
+        return getattr(self, kind + '_command', None) or self.profile[kind]['command']
 
     # ---- names --------------------------------------------------------------------
     def mangle(self, name, *, kind='function'):

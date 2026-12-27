@@ -29,6 +29,7 @@ Paths are relative to `[project] root` (and root to the config file) unless abso
 - `stage`: what is copied into C:\ for every DOS run: a directory's contents, or a single file.
 - `c_opts`, `asm_opts`: defaults for sources with no `/* opts: */` line (otherwise the profile's).
 - `fpu`: the floating-point library the program was linked with, which fixes the values of the `FIxRQQ`/`FJxRQQ` fixups on every 8087 instruction: `"emulator"` (the default; Turbo C's EMU.LIB, whose values turn WAIT/ESC into INT 34h-3Dh) or `"8087"` (FP87.LIB: every value is 0, the bytes stay 8087 instructions). The compiler writes the same object either way (Turbo C++ 1.01's `-f` and `-f87`), so no source says which; a link map shows it (`0000:0000 Abs FIDRQQ` for FP87.LIB). match.py adds the values before comparing and says when the other library's would match; verify.py checks every such fixup against them and names the setting when the EXE holds the other library's values (tools/fpu.py).
+- `c_command`, `asm_command`: the build lines (`{opts}`, `{file}`) in place of the profile's, for a project whose original build named other directories. Turbo C 2.0 writes each header's path as given into the object's dependency records, so reproducing Ultima VI's objects byte for byte takes its `-I\TOOLS\TURBOC20\INCLUDE` (profiles/borland-tc20/compiler.md).
 - `dos`: the DOS the toolchain runs in: `emu2`, `dosbox-x`, `staging`, `jsdos` or `auto` (the default: emu2 if built, else DOSBox-X, else js-dos). The environment's `EXHUME_DOS` wins over it. docs/method.md, "Choosing the DOS".
 - `sessions`: DOS sessions at once for the gate, `build.py`, the modding build and `buildd.py` (default: one per core up to 12 in a native DOS, 3 in js-dos). The environment's `EXHUME_DOS_SESSIONS` wins over it.
 - `native`: `"bcc20"` compiles the C sources of the default compiler on the borland-bc20 profile in-process, with the bcc20 port's library (borland-reborn's bcc20-port, `make shlib`; `BCC20_LIB` names it) instead of in DOS: the same command line, `C:\` staged as for a DOS session, the object and console text back from memory, at most `native_workers` at once (`[toolchain] native_workers`, the environment's `EXHUME_NATIVE_WORKERS`, or build.py's `--jobs`; default one fewer than the cores), on the port's compile servers (`bcc20run --serve`, tools/bcc20.py's `Pool`), at `native_nice` priority (`EXHUME_NATIVE_NICE`; POSIX). A compile that runs TASM (`-B`, inline assembly) and sources of another compiler still build in DOS. Every source of borland-reborn's bcc20 project matches this way, and a compile takes about 20 ms instead of a DOS session's second. The environment's `EXHUME_NATIVE` wins (`0` turns it off). The gate's toolchain hash includes the setting and the library, so switching rebuilds everything.
@@ -183,6 +184,29 @@ flags. `[binary] image` names the target ELF binary.
   `out` default `"poc.bin"`, `regex` matching target `.gopclntab` function names, optional `packages`
   and `notes`).
 
+## [pascal] for a Turbo Pascal DOS binary
+
+With `[toolchain] profile = "turbo-pascal"`, `tools/match.py`, `tools/merge.py`, and
+`tools/gate.py` dispatch to `profiles/turbo-pascal/tools/` (`tpmatch.py`, `tpmerge.py`,
+`tpgate.py`, and `tprebuild.py` for `gate.py exact`). `[binary] exe` names the unpacked target MZ
+executable, `[binary] ovr` (optional) names a separate Borland `FBOV` overlay file, `[binary]
+dgroup_para` names the DGROUP paragraph, and `[toolchain] home` points at the user-supplied
+directory holding `TPC.EXE` and `TURBO.TPL`.
+
+- `program`: main program stem (`src/<PROGRAM>.PAS`, default `"MAIN"`).
+- `globals_unit`: optional shared globals unit (default `""`).
+- `units_file`, `symbols_file`, `dseg_file`: project TOML registries (default `re/units.toml`,
+  `re/symbols.toml`, `re/dseg.toml`; bootstrapped with `profiles/turbo-pascal/tools/tpmap.py init`).
+- `rtl_units`: Borland runtime units linked directly from `TURBO.TPL` (default
+  `["SYSTEM", "CRT", "DOS", "OVERLAY", "GRAPH", "PRINTER", "STRINGS", "WINDOS"]`).
+- `data_pad`, `code_pad_procs`: layout padding injected in Pass B by `tpmatch.py` to separate
+  constants from relocatable addresses (default `64` bytes and `1` procedure).
+- `[[pascal.external_objs]]`: external assembly modules (`unit`, `asm`, `obj`, `opts`) assembled
+  with `TASM` and linked via `{$L ...}`.
+- `[pascal.gate]`: `exact_rebuild` (default `false`; when `true`, `gate.py check` also verifies
+  the full-program EXE + OVR rebuild) and `known_diffs` (same `[[offset, orig, built]]` format as
+  `[gate]`). See `profiles/turbo-pascal/examples/exhume.toml`.
+
 ## [mod]
 
 The modded build of a linked image (`gate.py game`, profiles/armcc5/tools/armmod.py;
@@ -265,17 +289,21 @@ The record and replay harness and its golden references (tools/replay.py, golden
 - `cfg_path`: where a session's configuration goes in the game's tree, in DOS and in the port's home directory.
 - `saves`: directories of saved games a session writes, compared byte for byte.
 - `link`: the modding link command, to which tools/replay.py adds `--out`, `--obj STEM=PATH` and `--add STEM=PATH` (the shared C).
+- `build`: in place of `link`, the project's own replay DOS build command (`{python}`, `{exhume}`, `{config}`, `{root}`, `{build}`, `{work}`), for a build the modding link cannot express (Ultima VI's swaps assembly modules and links from its own link file); it keeps its own cache and must leave `<work>/<exe_name>`.
+- `stop_key`: the key tools/replaydos.mjs sends to end a recording, by dos-mcp's name (default `F12`; Ultima VI's is `F9`, since its key read never sees F11 or F12); it must be the bindings' `RP_STOP_KEY`.
 - `shared_opts`: the compiler switches of the shared C in the DOS build.
 - `hooks`: the portable.h hooks whose use means a source is compiled with `-DREPLAY`.
 - `env`, `out_files`: the environment variables passed to the replay DOS build when set (default `UWRPCK`, `UWRPTRACE`, `UWRPFB`, `UWRPFULL`, `UWRPHOOK`: runtime/replay/replay.c's first comment) and the files a DOS run brings back.
+- `dos_env`: DOS environment variables (`NAME=VALUE`, empty to remove) set in this order before the program in every DOS (replaydos.mjs `--dos-set`), after the mount. DOSes start their shells with different variables, and a Turbo C program sizes its near heap by its environment block, so the same list gives js-dos and DOSBox-X the same block; SET moves a variable to the end, so set every variable you want, in the order you want. Default none.
 - `port_args`, `port_sound_logs`, `driver_check`, `driver_marker`: how the port is run under replay, the flags of its sound driver logs, and the command that checks them against the real driver (`{ail}`, `{hw}`).
 - `order`, `stage_from`: the sessions' order, and the sessions that replay a saved game another one writes. The other may be a setup session, `setup/NAME` (`<sessions>/setup/NAME/session.rec`, with `session.cfg` and its `session.script`), whose script uses a test's cheats (recording format 6, runtime/README.md, "Cheats, for tests"): DOS cannot replay it, so tools/golden.py makes its saved game in the port, for `golden` and `verify` alike, and the golden keeps that saved game's digests.
 - `dos_backend`: sessions whose DOS replays must run in a particular DOS, `jsdos` or `dosbox-x` (`{ session = "jsdos" }`), for `dos`, `check` and `golden`; the others use DOSBox-X when it is installed (UW1's `sound` replays in js-dos, since in DOSBox-X its replay hangs when the introduction's speech starts).
 - `c0_signature`, `c0_signature_at`: the C runtime's copyright string and its DS offset, by which the null-pointer check finds DGROUP in js-dos after the program exits (default the profile's).
 - `[replay.steps]`, `[replay.derive]`, `[replay.cfgs]`: each session's steps for tools/replaydos.mjs (`@NAME` takes another list's steps; a name starting with `_` is not a session), sessions made from others (`from`, `wait_scale`), and the configuration files recorded with sessions.
+- A dump with a `SCRN` section (a linear frame of rows of 320 bytes, a mode 13h game's) is drawn by `show` from it, and compared as pixels, instead of from the `VGA ` and `CRTC` sections.
 - `[[replay.mask]]`: byte ranges of a dump section that are the program's machinery (`section`, `lo`, `hi`, `scope`: `always` differ between any two runs, `cross` between DOS and the port, and `why`).
 - `[[replay.string_junk]]`: a string the program copies with one byte past its 0 (`section`, `start`, `len`).
-- `[replay.segments]`: `first_block_para` and `exe_range` (the EXE paragraphs that move with the load segment) and `slots` (`{section = [offsets]}`, the words that hold a far block's segment). `heap_block` (optional) is the index of a SEGS word that is a far heap block: a slot word that is the same distance above it in both builds is the same, since where DOS's far heap starts moves with the size of the build (UW1's replay build moved it by a paragraph when it grew). With it, `heap_from` (the EXE paragraph, counted from the load segment, below which no far heap block lies in any build) makes tools/golden.py's digests take a slot word from that paragraph up as a heap block, by its distance from that SEGS block, so the goldens survive a replay build that moves the heap.
+- `[replay.segments]`: `first_block_para` and `exe_range` (the EXE paragraphs that move with the load segment) and `slots` (`{section = [offsets]}`, the words that hold a far block's segment). `heap_block` (optional) is the index of a SEGS word that is a far heap block: a slot word that is the same distance above it in both builds is the same, since where DOS's far heap starts moves with the size of the build (UW1's replay build moved it by a paragraph when it grew). With it, `heap_from` (the EXE paragraph, counted from the load segment, below which no far heap block lies in any build) makes tools/golden.py's digests take a slot word from that paragraph up as a heap block, by its distance from that SEGS block, so the goldens survive a replay build that moves the heap. A dump without SEGS (a program may write it only once its far blocks exist: Ultima VI's from the level on) is compared with each run's first SEGS, by the load segment's rule and `heap_block`'s alone, since neither moves during a run.
 - `[replay.nulls]`: `ds_forms` (the forms DS:0..3 may take, hex with `??` for any byte) and `sum_from`, `sum_to`, `sum_expect` (C0's null-pointer checksum).
 
 ## [fuzz]

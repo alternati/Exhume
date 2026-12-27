@@ -452,6 +452,18 @@ def main(argv):
     path, a = config.pop_config(argv)
     if not a or a[0] in ('-h', '--help'): print(__doc__); return 0
     cfg = config.load(path)
+    if cfg.object_model == 'jvm-classfile':
+        sys.path.insert(0, os.path.join(cfg.profile_dir, 'tools'))
+        import importlib
+        if a[0] not in ('check', 'exact', 'game'):
+            print('JVM gate supports check, exact and game'); return 2
+        return importlib.import_module('jvm').main(cfg, a[1:], 'build' if a[0] == 'game' else 'gate')
+    if cfg.object_model == 'swf-avm1':
+        sys.path.insert(0, os.path.join(cfg.profile_dir, 'tools'))
+        import importlib
+        if a[0] not in ('check', 'exact', 'game'):
+            print('Flash8/AVM1 gate supports check, exact and game'); return 2
+        return importlib.import_module('flash').main(cfg, a[1:], 'build' if a[0] == 'game' else 'gate')
     if cfg.object_model == 'omf32-le':
         sys.path.insert(0, os.path.join(cfg.profile_dir, 'tools'))
         import importlib
@@ -461,6 +473,8 @@ def main(argv):
         sys.path.insert(0, os.path.join(cfg.profile_dir, 'tools'))
         import importlib
         link = cfg.profile.get('link', {})
+        if a[0] == 'exact' and link.get('exact_tool'):
+            return importlib.import_module(link['exact_tool']).main(cfg, a[1:])
         if a[0] in ('check', 'exact'):
             return importlib.import_module(link.get('gate_tool', 'armgate')).main(cfg, a[1:], cfg.file)
         if a[0] == 'game' and link.get('mod_tool', 'armmod' if cfg.profile_name == 'armcc5' else None):

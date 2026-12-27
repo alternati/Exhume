@@ -270,7 +270,9 @@ def compare_golden(name, g, d, kind, diffdir=None):
         if first is None: first = i
         if nbad <= 3:
             note = f'checkpoint {i} ({label(e["ck"])}): ' + ', '.join(bad) + ' differ'
-            if 'VGA' in bad and e.get('png') and diffdir:
+            if 'VGA' in bad and e.get('png') and diffdir and not os.path.exists(os.path.join(GOLDEN, name, e['png'])):
+                note += f'; no picture: {e["png"]} is not in the golden (a project may keep its screens out of the repository)'
+            elif 'VGA' in bad and e.get('png') and diffdir:
                 os.makedirs(diffdir, exist_ok=True)
                 out = os.path.join(diffdir, f'diff_ck{i:04d}.png')
                 px = triptych(os.path.join(GOLDEN, name, e['png']), ck['secs'], out)
