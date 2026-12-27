@@ -147,6 +147,45 @@ class Segments(unittest.TestCase):
         # what is copied takes the order of the EXE, whatever its limits: that they are wrong is said beside it
         self.assertTrue(got['with'][0]['equal'], got); self.assertEqual(got['with'][1], []); self.assertTrue(got['without'][1], got)
 
+    def test_array_below(self):
+        """an array that a function reaches by its segment with an index is defined below that function in the C of the file, and with it what lies behind it in the
+        data; one that is reached so only with a constant index, or by DS, stays where it is"""
+        import exeobj, objtruth, tcc101, wholefile
+        C = tcc101.Compiler(); O = '-G -O'
+        def tried(m, src, moved):
+            far = '' if m == 'h' else 'far '; d = tempfile.mkdtemp(prefix='below'); self.addCleanup(shutil.rmtree, d, True); build(d, m, {'MAIN': (O, src.replace('FAR ', far))})
+            P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write(); M = P.mods[0]; body = src.replace('FAR ', far)
+            T = objtruth.true_program(d)['publics']; name = {n: f'g_{a - P.dg:04X}' if a >= P.dg else P.at[a].name[1:] if n != '_main' else 'main' for n, a in T.items() if a >= P.dg or a in P.at}
+            # as the decompiler writes it: declarations, the data with their values, and then each function under its mark
+            defs, funcs = [], []; heads = re.findall(r'^extern [^;(]*;$', body, re.M)
+            for l in body.splitlines():
+                if re.match(r'extern\b', l): continue
+                n = re.match(r'(?:int|long) (\w+)', l).group(1); (funcs if '{' in l.split('=')[0] else defs).append((T['_' + n], f'/* FUNCTION {P.at[T["_" + n]].name} 9 EXACT */\n' + l if '{' in l.split('=')[0] else l))
+            text = '\n'.join([h.replace('far ', '') for h in heads] + [l for _, l in sorted(defs)] + [''] + [l + '\n' for _, l in sorted(funcs)]); text = re.sub(r'\b(?:tab|k|last|get|put|two)\b', lambda x: name['_' + x[0]], text)
+            t = P.declared(M, text, {}); u = P.below(M, t, {}); sw = {**M.sw, 'G': True, 'O': True}
+            def judged(x):
+                go = lambda y: C.compile(['-c', '-w-', '-m' + m, *O.split(), 'M.C'], files={'M.C': y.encode()}, root=TC); a, b = go(x), go(re.sub(r'(?m)^static ', '', x)); self.assertIn('M.OBJ', a.outputs, a.console + x); return wholefile.judge(P, M, a.outputs['M.OBJ'], b.outputs['M.OBJ']).file
+            with self.subTest((m, src[:60])): self.assertEqual(u != t, moved, u); self.assertEqual(judged(u), 'equal', u); self.assertEqual(judged(t), 'differs' if moved else 'equal', t)
+        for m in 'hl':
+            tried(m, """extern long FAR tab[4];
+int k = 3;
+long get(int i) { return tab[i] + k; }
+long tab[4] = { 7, 8, 9, 10 };
+int last = 5;
+int main(void) { return (int)get(k) + last; }
+""", True)
+            tried(m, """extern long FAR tab[4];
+int k = 3;
+long tab[4] = { 7, 8, 9, 10 };
+long get(int i) { return tab[0] + i; }
+int main(void) { return (int)get(k); }
+""", False)
+            tried(m, """int k = 3;
+long tab[4] = { 7, 8, 9, 10 };
+long get(int i) { return tab[i] + k; }
+int main(void) { return (int)get(k); }
+""", False)
+
     def test_past_64k(self):
         """a branch over a jump in a function that lies past the first 64K of the image: read as it is before"""
         import types, tcc101, cfunc, fixups

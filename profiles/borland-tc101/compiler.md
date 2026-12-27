@@ -27,6 +27,7 @@ BUMPY.EXE's game files were built compact model, without `-1`, and with stack ch
 - **No `-1`**: a constant argument is pushed as `mov ax,imm; push ax` (a char as `mov al,imm; push ax`), not `push imm`.
 - **Two ints or one long**: two adjacent words copied as `mov ax,[a]; mov [b],ax; mov ax,[a+2]; mov [b+2],ax` are two `int` assignments. A `long` assignment loads both halves first (`ax`, `dx`), stores the high word first, and is 2 bytes longer.
 - **A long copied to a far variable** (any model; every variable of another file in huge) is loaded and stored whole too, with other registers, since AX has the segment: `mov ax,SEG; mov dx,[b+2]; mov bx,[b]; mov es,ax; mov es:[a],bx; mov es:[a+2],dx`. ES is set once. For two `int` assignments it is set before each store.
+- **`extern` in front of a definition in huge** (and `extern ... far` in compact and large) has the compiler reach the variable by its segment, also below the definition. An array with an index that is not a constant is the exception: from its definition on it is reached by DS.
 - **`extern int near x` in huge** compiles to `ds:[x]` with a fixup framed by x's own segment, though DS has the segment of the file that says it: TLINK writes x's offset in its own file's segment, and the program reads whatever its own file has there. The port and TCC.EXE give the same bytes.
 
 ## Tools

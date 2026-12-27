@@ -359,6 +359,25 @@ class HugeData:
             return f'{out(head, n)}\n{head}{x.group(5)}{x.group(6)}' if n in far else x.group(0)
         return re.sub(DEF, line, text, flags=re.M)
 
+    def below(s, m, text, names):
+        """that C (declared) with the arrays that need it defined below their first functions. An `extern` in front of its definition has the compiler reach a
+        variable by its segment all through the file; but an array that an index goes into only up to the definition, and by DS from there on. So where the
+        code has an index into one by its segment, the definition stands behind the last function that does so, and the ones after it too, since the
+        file's data are in the order of the definitions. Where a function before that one has an index into it by DS, nothing is moved"""
+        if 'below' not in s.rules: return text
+        own = lambda v: m.data[0] <= v < m.data[1] or m.bss[0] <= v < m.bss[1]; far, near = {}, {}
+        for r in s.refs:
+            if r.space == 'data' and r.form == 'indexed' and r.fn is not None and s.at[r.fn].module is m and own(r.val) and r.val not in s.strings and r.val not in s.consts:
+                if r.ip not in s.near_of: (far if r.at in s.far_of else near).setdefault(s.var(r.val)[0], set()).add(r.fn)
+        for v in sorted(s.starts, reverse=True):            # the last one first: what is moved goes with what lies behind it
+            n = s.name_of[v]
+            if n not in far or min(near.get(n, {1 << 30})) <= max(far[n]): continue
+            c = re.escape(names.get(n, n).lstrip('_')); d = re.search(rf'^extern [^\n;()]*\b{c}\[\w*\];\n(?!extern\b)(?=[^\n;()]*\b{c}\[\w*\])', text, re.M); F = list(re.finditer(r'^/\* FUNCTION (\w+) [^\n]*\n', text, re.M))
+            k = next((k for k, x in enumerate(F) if x.group(1) == s.at[max(far[n])].name), None)
+            if d is None or k is None or d.end() > F[k].start(): continue
+            end = F[k + 1].start() if k + 1 < len(F) else len(text); text = text[:d.start()] + text[F[0].start():end].rstrip('\n') + '\n\n' + text[d.start():F[0].start()].rstrip('\n') + '\n\n' + text[end:]
+        return text
+
 
 def bytes_end(objb, k):
     """how far the records of the object give segment k bytes: behind them it has only its length"""

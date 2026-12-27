@@ -492,7 +492,7 @@ class Stage:
             v = wholefile.Verdict('differs', {f.name: 'no C' for f in m.fns}, '', '', ['no file'])
             if r['text'] and (P.huge or P.far_of):
                 t = P.declared(m, r['text'], s.names)
-                if comp(m.name, m.sw, t): r['text'] = t
+                r['text'] = next((x for x in (P.below(m, t, s.names), t) if comp(m.name, m.sw, x)), r['text'])
             if r['text']:
                 open(os.path.join(d, m.name + '.C'), 'w', encoding='latin1').write(r['text'])
                 a, b = comp(m.name, m.sw, r['text']), comp(m.name, m.sw, re.sub(r'(?m)^static ', '', r['text']))
