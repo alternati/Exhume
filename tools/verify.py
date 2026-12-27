@@ -129,6 +129,27 @@ def ds_memory_operand(exe, base, rows, at):
     return False
 
 
+def near_of_another(name, own_ds, v, known):
+    """Huge model: `extern int near x` of another file is reached through DS, which has this file's data segment, at the
+    offset x has in its own file's: that is what the linker writes, and the paragraph is nowhere in the code. So x's address
+    in symbols.tsv, if it has exactly this offset in another data segment, or None. Not when this file's segment has
+    a name of its own there: then the code reaches that one, and x is the wrong name."""
+    try: a = parse_address(known.get(name, ''))
+    except ValueError: return None
+    if a[0] == 'DS': a = ('FAR', CFG.dgroup_para, a[1])
+    if a[0] != 'FAR' or a[1] == own_ds or a[2] != v or a[1] < CFG.dgroup_para: return None
+    at = {n: known_at(x) for n, x in known.items() if n != name}
+    if ('FAR', own_ds, v) in at.values(): return None
+    same = sorted(n for n, x in at.items() if x and x[0] == 'FAR' and x[2] == v and x[1] >= CFG.dgroup_para and x != a)
+    print(f'{name}: near data of another file, at the offset {v:04X} it has there ({a[1]:04X})' + (': the same offset as ' + ', '.join(same) if same else ''))
+    return a
+
+
+def known_at(x):
+    try: return parse_address(x)
+    except ValueError: return None
+
+
 def resident_target_near(cfg, seg, base, size, rows, org, obj, at, f, code):
     """Bind only TARGET-framed resident self-relative external OFFSET16 calls.
 
@@ -613,7 +634,8 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                 # DS, so the variable is near data in DGROUP; the offset is from its segment's
                 # start, which is DGROUP's when that segment is _DATA (C0's _DATA opens DGROUP,
                 # DS:0). A wrong name or address still shows against symbols.tsv.
-                note(name, ('DS', (word(exe, base + at) - add) & 0xFFFF) if own_ds is None else ('FAR', own_ds, (word(exe, base + at) - add) & 0xFFFF), at)
+                v = (word(exe, base + at) - add) & 0xFFFF
+                note(name, ('DS', v) if own_ds is None else near_of_another(name, own_ds, v, read_symbols()) or ('FAR', own_ds, v), at)
             elif loc in (1, 5) and f['frame'] and f['frame'][0] == 5:
                 # the offset half of a far address used as data (say, a callback argument)
                 halves.setdefault(name, {}).setdefault('off', []).append(((word(exe, base + at) - add) & 0xFFFF, at))
@@ -732,7 +754,7 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                             if physical_caller != base:
                                 raise ValueError(f'{name}: caller target disagrees with original overlay body')
                             overlay_location(CFG, address[1], address[2])
-                        accepted = address[0] in ('FAR', 'OVL') and address[2] == h['off'][0][0] and (own_ds is None or address[1] in (own_ds, *own_cs))
+                        accepted = address[0] in ('FAR', 'OVL') and address[2] == h['off'][0][0] and (own_ds is None or address[1] in (own_ds, *own_cs) or near_of_another(name, own_ds, address[2], known) is not None)
                     except ValueError as error:
                         problems.append(str(error))
                 if accepted:

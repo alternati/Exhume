@@ -535,7 +535,7 @@ class Program(FarCode, HugeData):
             for j, t in f.fn.tabat.items():
                 for k, v in enumerate(f.fn.tables[j]): add(Ref(t + 2 * k, v, 'code', 'table', True, 'switch table', f.start))
                 if j in f.fn.search: tables[f.fn.search[j][0]] = f.fn.search[j][1]
-        half = s.halves_of(f); es = s.through_es(f); org = s.origin(f.start); mine = s.data_base(f) // 16 + s.r.dgroup if s.huge else 0; far, _ = s.through_segments(f) if s.huge or 'farnear' in s.rules else ({}, 0)
+        half = s.halves_of(f); es = s.through_es(f); org = s.origin(f.start); far, _ = s.through_segments(f) if s.huge or 'farnear' in s.rules else ({}, 0)
         for n, (i, c) in enumerate(f.code):
             fc = i.flow_control
             if fc == FC.CALL and i.op0_kind == OpKind.NEAR_BRANCH16:
@@ -572,7 +572,7 @@ class Program(FarCode, HugeData):
                 elif s.far_code and org + v in s.at and s.with_ds(f, n, i, R.CS): add(Ref(at, org + v, 'code', 'imm', True, 'the offset of a function of the file: its segment is CS', f.start, i.ip))
                 elif fc in (FC.RETURN,) or i.mnemonic in (M.ENTER,): pass
                 elif i.op_count > 1 and i.op0_kind == OpKind.REGISTER and i.op0_register == R.SP: pass
-                else: s.pending.append((f, n, at, s.virtual(mine, v) if s.huge else v, 'imm'))
+                else: s.pending.append((f, n, at, s.within(f, v, i.ip), 'imm'))
 
     @staticmethod
     def msize(i):
@@ -810,7 +810,7 @@ class Program(FarCode, HugeData):
             sure = u == 'idx'
             if not sure: doubt('address', 'an index into something: its base is not seen used as a pointer')
             add('data', sure, 'an index into an array' if sure else 'an index, taken for one into an array'); return
-        word = i.op_count > 1 and i.mnemonic in (M.CMP, M.ADD, M.SUB) and not (i.op0_kind == OpKind.REGISTER and i.op0_register == R.AX) and (v - s.data_base(f) & 0xFFFF < 0x80 or v - s.data_base(f) & 0xFFFF >= 0xFF80)
+        word = i.op_count > 1 and i.mnemonic in (M.CMP, M.ADD, M.SUB) and not (i.op0_kind == OpKind.REGISTER and i.op0_register == R.AX) and (v - s.data_base(f, i.ip) & 0xFFFF < 0x80 or v - s.data_base(f, i.ip) & 0xFFFF >= 0xFF80)
         if word and 'wide' in s.rules: add('data', True, 'a word though it fits in a byte'); return
         if s.far_data and not data and 'before' in s.rules and s.c0_data <= v < s.bss_end and s.with_ds(f, n, i): add('data', True, 'the offset of a far pointer into DS, before what it is an index into'); return
         # in huge a file's offsets begin at 0, as numbers do: what tells one is DS beside it, which the compiler puts there. But for `p > &x`, which compares the offsets alone
@@ -1454,10 +1454,8 @@ class Program(FarCode, HugeData):
     # ================================================================ names and objects
     def names(s):
         """the starts that have a name, and the name and offset of any address"""
-        # a string that code reads a letter of, as it reads a variable, keeps a name: the decompiler takes none for one
-        # from the list then. The others of s.odd are strings like the rest
-        s.letters = {r.val for r in s.refs if r.space == 'data' and r.val in s.odd and r.form != 'imm'}
-        s.starts = sorted(s.vars | s.letters); s.count = Counter(); s.name_of = {}
+        # (a string that code reads a letter of, `"-"[0]`, is one like the rest: nothing of a file's own lies behind its first string)
+        s.starts = sorted(s.vars); s.count = Counter(); s.name_of = {}
         # _stklen can be the program's own variable: it takes the place of the library's
         for v in s.starts: s.name_of[v] = n = s.libdata[v] if v == s.stack or 'called' in s.rules and v in s.libdata and s.mine(v) else f'_g_{v:04X}'; s.given[n] = f'DS:{v:04X}'
         for f in s.fns: s.func(f.start)
@@ -1522,7 +1520,7 @@ class Program(FarCode, HugeData):
         only pointed to, by one function and once, in the order of the functions, and with another
         string between it and the variable before"""
         doubt = {d['val'] for d in s.doubts if d['kind'] == 'string or variable'}
-        return [v - m.data[0] for v in sorted(s.strings) if m.data[0] <= v < m.data[1] and v not in doubt and v not in s.letters]
+        return [v - m.data[0] for v in sorted(s.strings) if m.data[0] <= v < m.data[1] and v not in doubt]
 
     def write_strings(s, stem, m):
         with open(stem + '.strings', 'w') as o: o.write(''.join(f'{v}\n' for v in s.sure_strings(m)))
@@ -1585,12 +1583,15 @@ class Program(FarCode, HugeData):
             # (in huge a variable of the file itself is reached by its segment when it was declared `extern` before it was defined, as a header
             # does; a function says so of it, and the C of one that has only its definition would reach it by DS: extdecl.c:677)
             if r.at in s.far_of and not (v in s.strings or v in s.values or v in s.consts): n, o = s.var(v); return CS, (2, E(n)), o
-            # (`a[i - 100]`: the offset of DS is below the file's segment, where the linker lets it reach nothing else)
-            if m.data[0] <= v < m.data[1] or s.huge and v < m.data[0] and r.form == 'indexed' and r.at not in s.far_of and r.fn is not None: return DS, (0, 2), v - m.data[0] & 0xFFFF
+            # (`a[i - 100]`, `a[i + 100]`: the offset of DS is below the file's segment or behind it, where the linker lets it reach nothing else)
+            if (m.data[0] <= v < m.data[1] or s.huge and v < m.data[0]) and r.ip in s.near_of and r.fn is not None and s.near_of[r.ip] != s.dpara.get(s.para(m.start)): n, o = s.var(v); return CS, (2, E(n)), o
+            if m.data[0] <= v < m.data[1] or s.huge and r.form == 'indexed' and r.at not in s.far_of and r.fn is not None: return DS, (0, 2), v - m.data[0] & 0xFFFF
             if m.bss[0] <= v < m.bss[1]: return DS, (0, 3), v - m.bss[0]
             if v in s.strings or v in s.values or v in s.consts: s.given[f'_g_{v:04X}'] = f'DS:{v:04X}'; return DS, (2, E(f'_g_{v:04X}')), 0
             n, o = s.var(v)
-            # (in huge, through DS and yet not this file's: `extern int near x` of another. The offset is from this file's segment all the same)
+            # (`extern int near x` of another file: the offset it has in that one's segment, though DS is this one's)
+            if r.ip in s.near_of and r.fn is not None: return CS, (2, E(n)), o
+            # (in huge, through DS and yet not this file's: no file is known to have it. The offset is from this file's segment all the same)
             if s.huge and r.at not in s.far_of and r.fn is not None: return (0, 2), (2, E(n)), o
             return CS if r.ip in s.checks else DS, (2, E(n)), o          # the compiler's own name has no group
         for r in refs:
@@ -1708,11 +1709,15 @@ class Program(FarCode, HugeData):
         return v and [(s.at[m.start + o].name, o) for o in reversed(v[4]) if m.start + o in s.at]
 
     def analyse(s, fresh=True):
-        s.load(fresh); s.find(); s.pending = []; s.decided = []
-        s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
+        def read(): s.load(fresh); s.find(); s.pending = []; s.decided = []; s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
+        s.near_of = {}; s.near_open = []; read()
         # the overlaid files were read behind the root's: where the data says they were linked among them, read again so
         s.loose = set(); b = s.linked_before() if s.flat and 'interleaved' in s.rules and not any(s.flat['before']) else None; loose = s.loose
-        if b and any(b): s.__init__(*s.init_args, before=b); s.load(fresh); s.find(); s.pending = []; s.decided = []; s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
+        if b and any(b): s.__init__(*s.init_args, before=b); read()
+        # and with what a file reaches through DS and another has: such a place is no variable's of the file it seemed to lie in
+        near = s.near_others()
+        if near: s.__init__(*s.init_args, before=b if b and any(b) else None); s.near_of = near; read()
+        s.doubts += s.near_open
         if s.flat and not (s.huge and s.order):
             for k in sorted(loose): s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has data and no string of its own: nothing says where it was linked, and ' + ('it is taken with the overlaid file beside it' if b and any(b) else 'it is taken behind the root'))
         return s

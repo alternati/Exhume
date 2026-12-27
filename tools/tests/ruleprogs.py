@@ -527,6 +527,19 @@ HUGE('bare', {'MAIN': ('-k- -O -N', PUTS + 'int more(int); int main(void) { puts
 HUGE('near', {'MAIN': (GO, PUTS + 'int k = 2; int t[6] = { 1 }; int z = 4; int near *q; int sum(int near *p) { int n = z; while (p < &t[5]) n += *p++; return n; } int f(int n) { q = t; q[n] = n; return sum(t); } int main(void) { puts("near"); return f(k) + 6; }\n')}, known={'variables': 1})
 # floating constants stand among the strings of the file's segment
 HUGE('float', {'MAIN': (GO, PUTS + 'double x; int k = 3; int f(void) { x = k * 2.7; return x > 1.3; } int main(void) { puts("a number"); return f(); }\n')}, libs=EMU)
+# a variable of another file declared `near` (parser/extdecl.c: no far fixup for it) is reached through DS, which has this file's segment: the linker writes
+# the offset it has in its own file's (tools/hugedata.py, near_others). Here behind the data of the file that reaches it
+NEARLY = lambda name, files, kind='acts', **more: P('nearextern', kind, files, model='h', equal=True, name=name, **more)
+OWNER = PUTS + 'int pad[40] = { 1 }; int count = 3; char far *near text = "a text"; int near room[8]; int more(int); int main(void) { count++; room[1] = 2; puts(text); return more(count) + pad[2] + room[1]; }\n'
+NEARLY('int', two(OWNER, PUTS + 'extern int near count; int own = 2; int more(int n) { puts("more"); count += n; return own + count; }\n'))
+NEARLY('pointer', two(OWNER, PUTS + 'extern char far *near text; int own = 2; int more(int n) { puts(text); return text[n] + own; }\n'))
+NEARLY('array', two(OWNER, PUTS + 'extern int near room[8]; int own = 2; int more(int n) { puts("more"); room[n] = own; return room[2]; }\n'), known={'variables': 3})
+# two files have a variable at one offset: the one that has the more of such offsets is taken, and doubts.tsv says so
+NEARLY('several', {'MAIN': (GO, OWNER), 'MORE': (GO, PUTS + 'extern int near count; extern char far *near text; int own[20] = { 2 }; int third(int); int more(int n) { puts(text); count += n; return own[n] + third(n); }\n'),
+                   'THIRD': (GO, PUTS + 'int pad3[40] = { 2 }; int here = 4; int third(int n) { puts("third"); here += n; return pad3[n] + here; }\n')})
+# must leave alone: an index that takes an array's address beyond the file's data, or before it; the file's own variables, declared near too; and another file's by its segment
+NEARLY('beyond', two(OWNER, PUTS + 'int own[4] = { 1, 2 }; extern int count; int more(int n) { puts("more"); return own[n + 60] + own[n - 2] + count; }\n'), kind='near')
+NEARLY('own', two(OWNER, PUTS + 'int near own = 2; extern int near last; int near last; extern int count; int more(int n) { puts("more"); last = n; own += count; return own + last; }\n'), kind='near')
 # must leave alone: the same in large and in compact; a function of large that loads DS as huge's do (_loadds), and far variables of its own
 for m in 'lc': P('huge', 'near', THREE, model=m, equal=True, name='three_' + m)
 P('huge', 'near', two(PUTS + 'int k = 2; int far fv = 5; int more(int); int main(void) { puts("first"); fv += k; return more(k) + fv; }\n', PUTS + 'extern int k; extern int far fv; int _loadds more(int n) { puts("loads"); return n * k + fv; }\n'), model='l', equal=True, name='loadds')

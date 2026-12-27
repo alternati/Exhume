@@ -66,10 +66,12 @@ def _object(path, opts, data):
     """the decompiler's object. One that takes them is told where the strings and the floating constants are; one
     that does not finds them itself"""
     rows = lambda x: [[int(n) for n in l.split()] for l in open(f'{path[:-4]}.{x}')]; more = {}
-    if '-mh' in opts: return _tool['o'].Object(data, opts)         # its lists are of places in `_DATA`: huge has none, and it finds them itself
     if 'strings' in _tool['lists']: more['strings'] = [r[0] for r in rows('strings')]
     if 'constants' in _tool['lists']: more['constants'] = [tuple(r) for r in rows('constants')]
-    return _tool['o'].Object(data, opts, **more)
+    try: return _tool['o'].Object(data, opts, **more)
+    except ValueError:                                         # one that knows no list of a segment of another name, as a file's data has in huge
+        if '-mh' not in opts: raise
+        return _tool['o'].Object(data, opts)
 
 
 def steady(v, own=True):

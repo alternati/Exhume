@@ -426,7 +426,7 @@ class Flow:
         def imm():
             if c is None or not c.has_immediate or c.immediate_size != 2 or i.op_kind(i.op_count - 1) != OpKind.IMMEDIATE16: return None
             at = ip + c.immediate_offset
-            return None if at in P.rel else s.constant(at, P.within(f, i.immediate(i.op_count - 1) & 0xFFFF))
+            return None if at in P.rel else s.constant(at, P.within(f, i.immediate(i.op_count - 1) & 0xFFFF, i.ip))
         def after(q=1): return L[k + q] if k + q < len(L) else None
         for q in range(0 if mn in (M.CMP, M.TEST) else 1, i.op_count):      # half of it by itself: no pointer
             if reg(q) in HALF and not (mn == M.XOR and reg(0) == reg(1)): s.mark(val(HALF[reg(q)]), 'num', ip)
@@ -533,7 +533,7 @@ class Flow:
             if i.op_count > 1 and kind(1) not in (OpKind.REGISTER, OpKind.MEMORY):
                 v = i.immediate(1) & 0xFFFF; r = None
                 if c is not None and c.has_immediate and c.immediate_size == 2 and ip + c.immediate_offset in s.data:       # an array and an index
-                    r = s.points(s.dgroup, P.within(f, v), ip); regs[dst] = r if dst in WORDS else None; return
+                    r = s.points(s.dgroup, P.within(f, v, ip), ip); regs[dst] = r if dst in WORDS else None; return
                 if dst in WORDS:
                     r = s.moved(a, signed(v if mn == M.ADD else -v & 0xFFFF)); regs[dst] = r
                 elif a is not None: r = a                                     # p += n: the same type

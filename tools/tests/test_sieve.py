@@ -168,7 +168,7 @@ class Questions(unittest.TestCase):
         a, b = (types.SimpleNamespace(text=f'/* {c!r} */', why=[dict(x=(f'rv({c!r}, 2)', 3)), 'none'], n=5) for c in (Call(), Call())); self.assertNotEqual(a, b); a, b = exe2c.steady(a), exe2c.steady(b); self.assertEqual(a, b); self.assertIn('Call object>, 2)', a.why[0]['x'][0]); self.assertEqual(a.n, 5); L = ['x', ('y', 1)]; self.assertIs(exe2c.steady(L), L)
 
     def test_lists_in_huge(self):
-        """the decompiler is not given an object's strings and constants in huge, and is in the others"""
+        """an object's strings and constants are in the key of what the decompiler answers about it, in huge as in the others"""
         import sieve
         with tempfile.TemporaryDirectory() as d:
             s = types.SimpleNamespace(cache=answers.Cache(d), seen={}); p = os.path.join(d, 'M.OBJ'); got = {}
@@ -176,7 +176,7 @@ class Questions(unittest.TestCase):
                 for x in ('OBJ', 'strings', 'constants'): open(p[:-3] + x, 'w').write('o' if x == 'OBJ' else n)
                 s.seen.clear()
                 for m in ('-mh', '-ms'): got[m, n] = sieve.Stage.kept(s, p, [m])
-        self.assertEqual(got['-mh', '1'], got['-mh', '2']); self.assertNotEqual(got['-ms', '1'], got['-ms', '2'])
+        self.assertNotEqual(got['-mh', '1'], got['-mh', '2']); self.assertNotEqual(got['-ms', '1'], got['-ms', '2'])
 
     def test_settings(self):
         raw = lambda **t: dict(project=dict(name='a', root='/x'), binary=dict(exe='/x/P.EXE', dgroup_para=5), toolchain=dict(profile='p', home='/h', stage=['/h'], fpu='emulator', **t), exe2c=dict(budget=400)); a = answers.settings(raw())
@@ -188,7 +188,7 @@ class Questions(unittest.TestCase):
         """typeflow.settle reads nothing of the program that sieve.flow_question does not have, or that does not follow from it"""
         import exeobj, sieve, test_rules, typeflow
         from ruleprogs import PROGS
-        taken = {'refs', 'fns', 'at', 'ds', 'image', 'rules', 'r', 'based', 'far_vars', 'flow', 'deep', *sieve.FLOW_READS, *sieve.FLOW_SORTED}; seen, rules, on = set(), set(), []; settle = typeflow.settle; names = [n for n in PROGS if n.startswith(('elements', 'compared', 'sums', 'signedcmp', 'formats', 'calltable')) and n.endswith('acts')][:4]
+        taken = {'refs', 'fns', 'at', 'ds', 'image', 'rules', 'r', 'based', 'far_vars', 'flow', 'deep', *sieve.FLOW_READS, *sieve.FLOW_SORTED, *sieve.FLOW_IF_ANY}; seen, rules, on = set(), set(), []; settle = typeflow.settle; names = [n for n in PROGS if n.startswith(('elements', 'compared', 'sums', 'signedcmp', 'formats', 'calltable')) and n.endswith('acts')][:4]
         class Rules(tuple):
             def __contains__(s, x): on and rules.add(x); return tuple.__contains__(s, x)
         class Watched(exeobj.Program):

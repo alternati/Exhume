@@ -197,6 +197,80 @@ class Models(unittest.TestCase):
 
 
 @unittest.skipIf(missing(), missing())
+class Lists(unittest.TestCase):
+    def test_letter(self):
+        """a string that code reads a letter of is in the list of strings and has no name, in huge as in small; and the decompiler gets the list in huge too,
+        but for one that says it takes none of a segment of that name"""
+        import exe2c, exeobj
+        from unittest import mock
+        src = PUTS + 'int k = 2; int find(int c) { puts("a text"); return c == "-"[0]; } int main(void) { puts("another"); return find(k); }\n'
+        for m in 'sh':
+            d = tempfile.mkdtemp(prefix='rule')
+            try:
+                make(d, PROGS['cuts_near']._replace(files={'MAIN': (GO, src)}, model=m)); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse(); Q.write()
+                v = next(r.val for r in Q.refs if r.space == 'data' and r.form == 'direct' and Q.text(r.val) == 2 and Q.image[Q.dg + r.val] == 45); M = Q.mods[0]
+                with self.subTest(m): self.assertNotIn(v, Q.starts); self.assertIn(v - M.data[0], Q.sure_strings(M)); self.assertNotIn(f'_g_{v:04X}', Q.given)
+                p = os.path.join(d, 'o', 'objects', M.name + '.OBJ'); asked = []
+                def Object(data, opts, strings=None, constants=None):
+                    asked.append(strings)
+                    if strings is not None and old: raise ValueError('outside _DATA')
+                    return strings
+                for old in (False, True):
+                    with self.subTest((m, old)), mock.patch.dict(exe2c._tool, o=mock.Mock(Object=Object), lists=('strings', 'constants')):
+                        if old and m == 's': self.assertRaises(ValueError, exe2c._object, p, ['-ms'], b''); continue
+                        self.assertEqual(exe2c._object(p, ['-m' + m], b''), None if old else Q.sure_strings(M))
+            finally: shutil.rmtree(d, True)
+
+
+@unittest.skipIf(missing(), missing())
+class NearOfAnother(unittest.TestCase):
+    """the judge on what a file in huge reaches through DS and another file has (`extern int near x`): the offset is the one x has in its own
+    file's segment. It takes the C that names that variable, and refuses each other"""
+    @classmethod
+    def setUpClass(cls):
+        import exe2c
+        cls.d = tempfile.mkdtemp(prefix='rule'); cls.addClassCleanup(shutil.rmtree, cls.d, True)
+        more = PUTS + 'extern int near count; extern int near room[8]; int own = 2; int more(int n) { count += n; room[1] = own; return own + count; } int *give(void) { return &count; }\n'
+        make(cls.d, PROGS['nearextern_acts_int']._replace(files={**PROGS['nearextern_acts_int'].files, 'MORE': (GO, more)}))
+        cls.S = S = exe2c.Stage(os.path.join(cls.d, 'exhume.toml')); S.step_objects(); S.symbols(); cls.P = P = S.P
+        M = open(os.path.join(cls.d, 'P.MAP'), encoding='latin1').read(); at = {n: f'{p}:{o}' for p, o, n in re.findall(r'^ ([0-9A-F]{4}):([0-9A-F]{4})(?: idle|     )  (\S+)$', M, re.M)}
+        names = {P.reached(v): k[1:] for k, v in P.given.items() if k.startswith('_g_')}; place = lambda n, k: f'{at["_" + n][:5]}{int(at["_" + n][5:], 16) + k:04X}'
+        cls.name = {n + (str(k) if k else ''): names[place(n, k * 2)] for n, k in (('count', 0), ('text', 0), ('own', 0), ('pad', 2), ('room', 1))}
+        cls.at = at; cls.fns = [f for m in P.mods for f in m.fns][-2:]
+
+    def judged(s, body, k=0, **names):
+        """is this C of the function right? `{count}` and the others are the stage's names"""
+        f = s.fns[k]; S = s.S; m = next(m for m in s.P.mods if f in m.fns)
+        e = dict(name=f.name, start=f.start, end=f.end, module=m.name, opts=' '.join(S.opts({**m.sw, 'O': True, 'G': True})), stem=f'F{f.start:04X}', note='', verdict='EXACT'); n = {**s.name, **names, 'f': f.name[1:]}
+        p = S.source(e, re.sub(r'\$(\w+)', lambda x: n[x[1]], body), 'src'); return S.judge([p])[p]
+
+    BODY = 'extern int near $count; extern int near $room1; extern int $own;\nint $f(int n)\n{\n    $count += n; $room1 = $own; return $own + $count;\n}\n'
+    def body(s): return s.BODY.replace('extern int $own', 'int $own')
+
+    def test_right(s): ok, why = s.judged(s.body()); s.assertTrue(ok, why)
+
+    def test_address(s):
+        ok, why = s.judged('extern int near $count;\nint *$f(void)\n{\n    return &$count;\n}\n', 1); s.assertTrue(ok, why)
+        ok, why = s.judged('extern int near $text;\nint *$f(void)\n{\n    return &$text;\n}\n', 1); s.assertFalse(ok, why)
+
+    def test_another_refused(s):
+        """a variable of the same other file beside it, or a word into it; this file's own; the library's or another's at any other offset"""
+        for n in ('text', 'pad2', 'room1'):
+            with s.subTest(n): ok, why = s.judged(s.body(), count=s.name[n], room1=s.name['room1'] if n != 'room1' else s.name['count']); s.assertFalse(ok, why); s.assertIn('verify', why)
+
+    def test_same_place_refused(s):
+        """the name of the place that DS and the offset are together, in the middle of whatever is there, is another variable's: the same linear address says nothing"""
+        import verify
+        here = f'{s.P.dpara[s.P.para(s.fns[0].start)]:04X}'; off = s.at['_count'][5:]; t = os.path.join(s.S.out, 'symbols.tsv'); was = open(t).read()
+        linear = int(here, 16) * 16 + int(off, 16)
+        try:
+            # another way to write it is not it; and with a name of its own at that place of this file's segment, the code reaches that one
+            for text in (f'{linear - 16 >> 4:04X}:{(linear & 15) + 16:04X}', f'{here}:{off}'):
+                with s.subTest(text): open(t, 'w').write(was + f'_g_other\t{text}\trecovered\n'); s.S.P.given['_g_other'] = f'DS:0000'; ok, why = s.judged(s.body(), count='g_other') if not text.startswith(here) else s.judged(s.body()); s.assertFalse(ok, why); s.assertIn('verify', why)
+        finally: open(t, 'w').write(was); s.S.P.given.pop('_g_other', None)
+
+
+@unittest.skipIf(missing(), missing())
 class Overlays(unittest.TestCase):
     def test_says(self):
         """an EXE with overlays: the stubs are read as the linker's map has them, the manager is library and no file; with the overlaid

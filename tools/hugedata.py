@@ -17,7 +17,7 @@ loads is its file's, and the file's data begins in the sixteen bytes from there.
 The analysis has one space of data for all models, an offset from DGROUP's paragraph. Here it goes on past DGROUP: an address in
 a file's segment is (paragraph - DGROUP) * 16 + offset, which can be more than 64K. `virtual` makes one of a word in the code."""
 import re, struct
-from collections import defaultdict
+from collections import Counter, defaultdict
 import filedata
 from objwrite import Short
 from iced_x86 import FlowControl as FC, Mnemonic as M, OpKind, Register as R
@@ -31,7 +31,7 @@ class Bare:
 
 
 class HugeData:
-    huge = False; bare = {}
+    huge = False; bare = {}; near_of = {}
 
     def data_segments(s):
         """s.dpara {the paragraph of a file's code: that of its data}, from the entries of its functions; s.data_paras: those, the other files' and DGROUP's.
@@ -148,22 +148,22 @@ class HugeData:
         if x[0] == 'over': p = s.flat['stubs'][x[1]]; return p and p * 16
         r = s.flat['table'][x[1]]; return r[1] if r[2] > r[1] else None
 
-    def data_base(s, f):
-        """where the data segment of function f's file begins, from DGROUP"""
-        return (s.dpara.get(s.para(f.start), s.r.dgroup) - s.r.dgroup) * 16 if s.huge else 0
+    def data_base(s, f, ip=None):
+        """where the data segment of function f's file begins, from DGROUP; for the instruction at ip, that of the file whose variable it reaches (near_others)"""
+        return (s.near_of.get(ip) or s.dpara.get(s.para(f.start), s.r.dgroup)) * 16 - s.dg if s.huge else 0
 
     def virtual(s, p, v):
         """the word v as an offset in the segment at paragraph p. One that is past all data is before the segment (`tab[i - 2]`)"""
         if not s.huge: return v
         a = (p - s.r.dgroup) * 16 + v; return a if a < s.stack_at or a < 0x10000 else a - 0x10000
 
-    def within(s, f, v):
-        """the word v, of the code of function f, as an offset in the segment DS has there"""
-        return s.virtual(s.dpara.get(s.para(f.start), s.r.dgroup), v) if s.huge else v
+    def within(s, f, v, ip=None):
+        """the word v, of the code of function f (of its instruction at ip), as an offset in the segment DS has there"""
+        return s.virtual(s.near_of.get(ip) or s.dpara.get(s.para(f.start), s.r.dgroup), v) if s.huge else v
 
     def written(s, f, i):
         """the displacement instruction i of f has in the EXE: rebase has changed the ones through DS"""
-        return i.memory_displacement - s.data_base(f) & 0xFFFF if s.huge and i.ip in s.based else i.memory_displacement
+        return i.memory_displacement - s.data_base(f, i.ip) & 0xFFFF if s.huge and i.ip in s.based else i.memory_displacement
 
     def near_word(s, o):
         """the word of initialised data at o, as an offset in the segment it is in: what a `near` pointer there points to"""
@@ -176,7 +176,7 @@ class HugeData:
         for i, c in f.code:
             s.based.discard(i.ip)
             if i.memory_segment == R.DS and c.has_displacement and c.displacement_size == 2 and i.op_count and any(i.op_kind(k) == OpKind.MEMORY for k in range(i.op_count)) and i.mnemonic != M.LEA:
-                i.memory_displacement = s.virtual(p, i.memory_displacement & 0xFFFF); s.based.add(i.ip)
+                i.memory_displacement = s.virtual(s.near_of.get(i.ip) or p, i.memory_displacement & 0xFFFF); s.based.add(i.ip)
 
     def through_segments(s, f):
         """what f reaches by a segment of its own: ({place of an offset: (paragraph, place of the segment word)}, the segment words that go
@@ -225,6 +225,39 @@ class HugeData:
                 out[b] = s.rel[a], a; break
         return out, loads
 
+    def near_others(s):
+        """{instruction: paragraph} of what the code reaches through DS and is not of its file: `extern int near x` of another one. The linker writes the
+        offset x has in its own file's segment, and DS is this file's (so the program reads another place than its source says). What shows it is an
+        offset behind the file's own data. Whose x is: the file that has a variable beginning at that offset, by its own code or through its segment.
+        Of several, the one that has the most of all such offsets, and s.doubts says so. If none has, the only one that can be long enough to have it (what DGROUP has is the library's, by name).
+        A pointer cannot be where the image has a number and the linker no segment: with that a file is no candidate, and one whose own code loads a
+        pointer from such a place in its own data, at an offset found so, has it from the other file too"""
+        if not s.huge or 'nearextern' not in s.rules: return {}
+        dg = s.r.dgroup; base = lambda p: (p - dg) * 16; paras = sorted(s.data_paras); mine = lambda r: s.dpara.get(s.para(r.fn))
+        ends = {p: min([base(q) + 16 for q in paras if q > p] + [s.lib_data]) for p in paras}            # the next file begins in the first sixteen bytes of its paragraph
+        refs = [r for r in s.refs if r.space == 'data' and r.fn is not None and r.form in ('direct', 'indexed', 'imm') and r.ip not in s.checks]
+        have = defaultdict(set); have[dg] |= set(s.libdata); out = []; inside = []
+        for r in refs:
+            p = s.far_of[r.at][0] if r.at in s.far_of else mine(r)
+            if p is None: continue
+            if r.at not in s.far_of: (inside if r.val < ends[p] else out).append((r, r.val - base(p)))
+            if r.val < ends.get(p, 0): have[p].add(r.val - base(p))
+        ptr = {o for r, o in out if s.ins[r.ip].mnemonic in (M.LES, M.LDS)}
+        def barred(p, o):
+            o = o if o in ptr else o - 2; a = s.dg + base(p) + o + 2
+            return o in ptr and a + 2 <= len(s.image) and a not in s.rel and s.image[a:a + 2] != b"\0\0"
+        S = {o for r, o in out if r.form == 'direct' or any(o in have[p] for p in paras)}; owner = {}; got = {}
+        cand = {o: [p for p in paras if o in have[p] and not barred(p, o)] for o in S}; most = Counter(p for L in cand.values() for p in L)
+        for o, L in sorted(cand.items()):
+            if not L: L = [p for p in paras if p != dg and base(p) + o < ends[p] and not barred(p, o)]; L = L if len(L) == 1 else []
+            if L: owner[o] = max(L, key=lambda p: (most[p], -p))
+            if len(L) != 1:
+                r = next(r for r, x in out if x == o)
+                s.near_open.append(dict(at=r.at, fn=r.fn, val=base(owner[o]) + o if L else r.val, kind='whose near variable', taken=f'{owner[o]:04X}:{o:04X}' if L else 'no file\'s', why=f'offset {o:04X} through DS is behind the file\'s own data: ' + (f'{len(L)} files have a variable there, this one has the most of such offsets' if L else 'no file is known to have a variable there')))
+        for r, o in out + [(r, o) for r, o in inside if o in owner and barred(mine(r), o)]:
+            if o in owner and owner[o] != mine(r): got[r.ip] = owner[o]
+        return got
+
     def divide_data(s):
         """each file's data (what filedata.share does for the other models): one segment, that begins in the paragraph its functions load.
         Where in those sixteen bytes: what is reached by the paragraph of the file before lies in front, what is reached by this file's
@@ -236,7 +269,7 @@ class HugeData:
         size = {**s.strings, **s.consts, **s.values}; things = []; through = []         # (address, its end, the first file that can have it, the last); (address, its end, the paragraph it is reached by)
         for r in s.refs + s.dref:
             if r.space != 'data' or not s.mine(r.val) or r.form == 'indexed': continue
-            p = s.far_of[r.at][0] if r.at in s.far_of else s.rel.get(r.at + 2) if r.fn is None else None; k = [at[r.fn]] if p is None and r.fn is not None else have.get(p) or range(len(mods))
+            p = s.far_of[r.at][0] if r.at in s.far_of else s.near_of[r.ip] if r.ip in s.near_of else s.rel.get(r.at + 2) if r.fn is None else None; k = [at[r.fn]] if p is None and r.fn is not None else have.get(p) or range(len(mods))
             things.append((r.val, r.val + (size.get(r.val) or max(r.size, 1)), min(k), max(k))); through.append((*things[-1][:2], p))
         even = lambda v: v + (v & 1); pool = {e for d in (s.strings, s.consts) for e in (even(v + n) for v, n in d.items())}; parts = [filedata.Part(lo, lo, lo, 'shown')]
         for k in range(1, len(mods)):

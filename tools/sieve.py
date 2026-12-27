@@ -107,10 +107,9 @@ class Stage(exe2c.Stage):
         return {n: e['answer'] for n, e in got.items()}
 
     def kept(s, path, opts):
-        """the names in the cache of an object and its two lists. In huge the decompiler is not given the lists (exe2c._object)"""
-        k = path, '-mh' in opts
-        if k not in s.seen: s.seen[k] = tuple(s.cache.blob(open(p, 'rb').read()) if p else None for p in (path, *(None if k[1] else f'{path[:-4]}.{x}' for x in ('strings', 'constants'))))
-        return s.seen[k]
+        """the names in the cache of an object and its two lists, which the decompiler is given in every model (exe2c._object)"""
+        if path not in s.seen: s.seen[path] = tuple(s.cache.blob(open(p, 'rb').read()) for p in (path, *(f'{path[:-4]}.{x}' for x in ('strings', 'constants'))))
+        return s.seen[path]
 
     def pool(s, jobs, run=exe2c._run):
         by = {j[0]: j for j in jobs}; s.seen.clear()
@@ -270,12 +269,13 @@ def remembered(cache, settle):
 # at what it does read. (based, dpara, stack_at: huge changes the instructions themselves, by these)
 FLOW_READS = ('model', 'doubts', 'ranges', 'dg', 'c0_data', 'lib_data', 'bss_start', 'lib_bss', 'bss_end', 'text_end', 'segments', 'stack_at', 'held_data', 'huge', 'far_code', 'far_data', 'args')
 FLOW_SORTED = ('lib', 'libdata', 'proto', 'gives', 'rel', 'dpara')
+FLOW_IF_ANY = ('near_of',)                      # what few programs have: nothing in the key of the others
 
 
 def flow_question(P):
     f = lambda f: (f.start, f.end, f.code_end, f.pascal, f.framed, f.fn and (sorted(f.fn.tables.items()), sorted(f.fn.tabat.items()), sorted(f.fn.search.items())))
     return (P.image, [tuple(getattr(r, k) for k in r.__slots__) for r in P.refs], [f(x) for x in P.fns], *(getattr(P, x, None) for x in FLOW_READS), *(sorted(getattr(P, x, {}).items()) for x in FLOW_SORTED), sorted(P.far_vars), sorted(getattr(P, 'based', ())),
-            [r for r in rulebook.FLOW if r in P.rules], [rulebook.N[r] for r in rulebook.FLOW if r in rulebook.N], [rulebook.N[x] for x in ('text_long', 'text_share')])
+            [r for r in rulebook.FLOW if r in P.rules], [rulebook.N[r] for r in rulebook.FLOW if r in rulebook.N], [rulebook.N[x] for x in ('text_long', 'text_share')], *(sorted(getattr(P, x).items()) for x in FLOW_IF_ANY if getattr(P, x, None)))
 
 
 def products(P):

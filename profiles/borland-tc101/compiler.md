@@ -26,6 +26,7 @@ BUMPY.EXE's game files were built compact model, without `-1`, and with stack ch
 - **`-N`** (stack checking) gives every function `push bp; mov bp,sp; cmp [__stklen],sp; ja +3; call N_OVERFLOW@` before anything else, even a function with no locals. Without `-N` that function is 9 bytes short.
 - **No `-1`**: a constant argument is pushed as `mov ax,imm; push ax` (a char as `mov al,imm; push ax`), not `push imm`.
 - **Two ints or one long**: two adjacent words copied as `mov ax,[a]; mov [b],ax; mov ax,[a+2]; mov [b+2],ax` are two `int` assignments. A `long` assignment loads both halves first (`ax`, `dx`), stores the high word first, and is 2 bytes longer.
+- **`extern int near x` in huge** compiles to `ds:[x]` with a fixup framed by x's own segment, though DS has the segment of the file that says it: TLINK writes x's offset in its own file's segment, and the program reads whatever its own file has there. The port and TCC.EXE give the same bytes.
 
 ## Tools
 
