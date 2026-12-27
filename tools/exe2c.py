@@ -179,7 +179,7 @@ class Stage:
         return re.sub(r'\s*-(N|k|G|O|Z)-?(?=\s|$)', '', ' ' + s.cfg.c_opts).split()
 
     def opts(s, sw):
-        return s.base_opts() + [t for x, t in (('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z'), ('Yo', '-Yo')) if sw.get(x)]
+        return s.base_opts() + [t for x, t in (('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z'), ('Y', '-Y'), ('Yo', '-Yo')) if sw.get(x)]
 
     def firm(s):
         """a function exact under other switches than its file's: is that for want of compiles under the file's? With all
@@ -189,7 +189,7 @@ class Stage:
             P.modules(s.cfg.c_opts); P.write(); c = lambda f: tuple(f.module.sw[x] for x in 'GOZ')
             odd = [f for f in P.fns if 0 in P.trial.get(f.start, {}).values() and P.miss(f, c(f)) >= 1 and (f.start, c(f)) not in done]
             if not odd: break
-            jobs = [((f.start, c(f)), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c(f)), N=f.sw.get('N'), k=f.sw.get('k'))), s.opt['budget']) for f in odd]
+            jobs = [((f.start, c(f)), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c(f)), N=f.sw.get('N'), k=f.sw.get('k'), Y=f.sw.get('Y'))), s.opt['budget']) for f in odd]
             for (a, x), r in s.pool(jobs).items():
                 if r['verdict'] == 'EXACT': P.trial[a][x] = 0; P.firm.discard(a)
                 else: P.firm.add(a)
@@ -209,7 +209,7 @@ class Stage:
             P.modules(s.cfg.c_opts); P.write(); fits = lambda f, c: all(f.sw.get(x) in (None, v) for x, v in zip('GO', c))
             want = [(f, c) for m in P.mods for f in m.fns if m.leans and f.start in P.trial and 0 not in P.trial[f.start].values() for c in [tuple(m.sw[x] for x in 'GOZ'), *m.leans] if fits(f, c) and (f.start, c) not in done]
             if not want: break
-            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'))), s.opt['budget']) for f, c in want]
+            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'), Y=f.sw.get('Y'))), s.opt['budget']) for f, c in want]
             for (a, c), r in s.pool(jobs).items():
                 if r['verdict'] == 'EXACT': P.trial[a][c] = 0
             done |= {j[0] for j in jobs}
@@ -220,7 +220,7 @@ class Stage:
         s.need(); P = s.P; P.trial = {}; n = 0; t0 = time.time(); of = {int(a, 16): v for a, v in s.opt.get('switches_budget_of', {}).items()}
         if of.keys() - P.at.keys(): sys.exit('exe2c: switches_budget_of: no function begins at ' + ' '.join(f'{a:04X}' for a in sorted(of.keys() - P.at.keys())))
         def tried(want):
-            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'))), of.get(f.start, s.opt['switches_budget'])) for f, c in want]
+            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'), Y=f.sw.get('Y'))), of.get(f.start, s.opt['switches_budget'])) for f, c in want]
             jobs.sort(key=lambda j: -(P.at[j[0][0]].end - j[0][0]))
             for (a, c), r in s.pool(jobs).items(): P.trial.setdefault(a, {})[c] = 0 if r['verdict'] == 'EXACT' else r['score']
             return len(jobs)

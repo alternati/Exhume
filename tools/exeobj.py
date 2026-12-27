@@ -67,7 +67,7 @@ from iced_x86 import Decoder, Code, FlowControl, Mnemonic as M, OpKind, Register
 FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
-SWITCHES = ('N', 'k', 'G', 'O', 'Z')          # -N; k: -k-; the rest as they are written
+SWITCHES = ('N', 'k', 'G', 'O', 'Z', 'Y')          # -N; k: -k-; the rest as they are written. Y only where a near function shows it
 RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv', 'relocs', 'between', *rulebook.MORE)
 
 
@@ -163,7 +163,7 @@ class Program(FarCode, HugeData):
         s.r.write_config(); s.r.exe_facts()
         s.image = s.r.image; s.dg = s.r.dgroup * 16; s.rel = s.r.rel
         # the segments a relocation names above _TEXT: _TEXT ends at the first
-        s.text_end = s.r.seg_end(0); s.find_segments(); s.data_segments(); s.restore(); s.map()
+        s.text_end = s.r.seg_end(0); s.marks = s.find_marks(); s.find_segments(); s.data_segments(); s.restore(); s.map()
         s.base = 0x10000; s.procs = {}
         if s.use_listing:
             import listing
@@ -389,7 +389,7 @@ class Program(FarCode, HugeData):
     def width(s, a): return 4 if a == 'long' or a == 'ptr' and s.far_data or a == 'fn' and s.far_code else 2
 
     # ================================================================ the functions
-    def frame(s, a): return s.image[a:a + 3] in (b'\x55\x8b\xec', b'\x55\x89\xe5') or s.image[a:a + 1] == b'\xc8'
+    def frame(s, a): return a in s.marks or a - 1 not in s.marks and s.image[a:a + 3] in (b'\x55\x8b\xec', b'\x55\x89\xe5') or s.image[a:a + 1] == b'\xc8'
 
     def read(s, a, b):
         """(Fn or None, why not)"""
@@ -691,7 +691,7 @@ class Program(FarCode, HugeData):
                 return None
             g = s.at.get(t)
             if g is None or not g.fn: return None
-            return s.uses((t, s.args + k), seen)
+            return s.uses((t, s.args_of(g) + k), seen)
         if u[0] == 'ret': return s.uses(u, seen)
         if u[0] == 'slot': return s.uses(u[1:], seen)
         if u[0] == 'reg': return s.uses((u[1], u[2]), seen)
@@ -1276,7 +1276,7 @@ class Program(FarCode, HugeData):
         a = None
         for n, i in enumerate(reversed(I)):
             r = i.op0_register if i.op_count and i.op0_kind == OpKind.REGISTER else None
-            if i.flow_control == FC.RETURN if not n else i.mnemonic == M.LEAVE or i.mnemonic == M.POP and r in (R.SI, R.DI, R.BP, R.DS) or i.mnemonic == M.MOV and r == R.SP and i.op1_kind == OpKind.REGISTER and i.op1_register == R.BP: a = i.ip
+            if i.flow_control == FC.RETURN if not n else i.mnemonic == M.LEAVE or i.mnemonic == M.DEC and r == R.BP or i.mnemonic == M.POP and r in (R.SI, R.DI, R.BP, R.DS) or i.mnemonic == M.MOV and r == R.SP and i.op1_kind == OpKind.REGISTER and i.op1_register == R.BP: a = i.ip
             else: break
         return a
 
@@ -1291,6 +1291,8 @@ class Program(FarCode, HugeData):
             I = [i for i, c in f.code]; reg = lambda i, k: i.op_register(k) if k < i.op_count and i.op_kind(k) == OpKind.REGISTER else None
             if f.fn:
                 if f.framed: seen('N', f.fn.stkchk and s.overflows(f))
+                # -Y marks the frames of near functions (frame.c, overlay_marker), and nothing shows in a far one
+                if f.framed and s.far_code and I and I[-1].mnemonic == M.RET and (f.fn.marked or 'marked' in s.rules and s.marks): f.signs.setdefault('Y', Counter())[f.fn.marked] += 1
                 # an interrupt function, or one that saves all registers, pushes them before its `mov bp,sp` (frame.c)
                 if not f.framed: seen('k', True) if not any(i.mnemonic == M.MOV and reg(i, 0) == R.BP and reg(i, 1) == R.SP for i in I) else None
                 # a frame that nothing uses: -k- leaves it out, but for a function with parameters it does not use
@@ -1407,7 +1409,7 @@ class Program(FarCode, HugeData):
             m.sw = dict(zip('GOZ', c)); m.ties = ties[1:]
             # the settings of -G and -O that only the scores of functions never exact are against
             hold = {k: sum(s.miss(f, k, False) for f in m.fns) for k in C}; m.leans = [k for k, v in zip(C, vs) if k[2] == c[2] and v > low and hold[k] <= hold[c]]
-            for x in 'Nk':
+            for x in 'NkY':
                 v = {f.sw[x] for f in m.fns if x in f.sw}; m.sw[x] = next(iter(v)) if len(v) == 1 else None
             # settled only by a function whose code excludes the other setting, or that comes back exact
             # under one and not the other: a function that is never exact only leans to a setting. That
@@ -1642,7 +1644,7 @@ class Program(FarCode, HugeData):
     def tables(s):
         W = lambda n: open(os.path.join(s.out, n), 'w')
         b = {True: '+', False: '-', None: '?'}
-        sw = lambda d: ' '.join(f'{x}{b[d.get(x)]}' for x in SWITCHES)
+        sw = lambda d: ' '.join(f'{x}{b[d.get(x)]}' for x in SWITCHES if x != 'Y' or d.get(x) is not None)
         with W('modules.tsv') as o:
             o.write('# module\tfirst\tlast\t_DATA\t_BSS\tswitches seen (+ given, - not, ? the code does not say)\tcould begin between\twhy it begins\n')
             for m in s.mods: o.write(f'{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{m.data[0]:04X}-{m.data[1]:04X}\t{m.bss[0]:04X}-{m.bss[1]:04X}\t{sw(m.sw)}\t{m.early[0]:04X}-{m.early[1]:04X}\t{m.why}\n')
@@ -1656,7 +1658,7 @@ class Program(FarCode, HugeData):
         with W('data.tsv') as o: filedata.table(s, s.users, o)
         with W('switches.tsv') as o:
             o.write('# module\tfirst\tlast\tfunctions\tswitches\tnot settled by the code\n')
-            for m in s.mods: o.write(f"{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{len(m.fns)}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in 'GONkZ' if m.sw.get(x))}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in m.open)}\n")
+            for m in s.mods: o.write(f"{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{len(m.fns)}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in 'GONkZY' if m.sw.get(x))}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in m.open)}\n")
         with W('functions.tsv') as o:
             o.write('# module\tstart\tend\tname\tswitches seen\tnote\n')
             for f in s.fns: o.write(f'{f.module.name}\t{f.start:04X}\t{f.end:04X}\t{f.name}\t{sw(f.sw)}\t{f.note or ""}\n')
@@ -1709,8 +1711,10 @@ class Program(FarCode, HugeData):
         s.load(fresh); s.find(); s.pending = []; s.decided = []
         s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
         # the overlaid files were read behind the root's: where the data says they were linked among them, read again so
-        b = s.linked_before() if s.flat and 'interleaved' in s.rules and not any(s.flat['before']) else None
+        s.loose = set(); b = s.linked_before() if s.flat and 'interleaved' in s.rules and not any(s.flat['before']) else None; loose = s.loose
         if b and any(b): s.__init__(*s.init_args, before=b); s.load(fresh); s.find(); s.pending = []; s.decided = []; s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
+        if s.flat and not (s.huge and s.order):
+            for k in sorted(loose): s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has data and no string of its own: nothing says where it was linked, and ' + ('it is taken with the overlaid file beside it' if b and any(b) else 'it is taken behind the root'))
         return s
 
     def linked_before(s):
@@ -1737,10 +1741,15 @@ class Program(FarCode, HugeData):
             if t > N['short_text'] and mod(r.fn) and not (k < len(direct) and direct[k] < r.val + t): users[r.val].add(mod(r.fn).start)
         for r in getattr(s, 'dref', []):
             if r.space == 'data' and r.val in users: users[r.val].add(None)                 # a pointer in data: whose, is not known
+        # (an overlaid file with a variable that no other file names, and no string, can have been anywhere between its neighbours)
+        by = defaultdict(set)
+        for r in s.refs:
+            if r.space == 'data' and r.form in ('direct', 'indexed') and r.fn is not None and s.user_data(r.val): by[r.val].add((mod(r.fn) or s.mods[0]).start)
+        s.loose = {over[m] for ms in by.values() if len(ms) == 1 for m in ms if m in over}
         span = {}
         for v, ms in users.items():
             if len(ms) == 1 and None not in ms: m = next(iter(ms)); lo, hi = span.get(m, (v, v)); span[m] = min(lo, v), max(hi, v)
-        seq = sorted(span, key=lambda m: span[m])
+        seq = sorted(span, key=lambda m: span[m]); s.loose -= {over[m] for m in span if m in over}
         if any(span[a][1] >= span[b][0] for a, b in zip(seq, seq[1:])): return None
         roots = [m for m in seq if m not in over]; ovs = [m for m in seq if m in over]
         if roots != sorted(roots) or ovs != sorted(ovs): return None

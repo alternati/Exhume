@@ -13,6 +13,7 @@ UW2.EXE was built medium model with 186 instructions. **The switches vary by sou
 - seg023 and seg036 (resident): `-mm -1 -G -O -d`; seg023 proves `-G` and `-O` (without either, functions change size).
 - The UW2 file holding CycleColours (file offset 0x802C4) needed `-Z` to match its register reuse.
 - **seg045 was compiled without `-Y`.** Its argument-less functions have no `push bp; mov bp,sp`, which needs `-k-`, and `-Y` forces the standard frame even with `-k-`. It is the one UW2 file known not to use `-Y` (`-mm -1 -G -O -d -k-`).
+- **With `-Y` or `-Yo` a function declared `near` has a mark**: `inc bp` before `push bp; mov bp,sp`, and `dec bp` between `pop bp` (or `leave`) and its near return (codegen/frame.c, `overlay_marker`; medium, large and huge, since `-Y` is refused in small and compact). A far function has none, and neither has a near one with no frame: with `-k-` one without parameters and locals has no frame, also under `-Y`. So the mark shows `-Y`, and a near frame without it shows that the file was compiled without. Measured with invented programs (tools/tests/ruleprogs.py `marked_`) and with zlib and gzip built with their static functions near.
 
 So if reloads differ in a way restructuring cannot fix, try the file with and without `-Z`. BUMPY's T0BF9 also needs `-Z`: three functions store through one far struct pointer after a single `les bx`.
 

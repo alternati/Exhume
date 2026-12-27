@@ -270,7 +270,7 @@ class Flow:
             for at, v in list(top(top(n).kind).consts):
                 if not P.far_code and v in P.at and P.at[v].fn:
                     for q, a in enumerate(args):
-                        if P.args + 2 * q in s.used(P.at[v]) and isinstance(a, Node) and (at, v, id(a)) not in s.known: s.known.add((at, v, id(a))); s.link(a, s.cell(s.frame(v), P.args + 2 * q))
+                        if P.args_of(P.at[v]) + 2 * q in s.used(P.at[v]) and isinstance(a, Node) and (at, v, id(a)) not in s.known: s.known.add((at, v, id(a))); s.link(a, s.cell(s.frame(v), P.args_of(P.at[v]) + 2 * q))
 
     def nodes(s):
         out = []; seen = set(); todo = [top(s.dgroup)] + [top(o) for o in s.frames.values()]; start = [n for n in [x for c in s.consts.values() for x in c] + list(s.rets.values()) + [x for t in s.sums for x in t[:2]] + [x for t in s.links for x in t] if n is not None]
@@ -443,9 +443,9 @@ class Flow:
             args = stack[::-1][:n // 2] if n else stack[::-1]
             name = P.lib.get(t) if t is not None else None
             if t in P.at and P.at[t].fn:
-                g = P.at[t]; callee = s.frame(t); mine = s.used(g)
+                g = P.at[t]; callee = s.frame(t); mine = s.used(g); lo = P.args_of(g)
                 for q, a in enumerate(args):
-                    if P.args + 2 * q in mine and a is not None and a != 'ds': s.link(a, s.cell(callee, P.args + 2 * q))
+                    if lo + 2 * q in mine and a is not None and a != 'ds': s.link(a, s.cell(callee, lo + 2 * q))
                 if g.pascal: del stack[max(0, len(stack) - g.pascal // 2):]
             elif name: s.library(f, name, args, ip)
             if fc == FC.INDIRECT_CALL: s.calls.append((cell if kind(0) == OpKind.MEMORY else val(reg(0)), args))
@@ -590,7 +590,7 @@ class Flow:
         of is no parameter: with va_start it is whatever comes after the last"""
         if not hasattr(s, '_used'): s._used = {}
         if g.start not in s._used:
-            s._used[g.start] = {i.memory_displacement for i, _ in g.code if i.mnemonic != M.LEA and i.memory_base == R.BP and s.P.args <= i.memory_displacement < TOP}
+            lo = s.P.args_of(g); s._used[g.start] = {i.memory_displacement for i, _ in g.code if i.mnemonic != M.LEA and i.memory_base == R.BP and lo <= i.memory_displacement < TOP}
         return s._used[g.start]
 
     def library(s, f, name, args, ip):

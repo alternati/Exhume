@@ -82,7 +82,7 @@ def judged(d, p, out):
     for f in Q.fns:
         n = mine(f.start)
         if n is None or n in asm or '#pragma option' in p.files[n][1]: continue
-        sw = p.files[n][0].split(); w['switches'] += sum(v != (('-' + x if x != 'k' else '-k-') in sw) for x, v in f.sw.items())
+        sw = p.files[n][0].split(); w['switches'] += sum(v != (('-' + x if x != 'k' else '-k-') in sw or x == 'Y' and '-Yo' in sw) for x, v in f.sw.items())
     for x in open(os.path.join(rec, 'limits.tsv')).read().splitlines()[1:]:
         l = x.split('\t'); w['unsure'] += sum(int(l[1], 16) <= a <= int(l[2], 16) for a in Q.at) if l[3] == 'unknown' else l[3] != 'shown'
     w['unsure'] += open(os.path.join(rec, 'data.tsv')).read().count(': range ') + sum(len(x.split('\t')[-1].split()) for x in open(os.path.join(rec, 'switches.tsv')).read().splitlines()[1:])
@@ -226,14 +226,15 @@ class Overlays(unittest.TestCase):
 
     def test_two_with_no_code(self):
         """huge: two files with only data beside each other, one of the root and one overlaid. The EXE is the same with either first, and that is
-        said, in overlays.tsv and with the link; where an overlay's code or the numbers of files decide, nothing is"""
+        said, in overlays.tsv and with the link; where an overlay's code or the numbers of files decide, nothing is. In the other models
+        what is said is an overlaid file with data and no string"""
         import exeobj, relink
         a = PROGS['filerows_acts_twodata']; F = a.files; b = a._replace(files={'MAIN': F['MAIN'], 'DA': ('-O -Yo', F['DA'][1]), 'DB': ('-O -Y', F['DB'][1]), 'OVER': F['OVER']}); self.assertEqual(exe(a), exe(b))
-        for p, n in ((a, 1), (PROGS['filerows_acts_onlydata'], 0), (PROGS['filerows_acts_mute'], 0), (PROGS['filerows_acts_other'], 0)):
+        for p, n in ((a, 1), (PROGS['filerows_acts_onlydata'], 0), (PROGS['filerows_acts_mute'], 0), (PROGS['filerows_acts_other'], 0), (PROGS['interleaved_acts_mute'], -1), (PROGS['interleaved_acts_turn_l'], 0), (PROGS['overlaid_acts_two_l'], 0)):
             d = tempfile.mkdtemp(prefix='rule')
             try:
                 make(d, p); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse(); Q.write()
-                with self.subTest(p.name if hasattr(p, 'name') else n): self.assertEqual(len(Q.order_open), n); self.assertEqual(open(os.path.join(d, 'o', 'overlays.tsv')).read().count('linked first'), n)
+                with self.subTest(p.name if hasattr(p, 'name') else n): t = open(os.path.join(d, 'o', 'overlays.tsv')).read(); self.assertEqual(len(Q.order_open), abs(n)); self.assertEqual((t.count('linked first'), t.count('nothing says where it was linked')), (max(n, 0), max(-n, 0)))
             finally: shutil.rmtree(d, True)
 
     def test_day(self):

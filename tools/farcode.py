@@ -53,6 +53,48 @@ class FarCode:
     def args(s): return 6 if s.far_code else 4               # where the parameters begin, from BP
     args = property(args)
 
+    def args_of(s, g):
+        """the same for one function: a near one of a model with far code has two bytes less of return address"""
+        return 4 if s.far_code and 'nearargs' in s.rules and any(i.code in (Code.RETNW, Code.RETNW_IMM16) for i, _ in g.code) else s.args
+
+    # ---------------------------------------------------------------- the near functions of -Y
+    def find_marks(s):
+        """where the near functions compiled with -Y begin. The compiler marks the frame of such a one (codegen/frame.c, overlay_marker): `inc bp`
+        in front of `push bp; mov bp,sp`, and `dec bp` between its `pop bp` or `leave` and its return. The byte in front alone can be the
+        last of a switch table; the exit cannot be of a frame that began without it"""
+        return {m.start() for m in re.finditer(b'\x45\x55\x8b\xec', s.image[:s.dg]) if s.marked_exit(m.start() + 1)} if s.far_code and 'marked' in s.rules else set()
+
+    def marked_exit(s, a):
+        """does the function at a return, and only so: `dec bp` and a near return behind what takes its frame down"""
+        img = s.image; seen = {}; todo = [a]; found = False
+        while todo:
+            p = todo.pop(); last = [0, 0]
+            while p not in seen and 0 <= p < s.dg:
+                b = img[p:p + 16]; k = b[1] - 0x34 if b[0] == 0xCD else -1            # the emulator's interrupts: an instruction of the 8087 behind each
+                if k == 9: seen[p] = 0; p += 2; continue
+                skip = 0 if not 0 <= k <= 8 else 1 if k < 8 else 2
+                if skip: b = bytes([0xD8 + k if k < 8 else 0xD8 | b[2] & 7]) + b[skip + 1:]
+                i = seen[p] = Decoder(16, b, ip=p + skip).decode(); fc = i.flow_control; m = i.mnemonic
+                if m == M.INVALID: return False
+                if fc == FC.RETURN:
+                    if i.code not in (Code.RETNW, Code.RETNW_IMM16) or last != [1, 2]: return False
+                    found = True; break
+                bp = i.op_count and i.op0_kind == OpKind.REGISTER and i.op0_register == R.BP
+                last = [last[1], 1 if m == M.LEAVE or m == M.POP and bp else 2 if m == M.DEC and bp else 0]
+                if fc == FC.CONDITIONAL_BRANCH: todo.append(s.near(i))
+                elif fc == FC.UNCONDITIONAL_BRANCH:
+                    if i.op0_kind != NEAR: return False
+                    p = s.near(i); last = [0, 0]; continue
+                elif fc == FC.INDIRECT_BRANCH: break
+                p = i.next_ip
+        # one that never comes to its end has the exit all the same, behind the rest of its code (compiled.behind_exit)
+        p = max((p + i.len for p, i in seen.items() if i), default=a); last = [0, 0]
+        while not found and p < s.dg:
+            i = Decoder(16, img[p:p + 16], ip=p).decode(); bp = i.op_count and i.op0_kind == OpKind.REGISTER and i.op0_register == R.BP
+            if i.flow_control != FC.NEXT: return i.code in (Code.RETNW, Code.RETNW_IMM16) and last == [1, 2]
+            last = [last[1], 1 if i.mnemonic == M.LEAVE or i.mnemonic == M.POP and bp else 2 if i.mnemonic == M.DEC and bp else 0]; p = i.next_ip
+        return found
+
     # ---------------------------------------------------------------- the segments
     def sites(s):
         """[(place, paragraph, offset)] of the relocated `call far`"""
@@ -108,7 +150,7 @@ class FarCode:
         """the functions of the C files: what is called, in the cases of a switch too (compiled.cases), what has a frame, what a
         relocated address names"""
         lo = s.segments[1][0] if len(s.segments) > 1 else s.text_end; img = s.image
-        todo = {m.start() for m in re.finditer(b'\x55\x8b\xec', img[:s.text_end])} | {p * 16 + o for _, p, o in s.sites()}
+        todo = {m.start() - (m.start() - 1 in s.marks) for m in re.finditer(b'\x55\x8b\xec', img[:s.text_end])} | {p * 16 + o for _, p, o in s.sites()}
         out = set(); seen = set(); todo = [a for a in todo if lo <= a < s.text_end]
         while todo:
             a = todo.pop()

@@ -637,8 +637,7 @@ for m in 'lm':
     for n, f in HOLDS.items(): P('overlaid', 'acts', f, model=m, libs=('OVERLAY.LIB',), equal=True, name=f'holds_{n}_{m}', known={'addresses': 1, 'limits': 1, 'functions': 2})
     P('overlaid', 'acts', FLOAT, model=m, libs=('OVERLAY.LIB', *EMU), equal=True, name=f'holds_float_{m}')
     P('overlaid', 'acts', FLOAT, model=m, libs=(EMU[0], 'OVERLAY.LIB', EMU[1]), equal=True, name=f'holds_floatfirst_{m}')
-    P('overlaid', 'acts', one('static int near nf(int n) { return n * k; } int g(int n) { puts("ov"); return nf(n) + nf(k); }'), model=m, libs=('OVERLAY.LIB',), equal=True, name=f'near_{m}',
-      wrong='with -Y a function declared near has `inc bp` before its frame and `dec bp` behind it (codegen/frame.c, overlay_marker): the stage does not look for them, in a program with overlays or in one with -Y and none')
+    P('overlaid', 'acts', one('static int near nf(int n) { return n * k; } int g(int n) { puts("ov"); return nf(n) + nf(k); }'), model=m, libs=('OVERLAY.LIB',), equal=True, name=f'near_{m}', known={'functions': 1})
 P('overlaid', 'acts', dict(forms('compare', '-Y'), USER=('-O -Y', FAR + 'F q; int z[40]; int g(int n) { if (q == more) { ' + ' '.join(f'z[{i}] = n * k + z[{i + 1}];' for i in range(20)) + ' } return n; }\n')), model='l', libs=('OVERLAY.LIB',), equal=True, name='comparefar',
   wrong='a function\'s far address compared with a jump between that needs a near one over it: the stage reads the offset half as data. It is so with no overlays too')
 P('overlaid', 'acts', dict(forms('compare', '-Y'), USER=('-O -Y', FAR + 'F pick(int n) { if (n) return more; return two; } int g(int n) { return pick(n)(n); }\n')), model='l', libs=('OVERLAY.LIB',), equal=True, name='returned',
@@ -682,3 +681,33 @@ ROWS('either', swapped('x = 1', 'y = 2')); ROWS('other', swapped('y = 2', 'x = 1
 # must leave alone: with no overlays there is no table
 P('filerows', 'near', {n: ('-O -Y', c) for n, (_, c) in OVL.items()}, model='h', equal=True, name='none')
 P('filerows', 'near', TURN, model='l', libs=('OVERLAY.LIB',), equal=True, name='large')
+
+# ================================================================ near functions under -Y (rule marked)
+# codegen/frame.c, overlay_marker: `inc bp` in front of the frame of a near function, `dec bp` behind it
+NEARS = 'static int near one(int n) { return n * k; } static int near pascal pas(int a, int b) { return a - b * k; } '
+MARK = {'over': one(NEARS + 'int g(int n) { puts("ov"); return one(n) + pas(n, k); }'),
+        'first': one('int near deep(int n) { int t[4]; t[n & 3] = n; if (n > 3) return deep(n - 1) + t[1]; return t[n & 3]; } int g(int n) { puts("ov"); return deep(n); }'),               # the file's first function
+        'switch': one('static int near nf(int n) { switch (n) { case 0: puts("a"); return 1; case 1: return k; case 2: puts("b"); break; case 3: return k * n; case 4: puts("c"); return 7; case 5: k = n; break; } return n; } int g(int n) { return nf(n) + 1; }'),
+        'registers': one('static char *near find(char *p, int c) { while (*p && *p != c) p++; return p; } static long near sum(int *p, int n) { long t = 0; while (n--) t += *p++; return t; } int t[4] = { 1, 2 }; int g(int n) { return *find("some text", n) + (int)sum(t, k); }'),
+        'noend': one('static void near spin(int *p) { int i = k; for (;;) { *p += i++; puts("round"); } } int g(int n) { if (n) spin(&n); return n; }'),              # its exit is there, and nothing comes to it
+        'root': {'MAIN': ('-O -Y', PUTS + 'int k = 2; int g(int); int h(int); int main(void) { puts("root"); return g(k) + h(k); }\n'), 'USER': ('-O -Y', 'extern int k; ' + NEARS + 'int h(int n) { return one(n) + pas(n, 1); }\n'), 'OVER': ('-O -Yo', PUTS + 'extern int k; int g(int n) { puts("ov"); return n * k; }\n')}}
+for m in 'lmh':
+    for n, f in MARK.items(): P('marked', 'acts', f, model=m, libs=('OVERLAY.LIB',), equal=True, name=f'{n}_{m}')
+    P('marked', 'near', {n: (o.replace('-Yo', '-Y'), c) for n, (o, c) in MARK['over'].items()}, model=m, equal=True, name=f'nooverlay_{m}')         # -Y and no overlay
+    P('marked', 'near', {n: (o.replace(' -Yo', '').replace(' -Y', ''), c) for n, (o, c) in MARK['over'].items()}, model=m, equal=True, name=f'without_{m}')
+P('marked', 'acts', one('static double near nf(double n) { return n * k + 2.5; } int g(int n) { puts("ov"); return nf(n) > 3.5; }'), model='l', libs=('OVERLAY.LIB', *EMU), equal=True, name='float')
+P('marked', 'acts', {n: ('-1 ' + o + ' -Z', c) for n, (o, c) in MARK['registers'].items()}, model='l', libs=('OVERLAY.LIB',), equal=True, name='186')
+
+# the byte alone is no mark: an assembler file that ends in 45h, and behind it a file compiled without -Y, whose first function is near
+P('marked', 'near', {'MAIN': (O, PUTS + 'int k = 2; int g(int); int aid(int); int main(void) { puts("byte"); return g(k) + aid(k); }\n'),
+                     'AID': ('asm', 'AID_TEXT segment byte public \'CODE\'\nassume cs:AID_TEXT\npublic _aid\n_aid proc far\npush bp\nmov bp,sp\nmov ax,[bp+6]\npop bp\nret\n_aid endp\ndb 45h\nAID_TEXT ends\nend\n'),
+                     'MORE': (O, 'extern int k; int near one(int n) { return n * k; } int g(int n) { return one(n) + 1; }\n')}, model='l', equal=True, name='byte')
+
+# ================================================================ the parameters of a near function in a model with far code (rule nearargs)
+# the number stands beside the pointer: a word further on it would be the pointer's offset
+BESIDE = PUTS + 'int k = 2; int t[60] = { 1, 2 }; static int WHICH f(int n, int *p) { return n + *p; } int main(void) { puts("beside"); return f(200, t) + f(210, t + k); }\n'
+for m in 'lm':
+    P('nearargs', 'acts', {'MAIN': (O, BESIDE.replace('WHICH', 'near'))}, model=m, equal=True, name='near_' + m)
+    P('nearargs', 'near', {'MAIN': (O, BESIDE.replace('WHICH', 'far'))}, model=m, equal=True, name='far_' + m)
+P('nearargs', 'acts', {'MAIN': ('-O -Y', BESIDE.replace('WHICH', 'near pascal').replace('int n, int *p', 'int *p, int n').replace('f(200, t)', 'f(t, 200)').replace('f(210, t + k)', 'f(t + k, 210)'))}, model='l', equal=True, name='pascal')
+P('nearargs', 'near', {'MAIN': (O, BESIDE.replace('WHICH', 'near'))}, model='h', equal=True, name='near_h')         # in huge a small number is no address by itself

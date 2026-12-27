@@ -102,10 +102,11 @@ class Fn:
         o = s.order; k = 0; I = s.ins
         s.frame = 0; s.saved = []; s.bp = False; s.stkchk = False; s.body0 = []
         def at(n): return I[o[n]] if n < len(o) else None
+        s.marked = s.start in getattr(s.ctx, 'marks', ()); k = int(s.marked)          # -Y: `inc bp` in front of a near function's frame (farcode.find_marks)
         if at(0).mnemonic == M.ENTER:
             s.bp = True; s.frame = at(0).immediate(0); k = 1
-        elif at(0).mnemonic == M.PUSH and at(0).op0_register == R.BP and at(1).mnemonic == M.MOV and at(1).op0_register == R.BP:
-            s.bp = True; k = 2
+        elif at(k).mnemonic == M.PUSH and at(k).op0_register == R.BP and at(k + 1) and at(k + 1).mnemonic == M.MOV and at(k + 1).op0_register == R.BP:
+            s.bp = True; k += 2
             while at(k) and at(k).mnemonic == M.DEC and at(k).op0_register == R.SP: s.frame += 1; k += 1
             if at(k) and at(k).mnemonic == M.SUB and at(k).op0_register == R.SP: s.frame += at(k).immediate(1); k += 1
         while at(k) and at(k).mnemonic == M.PUSH and at(k).op0_register in (R.SI, R.DI):
@@ -150,6 +151,7 @@ class Fn:
             elif i.mnemonic == M.LEAVE: st = 2
             elif i.mnemonic == M.MOV and i.op0_register == R.SP and i.op1_register == R.BP: st = 1
             elif i.mnemonic == M.POP and i.op0_register == R.BP and s.bp: st = 2
+            elif i.mnemonic == M.DEC and i.op0_register == R.BP and s.marked and st == 2: pass
             elif i.flow_control == FlowControl.RETURN: return not want and (st == 2 or not s.bp)
             else: return False
             p = i.next_ip
