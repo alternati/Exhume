@@ -100,4 +100,4 @@ N = {
     'd_var': 1, 'd_pool': 50, 'd_reloc': 400, 'd_begins': 200,
 }
 # numbers and rules that typeflow.py reads: with the same input and the same of these it gives the same
-FLOW = ('elements', 'signedcmp', 'formats', 'compared', 'sums', 'calltable', 'deep', 'rounds', 'many', 'settles')
+FLOW = ('elements', 'signedcmp', 'formats', 'compared', 'sums', 'calltable', 'deep', 'rounds', 'many', 'settles', 'nearargs')
