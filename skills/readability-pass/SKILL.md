@@ -189,11 +189,12 @@ array operand, a mask applied in two steps. A reader will want to tidy each of t
 The gate is `tools/gate.py check` (one link, IDENTICAL), after every step. What differs from the
 other profiles:
 
-- **Renames move `.ebss`.** cl2000 lays out a file's variables in an order that depends on every
-  identifier the file declares, so renaming a function, a variable or a header's declaration can
-  move another file's variables with no change to any code. After every batch of renames or
-  header changes, run `profiles/ti-c2000/tools/c28ebss.py --all`, then the gate. On one firmware
-  each such move took one solver round, and no name had to stay because of the image.
+- **Header changes move `.ebss`.** cl2000 lays out a file's variables in an order that depends on
+  what else the file declares and uses, and where. A new spelling alone moves nothing (compiler.md,
+  ".ebss layout"), but moving a prototype, or a rename that misses the header, can move a file's
+  variables with no change to any code. After every batch of renames or header changes, run
+  `profiles/ti-c2000/tools/c28ebss.py --all`, then the gate. On one firmware each such move took
+  one solver round, and no name had to stay because of the image.
 - **Files are renamed, never split or joined.** cl2000's code depends on the whole file: what it
   learnt from earlier callees, the file's own variables and their data pages, the `.ebss` order
   and its `.cinit` records. So a file keeps its contents; give it a name from what it holds and
@@ -215,3 +216,11 @@ other profiles:
 ## Report
 
 Per step, the numbers that show it happened, measured by the tools: prototypes, extern lines and local struct definitions (declinv.py), literals named and their uses, raw offset sites (rawoffsets.py), files renamed by kind, notes written, findings by confidence; and the gate's result for the final tree.
+
+## Turbo Pascal source
+
+Use the profile's [Pascal recovery notes](../../profiles/turbo-pascal/recovery-notes.md)
+for tagless variant records, overlapping arrays and signed views. C macros,
+struct-rewrite tools and C comment/token checks in this skill do not apply
+directly to Pascal. Preserve inferred-name evidence, compiler directives, source
+encoding and the full executable gate after each structural batch.

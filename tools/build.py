@@ -58,6 +58,20 @@ def shared_headers(cfg, stage=None):
     return out
 
 
+def staged_text(cfg, path, tmp, name):
+    """path, or, when the profile's [stage] crlf is set, a copy in tmp with CRLF line ends
+    (Turbo C 2.0 misreads a source or header whose lines end in a bare LF:
+    profiles/borland-tc20/compiler.md). The copy keeps the file's modification time, which
+    the compiler records."""
+    if not cfg.profile.get('stage', {}).get('crlf'): return path
+    raw = Path(path).read_bytes()
+    fixed = re.sub(rb'\r?\n', b'\r\n', raw)
+    if fixed == raw: return path
+    out = os.path.join(tmp, 'crlf-' + name)
+    Path(out).write_bytes(fixed)
+    shutil.copystat(path, out)
+    return out
+
 
 def publish_object(path, raw):
     """Expose only a completely written object; clean up an interrupted write."""
@@ -82,7 +96,7 @@ def _session(cfg, srcs, timeout):
         raise ValueError('one DOS session builds sources of one compiler only')
     stage = cfg.compilers[compiler]['stage'] if compiler else cfg.stage
     for s in stage: cmd += ['--stage', s]
-    for h, name in shared_headers(cfg, stage): cmd += ['-f', f'{h}={name}']
+    for h, name in shared_headers(cfg, stage): cmd += ['-f', f'{staged_text(cfg, h, tmp, name)}={name}']
     stems = []
     source_paths = {}
     for src in srcs:
@@ -96,9 +110,10 @@ def _session(cfg, srcs, timeout):
             staged_source = os.path.join(tmp, 'context-' + stem + '.C')
             with open(staged_source, 'w', encoding='latin1') as stream:
                 stream.write(composed)
+        staged_source = staged_text(cfg, staged_source, tmp, stem + ext)
         _, opts = cfg.directives(src)
         kind = 'asm' if ext == '.ASM' else 'c'
-        command = cfg.compilers[compiler]['c_command'] if compiler and kind == 'c' else cfg.profile[kind]['command']
+        command = cfg.compilers[compiler]['c_command'] if compiler and kind == 'c' else cfg.command(kind)
         line = command.format(opts=opts, file=stem + ext)
         cmd += ['-f', f'{staged_source}={stem}{ext}', '-c', f'{line} > {stem}.LOG', '-O', stem + '.OBJ', '-O', stem + '.LOG']
     r = subprocess.run(cmd, capture_output=True, text=True)
@@ -217,6 +232,10 @@ def build(cfg, srcs, jobs=None, batch=1, timeout=300, native_jobs=None):
     """Build srcs, jobs sessions at once (default: dosbatch.sessions()); returns {stem: (ok,
     problem lines)}."""
     global last_in_process
+    if cfg.object_model == "jvm-classfile":
+        raise ValueError("JVM builds use the whole-JAR profile runner in tools/build.py")
+    if cfg.object_model == "swf-avm1":
+        raise ValueError("Flash8/AVM1 programmatic builds use profile project.build; shared CLI: tools/build.py")
     if cfg.object_model == "omf32-le":
         raise ValueError("Watcom programmatic builds use wproject.build_source; shared CLI: tools/build.py")
     res = {}
@@ -258,6 +277,14 @@ def all_sources(cfg):
 def main(argv):
     path, a = config.pop_config(argv)
     cfg = config.load(path)
+    if cfg.object_model == 'jvm-classfile':
+        sys.path.insert(0, os.path.join(cfg.profile_dir, 'tools'))
+        import importlib
+        return importlib.import_module('jvm').main(cfg, a, 'build')
+    if cfg.object_model == 'swf-avm1':
+        sys.path.insert(0, os.path.join(cfg.profile_dir, 'tools'))
+        import importlib
+        return importlib.import_module('flash').main(cfg, a, 'build')
     if cfg.object_model == 'omf32-le':
         sys.path.insert(0, os.path.join(cfg.profile_dir, 'tools'))
         import importlib
