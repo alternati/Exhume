@@ -72,6 +72,17 @@ def _object(path, opts, data):
     return _tool['o'].Object(data, opts, **more)
 
 
+def steady(v, own=True):
+    """what the decompiler gave, without the places in memory that Python writes of an object in a text (`<Call object at 0x7f..>`):
+    they are others in each process. What has none stays the same object"""
+    if isinstance(v, str): return re.sub(r' object at 0x[0-9a-f]+>', ' object>', v) if ' object at 0x' in v else v
+    if type(v) in (list, tuple): n = [steady(x, False) for x in v]; return v if all(a is b for a, b in zip(v, n)) else type(v)(n)
+    if type(v) is dict: n = {k: steady(x, False) for k, x in v.items()}; return v if all(v[k] is n[k] for k in v) else n
+    if own:                                                     # the result itself, and not what it may lead to
+        for k, x in list(getattr(v, '__dict__', {}).items()): setattr(v, k, steady(x, False))
+    return v
+
+
 def _run(job):
     """(key, result) of one function: the decompiler's stable call"""
     key, path, name, opts, budget = job; t0 = time.time()
@@ -80,7 +91,7 @@ def _run(job):
         if k not in _tool['objs']:
             _tool['objs'].clear(); _tool['objs'][k] = open(path, 'rb').read()
         ob = _object(path, opts, _tool['objs'][k])
-        r = _tool['d'].decompile(ob, name, opts, budget)
+        r = steady(_tool['d'].decompile(ob, name, opts, budget))
         out = dict(verdict=r.verdict, text=r.text, score=r.score, why=list(r.why or []), gotos=r.gotos, compiles=r.compiles)
     except Exception as x:                       # the tool's own failure: said, and the function has no C
         out = dict(verdict='INCOMPLETE', text='', score=None, why=[f'the decompiler stopped: {type(x).__name__}: {x}'], gotos=0, compiles=0)
@@ -91,7 +102,7 @@ def _run(job):
 def _alone(job):
     """(key, the decompiler's own result of one function, packed for the process that writes its file)"""
     key, path, name, opts, budget = job
-    try: return key, pickle.dumps(_tool['d'].decompile(_object(path, opts, open(path, 'rb').read()), name, opts, budget))
+    try: return key, pickle.dumps(steady(_tool['d'].decompile(_object(path, opts, open(path, 'rb').read()), name, opts, budget)))
     except Exception as x: return key, None
 
 
@@ -108,7 +119,7 @@ def _whole(job):
     try:
         ob = _object(path, opts, open(path, 'rb').read())
         import whole
-        w = whole.whole(ob, opts, budget, {n: pickle.loads(b) for n, b in fns.items()} if all(fns.get(n) for n in ob.funcs) else None, **({'names': names} if 'names' in inspect.signature(whole.whole).parameters else {}))
+        w = steady(whole.whole(ob, opts, budget, {n: pickle.loads(b) for n, b in fns.items()} if all(fns.get(n) for n in ob.funcs) else None, **({'names': names} if 'names' in inspect.signature(whole.whole).parameters else {})))
         out = dict(verdict=w.verdict, text=w.text, funcs={n: list(v) for n, v in w.funcs.items()}, data=[list(d) for d in w.data], why=list(w.why), names=dict(getattr(w, 'names', {})))
     except Exception as x: out = dict(verdict='FAILED', text='', funcs={}, data=[], names={}, why=[f'the decompiler stopped: {type(x).__name__}: {x}'])
     out['seconds'] = time.time() - t0; return key, out

@@ -188,7 +188,7 @@ class Who:
 
     def _decompiler(s):
         d = os.path.join(s.where, 'tools'); F = [os.path.join(a, f) for a, _, L in os.walk(d) for f in L if '__pycache__' not in a]
-        return digest(sorted((os.path.relpath(p, d), s.cache.code(p)[0] if p.endswith('.py') else content(p)) for p in F), part(s.tool('exe2c.py'), '_start', '_object', '_run', '_alone', '_whole'), part(s.tool('sieve.py'), '_both'), os.environ.get('DECOMPILE_DEBUG', ''))
+        return digest(sorted((os.path.relpath(p, d), s.cache.code(p)[0] if p.endswith('.py') else content(p)) for p in F), part(s.tool('exe2c.py'), '_start', '_object', 'steady', '_run', '_alone', '_whole'), part(s.tool('sieve.py'), '_both'), os.environ.get('DECOMPILE_DEBUG', ''))
 
     def _library(s): return digest(content(s.lib))
 

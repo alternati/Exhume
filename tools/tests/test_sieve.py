@@ -150,6 +150,12 @@ class Questions(unittest.TestCase):
         self.assertEqual(a[1], b[1]); self.assertTrue(answers.same('one', a, b)); self.assertNotEqual(pickle.loads(a[1]).text, '')
         self.assertFalse(answers.same('one', a, (dict(b[0], text='int g;'), b[1])))
 
+    def test_places_in_memory(self):
+        """a text with an object of Python in it is the same in every process"""
+        import exe2c
+        class Call: pass
+        a, b = (types.SimpleNamespace(text=f'/* {c!r} */', why=[dict(x=(f'rv({c!r}, 2)', 3)), 'none'], n=5) for c in (Call(), Call())); self.assertNotEqual(a, b); a, b = exe2c.steady(a), exe2c.steady(b); self.assertEqual(a, b); self.assertIn('Call object>, 2)', a.why[0]['x'][0]); self.assertEqual(a.n, 5); L = ['x', ('y', 1)]; self.assertIs(exe2c.steady(L), L)
+
     def test_lists_in_huge(self):
         """the decompiler is not given an object's strings and constants in huge, and is in the others"""
         import sieve

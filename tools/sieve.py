@@ -68,7 +68,7 @@ def _both(job):
     """one function by the decompiler: (key, (the dict exe2c._run gives, the packed result exe2c._alone gives))"""
     key, path, name, opts, budget = job; t0 = time.time(); blob = None
     try:
-        r = exe2c._tool['d'].decompile(exe2c._object(path, opts, open(path, 'rb').read()), name, opts, budget)
+        r = exe2c.steady(exe2c._tool['d'].decompile(exe2c._object(path, opts, open(path, 'rb').read()), name, opts, budget))
         out = dict(verdict=r.verdict, text=r.text, score=r.score, why=list(r.why or []), gotos=r.gotos, compiles=r.compiles)
         # (how long it took is no part of what a file is made from)
         if hasattr(r, 'seconds'): r.seconds = 0
