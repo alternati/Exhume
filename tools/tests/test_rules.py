@@ -342,6 +342,20 @@ class Overlays(unittest.TestCase):
                 with self.subTest((m, y)): self.assertEqual(bool(M.sw.get('Y')), bool(y)); self.assertEqual({k: n for k, n in a.items() if k[0] == 5}, {k: n for k, n in b.items() if k[0] == 5}); self.assertEqual(any(k[0] == 5 for k in b), bool(y))
             finally: shutil.rmtree(d, True)
 
+    def test_unplaced(self):
+        """an overlaid file with neither data nor string that is its own can lie anywhere between its neighbours: a limit of the data there is likely and
+        not shown, also when the data are divided again; without such a file it is shown"""
+        import exeobj
+        F = {'A': ('-O -Yo', PUTS + 'int f1(int n) { puts("first over"); return n; }\n'), 'MAIN': ('-O -Y', PUTS + 'int f1(int), f2(int), f3(int); int shared[3] = { 1, 2, 3 }; int main(void) { puts("root"); return f1(1) + f2(shared[1]) + f3(2); }\n'),
+             'B': ('-O -Yo', 'extern int shared[]; int f2(int n) { return shared[n] + n; }\n'), 'C': ('-O -Yo', PUTS + 'extern int shared[]; int late[2] = { 4, 5 }; int f3(int n) { puts("last over"); return n + late[n & 1] + shared[0]; }\n')}
+        for files, how in ((F, 'likely'), ({**F, 'B': ('-O -Y', F['B'][1])}, 'shown')):
+            d = tempfile.mkdtemp(prefix='rule')
+            try:
+                make(d, PROGS['interleaved_acts_turn_l']._replace(files=files)); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse()
+                got = lambda: [p.how for p in Q.parts['data'][1:-1]]; a = got(); Q.modules(Q.cfg.c_opts)
+                with self.subTest(how): self.assertEqual(got(), a); self.assertEqual('shown' in a, how == 'shown', a); self.assertEqual(any('can lie anywhere' in x for x in Q.order_open), how == 'likely')
+            finally: shutil.rmtree(d, True)
+
     def test_day(self):
         """the block has the day of the link: an EXE of another day links equal but for it, and that is said"""
         import exeobj, relink, ovlflat, struct

@@ -1445,7 +1445,7 @@ class Program(FarCode, HugeData):
             m.range = s.span(a, m, s.mods[k - 1] if k else None); m.early = (F[m.range.lo].start, F[m.range.hi].start)
             for f in m.fns: f.module = m
         for v in s.held: s.consts.pop(v); s.vars.add(v)
-        s.held = set(); s.users = users; s.divide_data() if s.huge else filedata.share(s, users)
+        s.held = set(); s.users = users; s.divide_data() if s.huge else filedata.share(s, users); s.unplaced()
         if 'held' in s.rules: s.hold(users)
 
     def hold(s, users):
@@ -1734,21 +1734,28 @@ class Program(FarCode, HugeData):
 
     def analyse(s, fresh=True):
         def read(): s.load(fresh); s.find(); s.pending = []; s.decided = []; s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
-        s.near_of = {}; s.near_open = []; read()
+        s.near_of = {}; s.near_open = []; s.gaps = []; read()
         # the overlaid files were read behind the root's: where the data says they were linked among them, read again so
-        s.loose = set(); s.told = set(); s.gaps = []; b = s.linked_before() if s.flat and 'interleaved' in s.rules and not any(s.flat['before']) else None; loose, told, gaps = s.loose, s.told, s.gaps
+        s.loose = set(); s.told = set(); s.gaps = []; b = s.linked_before() if s.flat and 'interleaved' in s.rules and not any(s.flat['before']) else None; loose, told, gaps = s.loose, s.told, s.gaps; s.gaps = []
         if b and any(b): s.__init__(*s.init_args, before=b); read()
         # and with what a file reaches through DS and another has: such a place is no variable's of the file it seemed to lie in
         near = s.near_others()
         if near: s.__init__(*s.init_args, before=b if b and any(b) else None); s.near_of = near; read()
         s.doubts += s.near_open
         if s.flat and not (s.huge and s.order):
-            for k, x, y in gaps:
-                P = s.parts['data']; q = [n for n, p in enumerate(P[:-1]) if n and p.how == 'shown' and x < p.lo <= y]
-                for n in q: P[n] = P[n]._replace(how='likely')
-                if q and k not in loose: s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has no variable or string that is seen to be its own: it can lie anywhere between the overlaid files beside it, so of {len(q)} limits of data there the place is shown, and not which file begins at it')
+            s.gaps = gaps
+            for k, q in s.unplaced():
+                if q and k not in loose: s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has no variable or string that is seen to be its own: it can lie anywhere between the overlaid files beside it, so of {q} limits of data there the place is shown, and not which file begins at it')
             for k in sorted(loose): s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has data and no string of its own: ' + ('it is taken for linked where the variables lie that only it uses, which is likely and not sure' if k in told else 'nothing says where it was linked, and ' + ('it is taken with the overlaid file beside it' if b and any(b) else 'it is taken behind the root')))
         return s
+
+    def unplaced(s):
+        """[(overlay, how many limits)] for the overlaid files that nothing places (s.gaps): of a limit of the data where one could lie the place is shown,
+        and not which file begins at it. Each time the data are divided"""
+        P = s.parts['data'] if s.gaps else (); in_ = lambda x, y: [n for n, p in enumerate(P[:-1]) if n and p.how == 'shown' and x < p.lo <= y]; out = [(k, in_(x, y)) for k, x, y in s.gaps]
+        for _, q in out:
+            for n in q: P[n] = P[n]._replace(how='likely')
+        return [(k, len(q)) for k, q in out]
 
     def beside(s, over, known, span, by, ovs):
         """{overlay: the root's file it goes in front of} for the overlaid files with data and no string (s.loose), as far as the variables that only one file
