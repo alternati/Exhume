@@ -149,12 +149,12 @@ class Link(unittest.TestCase):
         r = tcc101.Compiler().compile(['-c', '-w-', *includes.flags(t), '-ms', 'T.C'], files={'T.C': t.encode()}, root=root); self.assertIn('T.OBJ', r.outputs, r.console); self.assertEqual(includes.flags('int f(void) { return 1; }\n'), [])
 
     def test_strings_with_controls(self):
-        """a string with control characters that code only points to is in the list for the decompiler; one read a letter at a time is a variable"""
+        """a string with control characters that code only points to is in the list for the decompiler, and so is one that code reads a letter of"""
         import exeobj
         d = self.temp(); make(d, 's', dict(files={'FIRST': ('-O', '#include <string.h>\nstatic int seen; char *s; extern void second(char *);\nvoid first(char *b) { if (!strcmp(b, "none")) seen = 3; if (!memcmp(b, "\\037\\213", 2)) seen = 1; s = strchr(b, "-"[0]); if (strcmp(b, "gz")) s = "xz"; }\nint main(void) { first("some text"); second("other text"); return seen; }\n'), 'NEXT': ('-G', 'static int here = 7; extern char *s;\nvoid second(char *b) { s = here ? b : "none"; here += 2; }\n')}))
         P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write(); at = P.ds.index(b'\x1f\x8b\0')
         L = {int(x) + k.data[0] for k in P.mods for x in open(os.path.join(P.out, 'objects', k.name + '.strings'))}; self.assertIn(at, L); self.assertNotIn(at, P.name_of)
-        minus = P.ds.index(b'-\0', at); self.assertIn(minus, P.name_of); self.assertNotIn(minus, L)
+        minus = P.ds.index(b'-\0', at); self.assertNotIn(minus, P.name_of); self.assertIn(minus, L)
 
 
 if __name__ == '__main__': unittest.main()
