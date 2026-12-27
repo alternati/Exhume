@@ -54,7 +54,7 @@ strings and no variable between them are taken for one: limits.tsv says where th
 import bisect, glob, json, os, re, shutil, struct, sys
 from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import functools, hashlib, tempfile
+import functools
 import ovlflat
 import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook, compiled
 from rulebook import N
@@ -138,13 +138,12 @@ class Program(FarCode, HugeData):
         # keeps the EXE as it was, and every tool gets the other
         if not hasattr(s.cfg, 'whole'): s.cfg.whole = s.cfg.exe; s.cfg.whole_path = s.cfg.exe_path
         fl = ovlflat.flat(s.cfg.whole, before, library_code(s.r, s.cfg.whole)) if 'overlays' in rules and 'overlaid' in rules else None; s.flat = fl[1] if fl else None
+        s.out = os.path.abspath(out) if out else os.path.join(s.r.root, s.cfg.build, 'objects')
         if fl:
-            d = os.path.join(tempfile.gettempdir(), 'exhume-flat-' + hashlib.sha1(fl[0]).hexdigest()[:20]); p = os.path.join(d, 'FLAT.EXE')
-            if not os.path.exists(p): os.makedirs(d, exist_ok=True); open(p + '.tmp%d' % os.getpid(), 'wb').write(fl[0]); os.replace(p + '.tmp%d' % os.getpid(), p)
+            p = os.path.join(s.out, 'FLAT.EXE')           # (load() writes it)
             s.cfg._exe = fl[0]; s.cfg.exe_path = p; s.cfg.raw['binary']['exe'] = p
         else: s.cfg._exe = s.cfg.whole; s.cfg.exe_path = s.cfg.whole_path; s.cfg.raw['binary']['exe'] = s.cfg.whole_path
         if getattr(s.cfg, 'found_dgroup', False): s.cfg.dgroup_para = None; s.cfg.raw.get('binary', {}).pop('dgroup_para', None)      # (found in the EXE that was read then)
-        s.out = os.path.abspath(out) if out else os.path.join(s.r.root, s.cfg.build, 'objects')
         s.r.out = s.out; s.r.dcfg_path = os.path.join(s.out, 'exhume.toml')
         s.use_listing = listing and bool(s.cfg.raw.get('binary', {}).get('listing')) and os.path.exists(s.cfg.listing or '')
         m = re.search(r'-m([tsmclh])', s.cfg.c_opts); s.model = m.group(1) if m else 's'; seen = seen_model(s.cfg) if 'model' in s.rules else None; s.told = None
@@ -159,6 +158,7 @@ class Program(FarCode, HugeData):
     def load(s, fresh=True):
         if fresh and os.path.exists(s.out): shutil.rmtree(s.out)
         os.makedirs(s.out, exist_ok=True)
+        if s.flat: open(s.cfg.exe_path, 'wb').write(s.cfg.exe)
         if s.cfg.dgroup_para is None: s.find_dgroup()
         s.r.write_config(); s.r.exe_facts()
         s.image = s.r.image; s.dg = s.r.dgroup * 16; s.rel = s.r.rel

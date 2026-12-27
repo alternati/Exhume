@@ -29,10 +29,13 @@ A tool that fails, or a link that was equal in the last run and is not, stops th
 that stopped or failed leaves no results for the next to take. DIR/summary.json has all of it. The exit code is 0, or 1 for such a run, or
 2 when a full run is needed.
 
+Nothing is written outside the directories of --out and --cache, whatever the configurations say: what the stage writes of a
+program is in DIR/NAME, with its results in DIR/NAME/build/exe2c. So several runs can go at a time, each with its --out.
+
 --processes: how many compute at a time in all. --cache: $SIEVE_CACHE, else ~/.cache/exhume-sieve. clean: what no run used in N days (30)."""
-import concurrent.futures as cf, functools, json, multiprocessing as mp, os, random, shutil, signal, subprocess, sys, tempfile, time, tomllib
+import concurrent.futures as cf, functools, json, multiprocessing as mp, os, random, re, shutil, signal, subprocess, sys, tempfile, time, tomllib
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import answers, config, includes, tcc101
+import answers, config, includes, sieve, tcc101
 from answers import digest
 
 FIELDS = {'name', 'config', 'truth', 'closed', 'totals', 'steps', 'last'}
@@ -52,6 +55,9 @@ def programs(path, only=()):
         for k in ('config', 'truth'):
             if out[-1][k] and not os.path.exists(out[-1][k]): sys.exit(f'sieve: {p["name"]}: there is no {out[-1][k]}')
     names = [p['name'] for p in out]; bad = sorted({n for n in names if names.count(n) > 1} | set(only) - set(names))
+    # (each has a directory of its name in --out, which is emptied first, and a NAME.log)
+    odd = [n for n in names if not re.fullmatch(r'\w[\w.+ -]*', n) or n == 'summary.json' or n.endswith('.log')]
+    if odd: sys.exit(f'sieve: {path}: no name for a directory: {", ".join(odd)}')
     if bad or not out: sys.exit(f'sieve: {path}: ' + (f'not one program of that name: {", ".join(bad)}' if bad else 'no programs'))
     return [p for p in out if not only or p['name'] in only]
 
@@ -63,7 +69,7 @@ class Program:
         d = os.environ.get('EXHUME_DECOMPILER') or e.get('decompiler') or sys.exit(f'sieve: {s.name}: no decompiler: [exe2c] decompiler, or EXHUME_DECOMPILER')
         s.who = answers.Who(cache, c, os.path.normpath(os.path.join(c.root, os.path.expanduser(d))), str(tcc101.default_library()))
         w = s.who
-        s.input = digest(answers.content(c.exe_path) or sys.exit(f'sieve: {s.name}: there is no {c.exe_path}'), answers.settings(c.raw), json.dumps(e, sort_keys=True), c.listing and answers.content(c.listing))
+        s.input = digest(answers.content(c.exe_path) or sys.exit(f'sieve: {s.name}: there is no {c.exe_path}'), answers.settings(c.raw), json.dumps({k: v for k, v in e.items() if k != 'out'}, sort_keys=True), c.raw.get('rebuild', {}).get('link_opts'), c.listing and answers.content(c.listing))
         s.parts = dict(cache=w['cache'], stage=digest(answers.code(cache, *STAGE, leave=('sieverun',)), w['python']), decompiler=w['decompiler'], library=digest(w['library'], w['server']), toolchain=digest(answers.files(c.home), w['dos']), judge=w['judge'])
         s.does = digest(s.closed, s.steps, sorted(o['without']), sorted(o['set'].items()), answers.files(s.truth) if s.truth else None, answers.code(cache, *TRUTH) if s.truth else None)
         s.fingerprint = digest(s.input, s.does, sorted(s.parts.items())); s.id = digest(s.name, s.input, s.closed, s.steps, sorted(o['without']), sorted(o['set'].items()))
@@ -117,7 +123,7 @@ def serious(r, was):
 def run(L, o, cache, was, done):
     """runs the programs L, at most o['processes'] at a time, and gives each result to done(p, result); stops when that says so"""
     turns = tempfile.mkdtemp(prefix='sieve-turns'); going = {}; L = list(L); stop = False
-    env = dict(os.environ, SIEVE_CACHE=cache.root, SIEVE_RUN=cache.run, SIEVE_FRESH='1' if cache.fresh else '', SIEVE_TURNS=f'{o["processes"]}:{turns}', TCC101_WORKERS=str(o['processes']), EXHUME_NATIVE_WORKERS='1', EXHUME_DOS_SESSIONS='1')
+    env = dict(os.environ, SIEVE_CACHE=cache.root, SIEVE_RUN=cache.run, SIEVE_FRESH='1' if cache.fresh else '', SIEVE_TURNS=f'{o["processes"]}:{turns}', PYTHONPYCACHEPREFIX=os.environ.get('PYTHONPYCACHEPREFIX') or os.path.join(cache.root, 'pyc'), TCC101_WORKERS=str(o['processes']), EXHUME_NATIVE_WORKERS='1', EXHUME_DOS_SESSIONS='1')
     try:
         while (L or going) and not stop:
             while L and len(going) < o['processes'] and not (L[0].last and going and not all(q.last for q, _ in going.values())):
@@ -185,8 +191,17 @@ def needed(kept, has):
 
 def runs(path, o):
     t0 = time.time(); o['out'] = os.path.abspath(o['out'])
-    if os.path.exists(os.path.join(o['out'], 'summary.json')): sys.exit(f'sieve: {o["out"]} has a run already')
-    os.makedirs(o['out'], exist_ok=True); say = functools.partial(print, flush=True)
+    os.makedirs(o['out'], exist_ok=True)
+    try: open(os.path.join(o['out'], 'summary.json'), 'x').close()                # (two runs at a time: the second finds the first's)
+    except FileExistsError: sys.exit(f'sieve: {o["out"]} has a run already')
+    try:
+        with sieve.kept_in(o['out']): return ran(path, o, t0)
+    finally:
+        if not os.path.getsize(os.path.join(o['out'], 'summary.json')): os.unlink(os.path.join(o['out'], 'summary.json'))     # (it did not begin: the list was wrong)
+
+
+def ran(path, o, t0):
+    say = functools.partial(print, flush=True)
     cache = answers.Cache(o['cache'], o['full'], f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'); kept = Kept(cache); L = [Program(p, cache, o) for p in programs(path, o['only'])]
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     has = {k: sorted({p.parts[k] for p in L}) for k in PARTS}; now = {k: v[0] if len(v) == 1 else digest(v) for k, v in has.items()}; why, moved = needed(kept, has); none = not os.path.isdir(kept.path('answers'))
@@ -246,7 +261,7 @@ def main(a):
             elif x in ('--processes', '--sample', '--seed', '--days'): o[k] = int(a.pop(0))
             elif x in ('--out', '--cache'): o[k] = a.pop(0)
             elif x in ('--only', '--without'): o[k] = a.pop(0).split(',')
-            elif x == '--set': import sieve; o[k] = sieve.variant(a.pop(0))[1]
+            elif x == '--set': o[k] = sieve.variant(a.pop(0))[1]
             elif x[:2] == '--': raise ValueError(x)
             else: rest.append(x)
     except (IndexError, ValueError): sys.exit(__doc__)

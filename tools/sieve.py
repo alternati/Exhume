@@ -157,16 +157,37 @@ def closed_spans(truth, names):
     return [(a, b) for a, b, n in objtruth.true_program(truth)['spans'] if n in names]
 
 
+# the tables of a configuration that the stage does not read, or that only say where a project has its own files
+NOT_THE_STAGES = ('project', 'port', 'run', 'map')
+
+
 def placed(path, d):
-    """a copy of a configuration in d, where the stage writes: its own paths are from where it was"""
+    """a copy of a configuration in d, where the stage writes. What it reads is where it was, and it writes nowhere but in d: the
+    places a project gives its own files (build, src, targets, symbols, matched, map, queue, [exe2c] out, [rebuild] out) are not taken"""
     c = config.Config(path); raw = json.loads(json.dumps(c.raw)); at = lambda t, k: t.__setitem__(k, os.path.normpath(os.path.join(c.root, os.path.expanduser(t[k])))) if t.get(k) else None
     for t, k in (('binary', 'exe'), ('binary', 'listing'), ('toolchain', 'home'), ('exe2c', 'decompiler')): at(raw.get(t, {}), k)
-    raw.setdefault('project', {})['root'] = '.'; raw['toolchain']['stage'] = [os.path.normpath(os.path.join(c.root, x)) for x in raw['toolchain'].get('stage', [])]
+    raw = {k: v for k, v in raw.items() if k not in NOT_THE_STAGES}; raw['project'] = dict(name=c.name, root='.')
+    for t in ('exe2c', 'rebuild'): raw.get(t, {}).pop('out', None)
+    raw['toolchain']['stage'] = [os.path.normpath(os.path.join(c.root, x)) for x in raw['toolchain'].get('stage', [])]
     p = os.path.join(d, 'exhume.toml'); open(p, 'w').write(rebuild.toml_dump(raw)); return p
 
 
+@contextlib.contextmanager
+def kept_in(out):
+    """what this process and the ones it starts write for a while goes into out/.tmp, and is gone at the end"""
+    d = os.path.join(out, '.tmp'); os.makedirs(d, exist_ok=True); was = os.environ.get('TMPDIR'), tempfile.tempdir; os.environ['TMPDIR'] = tempfile.tempdir = d
+    try: yield d
+    finally:
+        tempfile.tempdir = was[1]; os.environ.pop('TMPDIR') if was[0] is None else os.environ.update(TMPDIR=was[0]); shutil.rmtree(d, True)
+
+
 def stage(o):
-    out = o['out']; shutil.rmtree(out, ignore_errors=True); os.makedirs(out); conf = placed(o['config'], out)
+    shutil.rmtree(o['out'], ignore_errors=True); os.makedirs(o['out'])
+    with kept_in(o['out']): staged(o)
+
+
+def staged(o):
+    out = o['out']; conf = placed(o['config'], out)
     keep = set_up(o); rules = tuple(r for r in exeobj.RULES if r not in o['without']); cache = CACHE[0]
     S = Stage(conf, True, rules, cache=cache); S.main.take()
     if not o.get('controls'): relink.faults = lambda P, files: ()
@@ -290,7 +311,11 @@ def analysed(o, text):
 
 
 def objects(o):
-    os.makedirs(o['out'], exist_ok=True); base = analysed(o, '-'); R = {'-': base}
+    with kept_in(o['out']): compared(o)
+
+
+def compared(o):
+    base = analysed(o, '-'); R = {'-': base}
     for v in o['steps']:
         r = R[v] = analysed(o, v)
         r['differs'] = ['failed'] if 'failed' in r else [f'{k}:{w}' for k in ('first', 'trials') for w in base.get(k, ()) if r[k][w] != base[k][w]]
@@ -311,6 +336,7 @@ def main(a):
     if a and a[0] == 'compare': return compare(a[1:])
     if a and a[0] in ('programs', 'clean'): import sieverun; return sieverun.main(a)
     if not a or a[0] not in ('stage', 'objects'): sys.exit(__doc__)
+    os.environ.setdefault('PYTHONPYCACHEPREFIX', os.path.join(os.path.abspath(os.environ['SIEVE_CACHE']), 'pyc'))       # (Python writes beside what it reads otherwise)
     CACHE.append(answers.Cache(os.environ['SIEVE_CACHE'], bool(os.environ.get('SIEVE_FRESH')), os.environ.get('SIEVE_RUN') or f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}')); typeflow.settle = remembered(CACHE[0], typeflow.settle)
     what = a.pop(0); o = dict(config=None, out=None, truth=None, trials=None, without=[], set={}, closed=[], steps=[])
     while a:

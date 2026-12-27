@@ -92,11 +92,28 @@ class Runs(unittest.TestCase):
             open(self.at('bad.toml'), 'w').write(t)
             with self.assertRaises(SystemExit) as e: sieverun.programs(self.at('bad.toml'))
             self.assertIn(said, str(e.exception))
-        one = '[[program]]\nname = "a"\nconfig = "a/exhume.toml"\n'; bad('', 'no programs'); bad(one * 2, 'not one program'); bad(one + 'colour = 1\n', 'unknown colour'); bad('[[program]]\nname = "a"\n', 'no config'); bad(one.replace('a/', 'z/'), 'there is no')
+        one = '[[program]]\nname = "a"\nconfig = "a/exhume.toml"\n'; bad('', 'no programs')
+        for n in ('../a', '/a', '.', '..', '.tmp', 'b/a', '', 'summary.json', 'a.log'): bad(one.replace('"a"', f'"{n}"'), 'no name for a directory'); bad(one * 2, 'not one program'); bad(one + 'colour = 1\n', 'unknown colour'); bad('[[program]]\nname = "a"\n', 'no config'); bad(one.replace('a/', 'z/'), 'there is no')
 
 
 @unittest.skipIf(lacking(), lacking())
 class Asked(unittest.TestCase):
+    def test_nothing_outside(self):
+        """a program whose configuration has every place it can name somewhere else, and two runs of it at the same time: what is there
+        stays as it was, and there is nothing new, not even for a while in the system's directory for that"""
+        with tempfile.TemporaryDirectory() as d:
+            at = lambda *p: os.path.join(d, *p); small(at('p')); os.makedirs(at('theirs/build/exe2c')); os.makedirs(at('theirs/tmp')); c = open(at('p/exhume.toml')).read(); names = dict(src='src', targets='targets', symbols='symbols.tsv', matched='matched.txt', map='map', build='build', queue='queue', include='include')
+            c = ''.join(l for l in c.splitlines(True) if l.split('=')[0].strip() not in (*names, 'root')); places = ''.join(f'{k} = {json.dumps(at("theirs", v))}\n' for k, v in names.items())
+            open(at('p/exhume.toml'), 'w').write(c.replace('[project]\n', '[project]\nroot = "."\n' + places, 1) + f'[exe2c]\nout = {json.dumps(at("theirs/build/exe2c"))}\n[rebuild]\nout = {json.dumps(at("theirs/rebuild"))}\n')
+            for f in ('build/exe2c/exe2c.json', 'symbols.tsv', 'matched.txt'): open(at('theirs', f), 'w').write('of an earlier run')
+            open(at('list.toml'), 'w').write('[[program]]\nname = "p"\nconfig = "p/exhume.toml"\n'); there = lambda: sorted((p, os.stat(p).st_mtime_ns) for w in ('p', 'theirs') for a, D, F in os.walk(at(w)) for p in [a, *(os.path.join(a, f) for f in F)]); was = there()
+            env = dict(os.environ, TMPDIR=at('theirs/tmp'), TCC101_ROOT=''); go = lambda n, *a: subprocess.Popen([sys.executable, os.path.join(TOOLS, 'sieve.py'), 'programs', at('list.toml'), '--out', at(n), '--cache', at('cache'), '--processes', '2', *a], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+            two = [go('run1'), go('run2')]; said = [p.communicate()[0] for p in two]; self.assertEqual([p.returncode for p in two], [0, 0], said); self.assertEqual(there(), was); r = [json.load(open(at(n, 'p/result.json'))) for n in ('run1', 'run2')]
+            for x in r: self.assertEqual((x['match'], x['link']['equal'], x['failed']), (2, True, None))
+            self.assertEqual(r[0]['texts'], r[1]['texts'])
+            for n in ('run1', 'run2'): self.assertTrue(os.path.exists(at(n, 'p/build/exe2c/files.json'))); self.assertEqual(sorted(os.listdir(at(n))), ['p', 'p.log', 'summary.json'])
+            self.assertEqual(sorted(os.listdir(d)), ['cache', 'list.toml', 'p', 'run1', 'run2', 'theirs'])
+
     def test_a_planted_answer(self):
         """every answer of a run asked again is the same; one put in the cache in its place is found, and a full run puts it right"""
         with tempfile.TemporaryDirectory() as d:
