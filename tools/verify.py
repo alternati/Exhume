@@ -45,7 +45,7 @@ addresses (examples/uw2/extract.py). It never touches sys.argv."""
 import sys, os, re, struct
 here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, here)
-import config, fpu, fconst
+import config, fpu
 from fixups import fixups, target_name
 from symbol_address import parse as parse_address, format_address, overlay_location
 
@@ -562,6 +562,7 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
 
     if own_ds is not None: own_variables(o, code, datas, base, exe, own_ds, read_symbols(), problems)
     # the file's floating constants that stand before this function's own data: checked, and left out
+    import fconst                       # here and not above: it needs iced_x86, which --help and a caller's import do without
     fconst.settle(CFG, o, code, datas, rows, base, DS_FILE, problems, own_ds)
     for f in o['fixups']:
         if f['seg'] == datas:
