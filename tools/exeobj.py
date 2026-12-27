@@ -93,11 +93,11 @@ class Function:
 
 
 class Module:
-    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range', 'ties', 'leans', 'apart')
+    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range', 'ties', 'leans', 'apart', 'row')
 
     def __init__(s, fns):
         s.fns = fns; s.start, s.end = fns[0].start, fns[-1].end; s.name = f'M{s.start:04X}'
-        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []; s.leans = []; s.apart = []
+        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []; s.leans = []; s.apart = []; s.row = None
 
 
 def seen_model(cfg):
@@ -1501,11 +1501,18 @@ class Program(FarCode, HugeData):
         for m in s.mods:
             b = s.module_object(m, code[m.name], [r for r in s.dref if m.data[0] <= r.at - s.dg < m.data[1]])
             open(os.path.join(d, m.name + '.OBJ'), 'wb').write(b); s.write_strings(os.path.join(d, m.name), m)
+        if s.bare:
+            with open(os.path.join(s.out, 'nocode.tsv'), 'w') as o:
+                o.write('# file with no function\tits data\tits segment\n')
+                for x in s.bare.values():
+                    if x.data: open(os.path.join(d, x.name + '.OBJ'), 'wb').write(s.module_object(x, [], [r for r in s.dref if x.data[0] <= r.at - s.dg < x.data[1]])); o.write(f'{x.name}\t{x.data[0]:04X}-{x.data[1]:04X}\t{x.para:04X}\n')
         s.tables()
         if s.flat:
+            says = "the linker's table of segments says" if s.huge and s.order else 'its strings say'
             with open(os.path.join(s.out, 'overlays.tsv'), 'w') as o:
-                o.write(f'# the EXE has overlays, and is read with their code inside the image (tools/ovlflat.py), which is {s.flat["moved"]:X} paragraphs longer for it: an overlay\'s code is in front of the root\'s file its own was linked before, as far as its strings say, or else behind the root\'s code, at {s.flat["at"]:04X}\n# stub (paragraph in the EXE)\tcode (paragraph as read)\tbytes\tin the file\tin front of (address in the EXE)\tentries\n')
+                o.write(f'# the EXE has overlays, and is read with their code inside the image (tools/ovlflat.py), which is {s.flat["moved"]:X} paragraphs longer for it: an overlay\'s code is in front of the root\'s file its own was linked before, as far as {says}, or else behind the root\'s code, at {s.flat["at"]:04X}\n# stub (paragraph in the EXE)\tcode (paragraph as read)\tbytes\tin the file\tin front of (address in the EXE)\tentries\n')
                 for (p, q, n, off, ents), x in zip(s.flat['overlays'], s.flat['before']): o.write(f'{p:04X}\t{q:04X}\t{n}\t{off:X}\t{"-" if x is None else f"{x:04X}"}\t{" ".join(f"{x:04X}" for x in ents)}\n')
+                for x in s.order_open: o.write(f'# {x}\n')
                 for a in s.flat['left']: o.write(f'# a reference to a stub\'s entry in a form that is not turned back, at {a:04X}\n')
 
     def sure_strings(s, m):
@@ -1548,7 +1555,7 @@ class Program(FarCode, HugeData):
         """how many of the last bytes of m's _DATA are the linker's. It begins each _DATA at the alignment its object asks for, a
         word (initpool.c), and a paragraph in the emulator's first module (FPINIT), and fills with zeros. The file's pool is
         the last it has: zeros behind it that nothing refers to are not the file's"""
-        if 'parts' not in s.rules: return 0
+        if 'parts' not in s.rules or m.row is not None: return 0            # (or the linker's table has said where it ends)
         e = m.data[1]; n = 2
         if s.huge and e == s.held_data == len(s.image) - s.dg: return 0             # the image ends with the last byte the linker was given
         if e == s.lib_data and 'paragraph' in s.rules: n = max([2] + [o['align'][k] for _, _, segs, o in s.libmods.values() for k, g in enumerate(o['segs']) if g and g[0] == '_DATA' and g[2] and segs.get('_DATA', (None,))[0] == e])
@@ -1563,7 +1570,7 @@ class Program(FarCode, HugeData):
             if n not in num: ext.append(new.get(n, n)); num[n] = len(ext)
             return num[n]
         text = bytearray(s.image[m.start:m.end]); dat = bytearray(s.ds[m.data[0]:m.data[1] - s.aligned(m)])
-        if s.huge and getattr(s, 'flat', None) and not m.apart: del dat[max(0, s.flat['ends'].get(s.dpara.get(s.para(m.start)), s.dg + m.data[1]) - s.dg - m.data[0]):]        # the linker's table of segments has its end
+        if s.huge and getattr(s, 'flat', None) and not m.apart and m.row is None: del dat[max(0, s.flat['ends'].get(s.dpara.get(s.para(m.start)), s.dg + m.data[1]) - s.dg - m.data[0]):]        # the linker's table of segments has its end
         CS = (5, None); DS = CS if s.huge else (1, 1)            # (in huge the data are in no group: each fixup is from its target's own segment)
         def target(r):
             """(frame, (method, index), the value the bytes hold) for an address"""
@@ -1627,6 +1634,7 @@ class Program(FarCode, HugeData):
         segs = [(1, (m.name if s.far_code else '') + '_TEXT', 'CODE', text), (2, m.name + '_DATA' if s.huge else '_DATA', 'DATA', data), *([] if s.huge else [(2, '_BSS', 'BSS', m.bss[1] - m.bss[0])]), *tables]
         named = lambda part: [(new.get(s.name_of[v], s.name_of[v]), v - part[0]) for v in s.starts if part[0] <= v < part[1]]
         pubs = [(0, 1, stub and s.entries(m) or [(f.name, f.start - m.start) for f in m.fns]), (int(not s.huge), 2, named(m.data)), *([] if s.huge else [(1, 3, named(m.bss))])]
+        if m.row == (): segs, pubs, fx = segs[:1], pubs[:1], {1: fx[1]}         # the assembler's: it has no such segment
         if s.huge and m.apart: segs, pubs, fx, order = s.apart(m, segs, pubs, fx, order)
         return objwrite.write(m.name + '.C', segs, [] if s.huge else [('DGROUP', [2, 3])], ext, pubs, fx, order, borland=bool(stub and s.entries(m)))
 
@@ -1713,6 +1721,13 @@ class Program(FarCode, HugeData):
         strings no other file points to has a stretch of _DATA; the stretches must lie apart, and in the order of the root's
         files and in that of the overlays; an overlay goes in front of the first root file whose stretch is higher. One with
         no string of its own goes with the overlay before it (with the next one, when it is the first)"""
+        if s.huge and s.order:
+            # (the linker's table of segments says it: hugedata.link_order)
+            nxt = None; out = []
+            for kind, x, _ in reversed(s.order):
+                if kind == 'root': nxt = s.flat['table'][x][1]
+                elif s.flat['stubs'][x] is not None: out.append(nxt)
+            return out[::-1]
         over = {q * 16: k for k, (_, q, _, _, _) in enumerate(s.flat['overlays'])}; mod = lambda a: next((m for m in s.mods if m.start <= a < m.end), None)
         users = defaultdict(set); direct = sorted({r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed')})
         for r in s.refs:

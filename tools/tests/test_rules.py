@@ -224,6 +224,17 @@ class Overlays(unittest.TestCase):
                     exeobj.Program(toml, os.path.join(d, 'q'), rules=tuple(r for r in exeobj.RULES if r not in ('overlays', 'overlaid'))).analyse()
             finally: shutil.rmtree(d, True)
 
+    def test_two_with_no_code(self):
+        """huge: two files with only data beside each other, one of the root and one overlaid. The EXE is the same with either first, and that is
+        said, in overlays.tsv and with the link; where an overlay's code or the numbers of files decide, nothing is"""
+        import exeobj, relink
+        a = PROGS['filerows_acts_twodata']; F = a.files; b = a._replace(files={'MAIN': F['MAIN'], 'DA': ('-O -Yo', F['DA'][1]), 'DB': ('-O -Y', F['DB'][1]), 'OVER': F['OVER']}); self.assertEqual(exe(a), exe(b))
+        for p, n in ((a, 1), (PROGS['filerows_acts_onlydata'], 0), (PROGS['filerows_acts_mute'], 0), (PROGS['filerows_acts_other'], 0)):
+            d = tempfile.mkdtemp(prefix='rule')
+            try:
+                make(d, p); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse(); Q.write()
+                with self.subTest(p.name if hasattr(p, 'name') else n): self.assertEqual(len(Q.order_open), n); self.assertEqual(open(os.path.join(d, 'o', 'overlays.tsv')).read().count('linked first'), n)
+            finally: shutil.rmtree(d, True)
 
     def test_day(self):
         """the block has the day of the link: an EXE of another day links equal but for it, and that is said"""

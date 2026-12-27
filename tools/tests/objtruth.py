@@ -100,9 +100,11 @@ def recovered(d):
     import config
     dg = config.load(os.path.join(d, 'exhume.toml')).dgroup_para * 16
     known = {l.split('\t')[1] for l in open(os.path.join(d, 'names.tsv')) if l.rstrip('\n').endswith('\tfunction')}
-    for m in S:
-        o = fixups.fixups(open(os.path.join(d, 'objects', m[0] + '.OBJ'), 'rb').read()); base = {1: int(m[1], 16), 2: dg + int(m[3].split('-')[0], 16)}
-        R['mods'].append((int(m[1], 16), int(m[2], 16) + 1, m)); far = {i for i in range(1, len(o['segs'])) if own_data(o, i)}
+    f = os.path.join(d, 'nocode.tsv'); more = [l.rstrip('\n').split('\t') for l in open(f) if l[0] != '#'] if os.path.exists(f) else []          # huge with overlays: files with no function
+    for m in S + [[x[0], None, None, x[1]] for x in more]:
+        o = fixups.fixups(open(os.path.join(d, 'objects', m[0] + '.OBJ'), 'rb').read()); base = {1: int(m[1] or '0', 16), 2: dg + int(m[3].split('-')[0], 16)}
+        if m[1]: R['mods'].append((int(m[1], 16), int(m[2], 16) + 1, m))
+        far = {i for i in range(1, len(o['segs'])) if own_data(o, i)}
         for f in o['fixups']:
             if far and f['rel']:
                 k, t = f['target']; R['fix'][base[f['seg']] + f['off']] = f['loc'], 'data' if t in far and k == 0 or k == 2 and o['ext'][t][:3] == '_g_' or k == 2 and f['loc'] != 3 and o['ext'][t] not in known and '@' not in o['ext'][t] else 'code'; continue

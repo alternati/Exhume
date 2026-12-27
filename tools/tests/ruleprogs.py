@@ -10,6 +10,7 @@ kind `still`: the program of a rule that was removed, which the stage has to get
 name; known: what is wrong there for other reasons, as test_rules.judged counts it.
 
 TWINS: programs whose EXE another source gives too, with another truth: there the condition can not be corrected."""
+import re
 from collections import namedtuple
 
 Prog = namedtuple('Prog', 'rule kind files model libs objs first link equal wrong alone known')
@@ -656,3 +657,28 @@ overlaid_acts_holds_float_l common_near_defined_l""".split()
 for _n in IN_HUGE: PROGS['huge_acts_with_' + _n] = PROGS[_n]._replace(rule='huge', kind='acts', model='h', equal=True, alone=(), known={'variables': 1, 'limits': int(_n == 'common_near_defined_l'), 'strings': 2 * (_n == 'relocs_acts')})
 # a function's own address, pushed as CS and an offset: the judge takes the offset alone, as in large (verify.py)
 HUGE('own_function', {'MAIN': (GO, PUTS + 'int k = 2; int run(int (*)(int), int); int twice(int n) { return n * k; } int main(void) { puts("one"); return run(twice, 3); }\n'), 'MORE': (O, 'int run(int (*f)(int), int n) { return f(n) + 1; }\n')})
+
+# ================================================================ huge with overlays (rule filerows)
+# the linker's table of segments has a row for each file's data, in the order of the link
+ROWS = lambda name, files, kind='acts', **more: P('filerows', kind, files, model='h', libs=('OVERLAY.LIB',), equal=True, name=name, **more)
+NOTHING = 'typedef int nothing;\n'; SEEN_THREE = {'addresses': 4, 'limits': 3, 'functions': 3, 'variables': 3}          # (what a file with no code has in the map is no function; the rest as in large: SEEN)
+ROWS('empty', dict(list(OVL.items())[:1] + [('NONE', ('-O -Y', NOTHING))] + list(OVL.items())[1:]), known=SEEN_THREE)                       # a file of the root with nothing
+ROWS('emptyover', dict(list(OVL.items())[:1] + [('NONE', ('-O -Yo', NOTHING))] + list(OVL.items())[1:]), known=SEEN_THREE)                  # an overlaid one
+ROWS('onlydata', HOLDS['nocode'], known=SEEN_THREE)                      # an overlaid file with data and no function
+ROWS('onlydata_root', dict(HOLDS['nocode'], DATA=('-O -Y', HOLDS['nocode']['DATA'][1])), known=SEEN_THREE)
+ROWS('mute', MUTE)                                                       # an overlaid file with data and no string between two of the root
+ROWS('quiet', {n: (o, re.sub(r'puts\("[^"]*"\);', '', c)) for n, (o, c) in TURN.items()})       # none has a string
+ROWS('memory', forms('memory', '-Y'), known=SEEN_THREE)                  # two files whose data begin in the same sixteen bytes
+# two files with only data beside each other, the root's and an overlaid one, between two with functions (which of them was linked first is not in the EXE:
+# test_rules.Overlays.test_two_with_no_code); and a file of the assembler, with no data segment
+DATA2 = {'MAIN': ('-O -Y', PUTS + 'extern int da, db[]; int k = 2; int g(int); int main(void) { puts("root"); return g(k) + da + db[k]; }\n'), 'DA': ('-O -Y', 'int da = 7;\n'), 'DB': ('-O -Yo', 'int db[] = { 1, 2, 3 };\n'),
+         'OVER': ('-O -Yo', PUTS + 'extern int k, db[]; int own = 4; int g(int n) { puts("overlay"); return n * k + db[n] + own; }\n')}
+ROWS('twodata', DATA2, known=SEEN_THREE)
+ROWS('asm', {'MAIN': OVL['MAIN'], 'AID': ('asm', 'AID_TEXT segment byte public \'CODE\'\nassume cs:AID_TEXT\npublic _aid\n_aid proc far\npush bp\nmov bp,sp\nmov ax,[bp+6]\nadd ax,ax\npop bp\nret\n_aid endp\nAID_TEXT ends\nend\n'), 'MORE': (OVL['MORE'][0], OVL['MORE'][1].replace('int other(int n) {', 'int aid(int); int other(int n) { n = aid(n);')), 'LAST': OVL['LAST']}, known=SEEN_THREE)
+ROWS('first', {'DATA': HOLDS['nocode']['DATA'], **{n: x for n, x in HOLDS['nocode'].items() if n != 'DATA'}}, known=SEEN_THREE)      # the first file of the link has only data
+# neither uses its variable, and both lie in the same sixteen bytes: the overlay's code names its row
+def swapped(a, b): return {'MAIN': ('-O -Y', PUTS + 'extern int x, y; int f(int); int g(int); int main(void) { puts("sixteen bytes on"); return f(x) + g(y); }\n'), **{n: {'F': ('-O -Y', f'int {a}; int f(int n) {{ return n + 1; }}\n'), 'G': ('-O -Yo', f'int {b}; int g(int n) {{ return n + 2; }}\n')}[n] for n in ('FG' if a[0] == 'x' else 'GF')}}
+ROWS('either', swapped('x = 1', 'y = 2')); ROWS('other', swapped('y = 2', 'x = 1'))
+# must leave alone: with no overlays there is no table
+P('filerows', 'near', {n: ('-O -Y', c) for n, (_, c) in OVL.items()}, model='h', equal=True, name='none')
+P('filerows', 'near', TURN, model='l', libs=('OVERLAY.LIB',), equal=True, name='large')

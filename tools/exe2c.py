@@ -537,6 +537,7 @@ class Stage:
             # with overlays the link was compared as the whole EXE, block included: that is what EQUAL says there
             if c.get('whole'): print(f"link: the EXE has overlays: the whole file, {c['whole'][0]} bytes with the overlays' block, against the link's {c['whole'][1]}: {c['whole'][2]} bytes differ" + (f"; {c['stamp']}, which is set aside" if c.get('stamp') else ''))
             if getattr(P, 'reordered', None): print(f"link: {len(P.reordered)} overlaid files from their C have their publics in the order of their stub's entries, which the compiler takes from the names and the EXE does not have; {P.unlisted} of their publics have no entry there (a static function's, in the original) and are left out: {' '.join(P.reordered)}")
+            for x in P.order_open: print('link: ' + x)
             comp = s.compiler(); by = {m.name: m for m in P.mods}
             what = dict(constant='a changed constant', variables='two exchanged variables', value='a changed initial value'); done = set()
             for k, name, text in relink.faults(P, files):

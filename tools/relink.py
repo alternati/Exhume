@@ -129,8 +129,19 @@ def plan(P, files, out, replace={}, unnamed=0):
         # (an overlaid file with no code has a stub all the same)
         while nocode and (upto is None or nocode[0] <= upto):
             nocode.pop(0); st = f'H{len(P.hollow):04X}'; P.hollow.append(st); open(os.path.join(out, st + '.OBJ'), 'wb').write(objwrite.write(st, [(1, st + '_TEXT', 'CODE', b'')], [], [], [], {})); rows.append((st, 'between', 0, 0))
+    # huge: the linker's table says where the files with no function are, and which data is theirs (hugedata.by_rows)
+    seq = list(enumerate(P.order)) if P.bare else []
+    def bare():
+        while seq:
+            n, x = seq.pop(0); b = P.bare.get(n)
+            if b is None: return                                # the module that comes now
+            if b.data: o = named(P, b, P.module_object(b, [], [r for r in P.dref if b.data[0] <= r.at - P.dg < b.data[1]], P.new, linkparts.order(P, b)), wanted); have.update(omffix.fixups(o)['pubs'])
+            else: o = objwrite.write(b.name, [(1, b.name + '_TEXT', 'CODE', b'')], [], [], [], {})
+            if x[0] == 'over': P.hollow.append(b.name)
+            open(os.path.join(out, b.name + '.OBJ'), 'wb').write(o); rows.append((b.name, 'between', 0, b.data[1] - b.data[0] if b.data else 0))
+    if seq: none, nocode = [], []
     for k, m in enumerate(P.mods):
-        empty(m.start)
+        bare(); empty(m.start)
         if m.start >> 4 in paras and not m.start & 15: hollow(paras.index(m.start >> 4))
         if not P.far_code: gap(prev, m.start)
         elif k == ahead: gap(prev, first)
@@ -142,7 +153,7 @@ def plan(P, files, out, replace={}, unnamed=0):
         rows.append((m.name, 'C' if m.name in right else 'copied', m.end - m.start, m.data[1] - m.data[0])); prev = prev if P.far_code else m.end
         if m.name in P.rows and m.name in right: b, n = linkparts.rows_object(P, m); st = f'I{m.start:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', n, 0))
         elif m.name in P.rows: rows[-1] = (*rows[-1][:2], rows[-1][2] + 6 * sum(len(L) for _, L in P.rows[m.name]), rows[-1][3])
-    empty(None); hollow(None)
+    bare(); empty(None); hollow(None)
     if not P.far_code: gap(prev, first)
     elif ahead == len(P.mods): gap(P.libspans[0][1], first)
     for st, b in ('SEGMENTS', linkparts.segments(P, wanted, unnamed)), ('TAIL', linkparts.tail(P, wanted)):

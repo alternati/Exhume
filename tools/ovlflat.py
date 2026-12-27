@@ -109,11 +109,12 @@ def flat(e, before=None, at=None):
     (where the code went in when all is behind), moved (paragraphs in all), cuts [(image address as it was, bytes put in there)],
     before (as given), empty (where a segment of the root's code with no byte is, as laid out),
     hollow (for each overlaid file with no code, how many of the others come before it), ends {paragraph: where its segment's bytes end}, stack (its paragraph), overlays [(stub's paragraph as it was, new paragraph, bytes of code, where the code was in the file,
-    entries)], left (references to a stub's entry in a form that was not turned back: [image address])"""
+    entries)], table (the linker's table as laid out, [(paragraph, where its bytes begin, where they end, flags)]), root (where each segment of the root's files is in
+    the table), stubs (the new paragraph of each overlay, None for one with no code), named {image address, laid out, of a segment word of an overlay: the row of the table it had}, left (references to a stub's entry in a form that was not turned back: [image address])"""
     f = facts(e); S = stubs(e)
     if not f or not S: return None
     # the stub of a file with no code has no entry and no byte in the block: only the link has to know of it
-    hollow = [sum(1 for s in S[:k] if s[2]) for k, s in enumerate(S) if not s[2]]; S = [s for s in S if s[2]]
+    every = [s[0] if s[2] else None for s in S]; hollow = [sum(1 for s in S[:k] if s[2]) for k, s in enumerate(S) if not s[2]]; S = [s for s in S if s[2]]
     hdr, end, table = f; img = bytearray(e[hdr:end]); sp = {s[0] for s in S}; tab = struct.unpack_from('<I', e, end + 8)[0] - hdr; own = range(tab, tab + 8 * len(table))
     # behind the root's code: at `at`, or before the first entry of the table that is no code
     first = next(k for k, (p, _, flags, _) in enumerate(table) if flags != 1 and p); B = table[first][0] * 16
@@ -153,13 +154,13 @@ def flat(e, before=None, at=None):
             if t: struct.pack_into('<H', new, where, t[1]); return t[0]
         left.append(a); return up(v)
 
-    todo = [(mv(a), v) for a, v in sorted(rel.items())]; keep = {mv(a) for a in rel if a in own}            # the table's own paragraphs are the manager's
+    named = {}; todo = [(mv(a), v) for a, v in sorted(rel.items())]; keep = {mv(a) for a in rel if a in own}            # the table's own paragraphs are the manager's
     for p, off, n, nf, ents in S:
         at = Q[p] * 16
         for k in range(nf // 2):
             o = w16(e, off + n + 2 * k); t = w16(new, at + o)
             if t % 8 or t // 8 >= len(table): left.append(at + o); continue
-            todo.append((at + o, table[t // 8][0]))
+            todo.append((at + o, table[t // 8][0])); named[at + o] = t // 8
         for a, t in own_calls(new[at:at + n]):
             new[at + a] = 0x9A; struct.pack_into('<HH', new, at + a + 1, t, Q[p]); out[at + a + 3] = Q[p]
     for a, v in todo:
@@ -174,7 +175,8 @@ def flat(e, before=None, at=None):
     ends = {}
     for p, en, flags, _ in table:
         if flags == 0: ends[up(p)] = max(up(p) * 16 + en, ends.get(up(p), 0))
-    return bytes(head + new), dict(at=B, moved=D, cuts=cuts, before=before, empty=empty, hollow=hollow, ends=ends, stack=up(w16(e, 0x0E)), overlays=[(p, Q[p], n, off, ents) for p, off, n, nf, ents in S], left=left)
+    rows = [(up(p), mv(p * 16 + st), mv(p * 16 + st) + en - st, flags) if flags == 1 else (up(p), up(p) * 16 + st, up(p) * 16 + en, flags) for p, en, flags, st in table]
+    return bytes(head + new), dict(table=rows, named=named, root=[k for k in range(1, first) if table[k][2] == 1], stubs=[p and Q[p] for p in every], at=B, moved=D, cuts=cuts, before=before, empty=empty, hollow=hollow, ends=ends, stack=up(w16(e, 0x0E)), overlays=[(p, Q[p], n, off, ents) for p, off, n, nf, ents in S], left=left)
 
 
 def to(facts, a):

@@ -25,13 +25,18 @@ from iced_x86 import FlowControl as FC, Mnemonic as M, OpKind, Register as R
 ENTRY = re.compile(rb'\x1e\xb8(..)\x8e\xd8', re.S)               # push ds; mov ax,FILE_DATA; mov ds,ax
 
 
+class Bare:
+    """a file of an EXE with overlays that has no function: what exeobj.module_object takes for a module. data: from, to, or None if it has no such segment"""
+    def __init__(s, name, data, para): s.name = name; s.data = data; s.para = para; s.row = data; s.start = s.end = -1; s.fns = []; s.bss = (0, 0); s.apart = []
+
+
 class HugeData:
-    huge = False
+    huge = False; bare = {}
 
     def data_segments(s):
         """s.dpara {the paragraph of a file's code: that of its data}, from the entries of its functions; s.data_paras: those, the other files' and DGROUP's.
         (a function that loads DGROUP is no C file's: DGROUP has C0's _DATA, and no file's. The overlay manager's do)"""
-        s.dpara = {}; s.apart_at = {}; s.based = set(); votes = defaultdict(dict); s.data_paras = {s.r.dgroup}
+        s.dpara = {}; s.apart_at = {}; s.order = None; s.order_open = []; s.based = set(); votes = defaultdict(dict); s.data_paras = {s.r.dgroup}
         if not s.huge: return
         lo = s.segments[1][0] if len(s.segments) > 1 else s.text_end
         for m in ENTRY.finditer(s.image, lo, s.text_end):
@@ -62,10 +67,86 @@ class HugeData:
         ends = [b + n for _, _, segs, o in s.libmods.values() for g, (b, n) in segs.items() if n and any(x and x[0] == g and x[1] == 'DATA' and k not in alone(o) for k, x in enumerate(o['segs']))]
         ends = [e + (e & 1) + more for e in [*ends, *(b for _, b in s.ranges)]]
         lo = max([e for e in ends if first <= e < first + 16], default=first); hi = min(x for x in theirs if x > first or x == ss)
-        # with overlays the image goes on behind the stack, and the linker's table of segments has the end of the last file's data
-        if getattr(s, 'flat', None) and hi == ss: hi = min(hi, max((e - s.dg for a, e in s.flat['ends'].items() if a in s.data_paras and e - s.dg > lo), default=hi))
+        # with overlays the linker's table of segments has a row for each file's
+        s.file_rows = s.data_rows(hi) if getattr(s, 'flat', None) and 'filerows' in s.rules else []
+        if s.file_rows: lo, hi = s.file_rows[0][1], max(r[2] for r in s.file_rows)
+        # and the image goes on behind the stack, and the linker's table of segments has the end of the last file's data
+        elif getattr(s, 'flat', None) and hi == ss: hi = min(hi, max((e - s.dg for a, e in s.flat['ends'].items() if a in s.data_paras and e - s.dg > lo), default=hi))
         s.stack_at = ss; s.held_data = max(lo, min(hi, len(s.image) - s.dg))
         s.c0_data, s.lib_data, s.data_end = lo, hi, hi; s.bss_start = s.lib_bss = s.bss_end = hi; s.common = (hi, hi)
+
+    def data_rows(s, end):
+        """[(paragraph, from, to, which row of the table)] of the data segments of the files, from the table that TLINK writes for the overlay manager:
+        a row for every segment of the link, in its order, also one with no byte. Behind DGROUP's come the start-up's other segments of its class,
+        then the files', then those of the library's own files (from `end` on), then the stack's"""
+        T = s.flat['table']; stack = s.flat['stack']; k = next((k for k, r in enumerate(T) if r[0] == s.r.dgroup and r[3] == 0), None); out = []
+        if k is None: return []
+        for n in range(k + sum(1 for g in s.libmods[0][3]['segs'] if g and g[1] == 'DATA'), len(T)):
+            p, a, e, flags = T[n]; a, e = a - s.dg, e - s.dg
+            if p == stack: return out
+            if flags or p < s.r.dgroup: return []
+            if a < end or a == e == end: out.append((p, a, e, n))
+        return []
+
+    def link_order(s):
+        """the files in the order of the link, [(kind, which, its row of data_rows or None)], which: the row of the table for the code of a file of the
+        `root`, the number of the stub of an `over`laid one. None when the table does not say it. TLINK keeps the root's files in their order, the
+        overlaid ones in theirs, and the data segments in the one order of all. Whose a row is:
+        - an overlay's code names a segment by its row (ovlflat), so what its functions load into DS at their entry says it
+        - the root's names the paragraph. Two files can begin in the same one: what the functions read and write there by an address, and then
+          what they reach by an index or a pointer, lies in the row
+        - a file with no function takes one that is left, and code that loads no segment is no C file's and can have none
+        s.order_open: where another order fits as well"""
+        s.order_open = []; s.order = None
+        if not getattr(s, 'file_rows', None): return None
+        T = s.flat['table']; uses = defaultdict(list); D = s.file_rows; said = {}
+        for r in s.refs:
+            if r.space == 'data' and r.form in ('direct', 'indexed', 'imm') and r.fn is not None and r.at not in s.far_of and s.mine(r.val): uses[s.para(r.fn)].append((r.form == 'direct', r.val))
+        for m in ENTRY.finditer(s.image, 0, s.text_end):
+            n = s.flat['named'].get(m.start(1))
+            if n is not None and any(d[3] == n for d in D): said.setdefault(s.para(m.start()), n)
+        root = [('root', k, T[k][0], T[k][1] == T[k][2]) for k in s.flat['root']]; over = [('over', k, p, p is None) for k, p in enumerate(s.flat['stubs'])]
+        none = lambda f: not f[3] and s.dpara.get(f[2]) is None; taken = set(said.values())
+        def price(f, row):
+            """(how often the file reads or writes outside the row by an address, how often by an index or a pointer, which can lead from there into it);
+            None: the row is not the file's"""
+            if row[3] in taken or f[2] in said: return (0, 0) if said.get(f[2]) == row[3] else None
+            if f[3]: return 0, 0
+            return tuple(sum(not row[1] <= v < row[2] for d, v in uses[f[2]] if d == direct) for direct in (True, False)) if s.dpara.get(f[2]) == row[0] else None
+        def step(L, i):
+            while i < len(L) and none(L[i]): i += 1
+            return i
+        plus = lambda a, b: (a[0] + b[0], a[1] + b[1]); now = {(0, 0): ((0, 0), None)}; layers = [now]
+        for row in D:
+            new = {}
+            for at in sorted(now):
+                for side, L in ((0, root), (1, over)):
+                    i = step(L, at[side]); c = price(L[i], row) if i < len(L) else None
+                    if c is None: continue
+                    to = (i + 1, at[1]) if side == 0 else (at[0], i + 1); c = plus(now[at][0], c)
+                    if to not in new or c < new[to][0]: new[to] = c, (at, L[i])
+            now = new; layers.append(now)
+        ends = [at for at in now if step(root, at[0]) == len(root) and step(over, at[1]) == len(over)]
+        if not ends: return None
+        at = min(ends, key=lambda x: now[x][0]); out = []
+        for k in range(len(D), 0, -1): at, f = layers[k][at][1]; out.append((f[0], f[1], D[k - 1]))
+        # with those that have no row, in front of the next of their kind
+        of = {f[:2]: f for f in root + over}; todo = {'root': [f[:2] for f in root], 'over': [f[:2] for f in over]}; s.order = []
+        for x in reversed(out):
+            L = todo[x[0]]; k = L.index(x[:2]); s.order += [(*f, None) for f in L[:k]] + [x]; del L[:k + 1]
+        s.order += [(*f, None) for L in todo.values() for f in L]; have = [x for x in s.order if x[2]]
+        for a, b in zip(have, have[1:]):
+            c = [price(of[x[:2]], y[2]) for x, y in ((a, a), (b, b), (a, b), (b, a))] if a[0] != b[0] else [None]
+            if None not in c and plus(*c[:2]) == plus(*c[2:]): s.order_open.append(f'the EXE does not say which was linked first, {s.told_of(a)} or {s.told_of(b)}: taken in this order')
+        return s.order
+
+    def told_of(s, x):
+        a = s.code_of(x); return ('an overlaid file' if x[0] == 'over' else 'a file of the root') + (f' (M{a:04X})' if a is not None else ' with no code') + f', with its data at DS:{x[2][1]:04X}'
+
+    def code_of(s, x):
+        """where the code of a file of link_order is in the image; None if it has none"""
+        if x[0] == 'over': p = s.flat['stubs'][x[1]]; return p and p * 16
+        r = s.flat['table'][x[1]]; return r[1] if r[2] > r[1] else None
 
     def data_base(s, f):
         """where the data segment of function f's file begins, from DGROUP"""
@@ -149,7 +230,7 @@ class HugeData:
         Where in those sixteen bytes: what is reached by the paragraph of the file before lies in front, what is reached by this file's
         behind. A pool of strings is the last of its file, so the next begins at its end; if no string is there, at the first thing of the
         file that something reaches"""
-        lo, hi = s.c0_data, s.lib_data; mods = s.mods; at = {f.start: k for k, m in enumerate(mods) for f in m.fns}; own = defaultdict(set)
+        rows = s.by_rows(); lo, hi = s.c0_data, s.lib_data; mods = s.mods; at = {f.start: k for k, m in enumerate(mods) for f in m.fns}; own = defaultdict(set)
         para = [s.dpara.get(s.para(m.start), s.r.dgroup) for m in mods]; begin = [(p - s.r.dgroup) * 16 for p in para]; have = defaultdict(list)
         for k, p in enumerate(para): have[p].append(k)
         size = {**s.strings, **s.consts, **s.values}; things = []; through = []         # (address, its end, the first file that can have it, the last); (address, its end, the paragraph it is reached by)
@@ -162,24 +243,39 @@ class HugeData:
             a = max([begin[k], parts[-1].lo] + [even(e) for v, e, x, y in things if y < k and v < begin[k] + 16]); b = max(a, min([begin[k] + 14, hi] + [v & ~1 for v, e, x, y in things if x >= k]))
             how = 'shown' if a == b or a in pool else 'likely' if b < begin[k] + 14 else 'range'; parts.append(filedata.Part(b if how == 'likely' else a, a, a if how == 'shown' else b, how))
         # the image ends with the last byte the linker was given, and the stack begins at the next paragraph: behind it is only what something reaches
-        if s.held_data < hi == s.stack_at and hi - s.held_data < 16: hi = s.lib_data = s.data_end = min(hi, max([s.held_data] + [e for v, e, _, _ in things if v < hi])); s.bss_start = s.lib_bss = s.bss_end = hi; s.common = (hi, hi)
+        if rows: parts = [filedata.Part(m.data[0], *m.data, 'shown') for m in mods]
+        elif s.held_data < hi == s.stack_at and hi - s.held_data < 16: hi = s.lib_data = s.data_end = min(hi, max([s.held_data] + [e for v, e, _, _ in things if v < hi])); s.bss_start = s.lib_bss = s.bss_end = hi; s.common = (hi, hi)
         parts.append(filedata.Part(hi, hi, hi, 'shown')); s.parts = {'data': parts, 'bss': [filedata.Part(hi, hi, hi, 'shown')] * (len(mods) + 1)}
         used = {r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed')} | set(s.libdata)
         for k, m in enumerate(mods):
-            m.data = parts[k].lo, parts[k + 1].lo; m.bss = hi, hi
+            m.bss = hi, hi
+            if not rows: m.data = parts[k].lo, parts[k + 1].lo
             # a file with no function comes with the one before it, and its data are a segment of their own there (apart)
             m.apart = []
-            for q in sorted(s.data_paras - set(para)):
+            for q in sorted(s.data_paras - set(para)) if not rows else ():
                 b = (q - s.r.dgroup) * 16
                 mine = [v & ~1 for v, _, p in through if p == q]          # (what only the library names is the library's: FPERR_DATA can begin in the last paragraph)
                 if mine and max(begin[k], m.data[0]) < b < m.data[1]: m.apart.append(min((v for v in mine if v < b + 16), default=b)); s.apart_at[m.apart[-1]] = q
-            # the pool is the last of its file (omfwrite.c, OBJ_WRITE_MODULE): a text with a variable of the same file behind it is an array
-            # (one that reads as a text, or a number that is only read, can be of the pool itself: neither shows it. With -d a `static const`
-            # array of characters is there too. A variable with no value reads as an empty text, and is one when the code reads or writes it)
-            ends = [m.data[0], *m.apart, m.data[1]]
-            for a, b in zip(ends, ends[1:]):
-                last = max((v for v in s.vars - s.maybe if a <= v < b and (not s.text(v) or v in used and not s.ds[v])), default=-1)
-                for v in [v for v in s.strings if a <= v < last]: s.strings.pop(v); s.owner.pop(v, None); s.vars.add(v)
+        # the pool is the last of its file (omfwrite.c, OBJ_WRITE_MODULE): a text with a variable of the same file behind it is an array
+        # (one that reads as a text, or a number that is only read, can be of the pool itself: neither shows it. With -d a `static const`
+        # array of characters is there too. A variable with no value reads as an empty text, and is one when the code reads or writes it)
+        pieces = [x for m in mods for ends in [[m.data[0], *m.apart, m.data[1]]] for x in zip(ends, ends[1:])] + [x.data for x in s.bare.values() if x.data]
+        for a, b in pieces:
+            last = max((v for v in s.vars - s.maybe if a <= v < b and (not s.text(v) or v in used and not s.ds[v])), default=-1)
+            for v in [v for v in s.strings if a <= v < last]: s.strings.pop(v); s.owner.pop(v, None); s.vars.add(v)
+
+    def by_rows(s):
+        """each file's data by the linker's table: that of the modules (m.row: from, to; () if it has no such segment), and s.bare, the files with
+        no function, {their place in link_order: a Bare}. False when the table does not say it, or the modules are not in the order of the
+        link yet: the first reading has the overlays behind the root, and linked_before says where they go"""
+        s.bare = {}; L = [x for x in s.link_order() or () if s.code_of(x) is not None]
+        if not L or [s.code_of(x) for x in L] != [m.start for m in s.mods]: return False
+        last = s.c0_data; k = 0
+        for n, x in enumerate(s.order):
+            if x in L: m = s.mods[k]; k += 1; m.row = x[2][1:3] if x[2] else (); m.data = m.row or (last, last)
+            else: s.bare[n] = Bare(f'{"H" if x[0] == "over" else "E"}{n:04X}', x[2][1:3] if x[2] else None, x[2] and x[2][0])
+            if x[2]: last = x[2][2]
+        return True
 
     def apart(s, m, segs, pubs, fx, order):
         """the parts of a module's object again, with a segment of its own for the data of each file with no function that comes with it (m.apart):
@@ -199,7 +295,8 @@ class HugeData:
 
     def paragraph_of(s, v):
         """(paragraph, offset) by which the program has the address v of the one space: its file's segment, or DGROUP"""
-        m = next((m for m in s.mods if m.data[0] <= v < m.data[1]), None) if s.huge and v >= s.c0_data else None
+        m = next((m for m in s.mods if m.data[0] <= v < m.data[1]), None) if s.huge and v >= s.c0_data else None; x = next((x for x in s.bare.values() if x.data and x.data[0] <= v < x.data[1]), None) if s.huge and not m else None
+        if x: return x.para, v - (x.para - s.r.dgroup) * 16
         mine = max((a for a in m.apart if a <= v), default=None) if m else None               # a file with no function, behind m's data
         p = s.apart_at[mine] if mine is not None else s.dpara.get(s.para(m.start), s.r.dgroup) if m else s.r.dgroup; return p, v - (p - s.r.dgroup) * 16
 
