@@ -363,7 +363,8 @@ class HugeData:
         """that C (declared) with the arrays that need it defined below their first functions. An `extern` in front of its definition has the compiler reach a
         variable by its segment all through the file; but an array that an index goes into only up to the definition, and by DS from there on. So where the
         code has an index into one by its segment, the definition stands behind the last function that does so, and the ones after it too, since the
-        file's data are in the order of the definitions. Where a function before that one has an index into it by DS, nothing is moved"""
+        file's data are in the order of the definitions. Where a function before that one has an index into it by DS, nothing is moved.
+        And an array that is defined further down than the first function with an index into it by DS has a definition without a value in front of that one"""
         if 'below' not in s.rules: return text
         own = lambda v: m.data[0] <= v < m.data[1] or m.bss[0] <= v < m.bss[1]; far, near = {}, {}
         for r in s.refs:
@@ -376,6 +377,10 @@ class HugeData:
             k = next((k for k, x in enumerate(F) if x.group(1) == s.at[max(far[n])].name), None)
             if d is None or k is None or d.end() > F[k].start(): continue
             end = F[k + 1].start() if k + 1 < len(F) else len(text); text = text[:d.start()] + text[F[0].start():end].rstrip('\n') + '\n\n' + text[d.start():F[0].start()].rstrip('\n') + '\n\n' + text[end:]
+        for n in near:
+            if n in s.given and max(far.get(n, {-1})) < min(near[n]):
+                c = re.escape(names.get(n, n).lstrip('_')); d = re.search(rf'^(?!extern\b|static\b|return\b)(\w[^\n;=(){{}}]*?[ *]{c}\[\w+\])(?: =|;)', text, re.M); f = re.search(rf'^/\* FUNCTION {s.at[min(near[n])].name} [^\n]*\n', text, re.M)
+                if d and f and f.start() < d.start() and re.search(rf'^extern [^\n;()]*\b{c}\[', text[:f.start()], re.M): text = text[:f.start()] + d.group(1) + ';\n\n' + text[f.start():]
         return text
 
 

@@ -152,7 +152,7 @@ class Segments(unittest.TestCase):
         data; one that is reached so only with a constant index, or by DS, stays where it is"""
         import exeobj, objtruth, tcc101, wholefile
         C = tcc101.Compiler(); O = '-G -O'
-        def tried(m, src, moved):
+        def tried(m, src, moved, last=()):
             far = '' if m == 'h' else 'far '; d = tempfile.mkdtemp(prefix='below'); self.addCleanup(shutil.rmtree, d, True); build(d, m, {'MAIN': (O, src.replace('FAR ', far))})
             P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write(); M = P.mods[0]; body = src.replace('FAR ', far)
             T = objtruth.true_program(d)['publics']; name = {n: f'g_{a - P.dg:04X}' if a >= P.dg else P.at[a].name[1:] if n != '_main' else 'main' for n, a in T.items() if a >= P.dg or a in P.at}
@@ -161,7 +161,7 @@ class Segments(unittest.TestCase):
             for l in body.splitlines():
                 if re.match(r'extern\b', l): continue
                 n = re.match(r'(?:int|long) (\w+)', l).group(1); (funcs if '{' in l.split('=')[0] else defs).append((T['_' + n], f'/* FUNCTION {P.at[T["_" + n]].name} 9 EXACT */\n' + l if '{' in l.split('=')[0] else l))
-            text = '\n'.join([h.replace('far ', '') for h in heads] + [l for _, l in sorted(defs)] + [''] + [l + '\n' for _, l in sorted(funcs)]); text = re.sub(r'\b(?:tab|k|last|get|put|two)\b', lambda x: name['_' + x[0]], text)
+            late = lambda l: any(f' {n}[' in l for n in last); text = '\n'.join([h.replace('far ', '') for h in heads] + [l for _, l in sorted(defs) if not late(l)] + [''] + [l + '\n' for _, l in sorted(funcs)] + [l for _, l in sorted(defs) if late(l)]) + '\n'; text = re.sub(r'\b(?:tab|k|last|get|put|two)\b', lambda x: name['_' + x[0]], text)
             t = P.declared(M, text, {}); u = P.below(M, t, {}); sw = {**M.sw, 'G': True, 'O': True}
             def judged(x):
                 go = lambda y: C.compile(['-c', '-w-', '-m' + m, *O.split(), 'M.C'], files={'M.C': y.encode()}, root=TC); a, b = go(x), go(re.sub(r'(?m)^static ', '', x)); self.assertIn('M.OBJ', a.outputs, a.console + x); return wholefile.judge(P, M, a.outputs['M.OBJ'], b.outputs['M.OBJ']).file
@@ -180,6 +180,14 @@ long tab[4] = { 7, 8, 9, 10 };
 long get(int i) { return tab[0] + i; }
 int main(void) { return (int)get(k); }
 """, False)
+            # the decompiler can write a definition behind the functions: one that goes into the array by DS needs it above
+            tried(m, """extern long FAR tab[4];
+int k = 3;
+long tab[4] = { 7, 8, 9, 10 };
+int put(long *p) { return (int)p[1]; }
+long get(int i) { return tab[i] + k; }
+int main(void) { return (int)get(k) + put(tab); }
+""", True, ('tab',))
             tried(m, """int k = 3;
 long tab[4] = { 7, 8, 9, 10 };
 long get(int i) { return tab[i] + k; }
