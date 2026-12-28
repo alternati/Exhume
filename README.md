@@ -8,9 +8,9 @@
 > - `bumpy-decompilation`: what Bumpy needed, with Turbo C++ 1.01 in the compact model.
 > - `agentless-decompilation`: experimental, in progress. It tries to get the C straight from the executable, with no AI agent
 >   in the loop. It needs the decompiler and the compiler library of
->   [our fork of borland-reborn](https://github.com/alternati/borland-reborn). To run it on Bumpy: `git checkout
->   agentless-decompilation`, then `examples/bumpy/agentless/prove.sh`, whose README says what it needs. For another program,
->   `docs/exe2c.md`. Both are only on that branch.
+>   [our fork of borland-reborn](https://github.com/alternati/borland-reborn). [Every step to run it
+>   on Bumpy](https://github.com/alternati/Exhume/blob/agentless-decompilation/examples/bumpy/agentless/README.md#every-step-in-order),
+>   in order; for another program, `docs/exe2c.md`. Both are only on that branch.
 >
 > I had not programmed for many years, and Claude let me come back to it: the work is done by AI agents that I direct and
 > review. The game, its data, its code and Borland's tools are not here.
@@ -49,11 +49,11 @@ describe action provenance and independently editable duplicate actions.
 ## Requirements
 
 - Python 3.11 or later, with `iced-x86`, and Unicorn for the port's fuzzing and driver checks (`python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt`).
-- Node 20 or later, and `npm install` in this directory, which fetches [dos-mcp](https://www.npmjs.com/package/dos-mcp) (a headless js-dos). js-dos runs the program itself (`rungame.mjs`), and runs the DOS toolchain when nothing faster is installed.
+- Node 20 or later, and `npm ci` in this directory, which fetches [dos-mcp](https://www.npmjs.com/package/dos-mcp) (a headless js-dos). js-dos runs the program itself (`rungame.mjs`), and runs the DOS toolchain when nothing faster is installed.
 - Optional, for speed: git, make and a C compiler, with which `sh tools/setup-emu2.sh` builds [emu2](https://github.com/dmsc/emu2) into `tools/emu2`; the toolchain then runs about twenty times faster than in js-dos (on UW2 the whole gate takes 8 seconds instead of 74). Or DOSBox-X (`brew install dosbox-x`), nearly as fast. docs/method.md, "Choosing the DOS", has the choice and the measurements.
 - For the armcc5 profile: Keil MDK's installer (MDK-Lite needs no licence; `profiles/armcc5/setup-mdk.sh` unpacks it), and Docker or Wine to run it (on a Mac, Wine Devel with `EXHUME_ARMCC_RUNNER=wine`); the exact armcc 5.06 update that built the firmware, which may be an older MDK's (skills/fingerprint-toolchain); Unicorn for the emulator, and clang with arm-none-eabi binutils for the open-toolchain build. The firmware image, supplied by you, as the vendor's Intel HEX update file or a raw dump.
 - For the ti-c2000 profile: TI's C2000 code generation tools, the version that built the firmware (TI's Windows installers, from TI's public download server, run under Wine; Wine Devel on a Mac), and a native CGT of 18.12 or later for the object tools. The firmware image, supplied by you, as a binary of 16-bit words.
-- The toolchain, supplied by you: for the Borland profile, the Turbo C++ 1.01 and Turbo Assembler 2.0 disk images, which `profiles/borland-tc101/setup-tc.sh` and `setup-tasm.sh` unpack (with mtools and 7z) and check by MD5. Exhume never contains compilers or other Borland software.
+- The toolchain, supplied by you: for the Borland profile, the Turbo C++ 1.01 and Turbo Assembler 2.0 disk images, which `profiles/borland-tc101/setup-tc.sh` and `setup-tasm.sh` unpack (with mtools and 7z) and check by MD5. WinWorld keeps both: [Turbo C++ 1.01](https://winworldpc.com/product/turbo-c/1x) (its 3.5" set) and [Turbo Assembler 2.0](https://winworldpc.com/product/turbo-assembler/20) (its 5.25" 360k set). Exhume never contains compilers or other Borland software.
 - The program, supplied by you. Exhume never contains game data, and nothing a link takes from your copy of the game is ever written outside the build directory.
 - An IDA listing of the executable for the map stage, and optionally a sibling build with symbols.
 - For a port: clang, pkg-config and SDL3 (`brew install sdl3 mt32emu pkgconf`, or `sh tools/setup-libs.sh` on Linux), Nuked OPL3 fetched by `sh tools/setup-sound.sh DIR` for FM sound, and DOSBox-X for fast DOS replays (docs/port.md).
@@ -61,7 +61,7 @@ describe action provenance and independently editable duplicate actions.
 ## Quick start
 
 ```sh
-npm install
+npm ci
 python3 -m venv .venv && .venv/bin/pip install -r tools/requirements.txt
 sh tools/setup-emu2.sh                                  # optional: the fast DOS for the toolchain
 node tools/dosbackend.mjs                               # prints the DOS the toolchain will use

@@ -8,7 +8,7 @@
 
 Then the same for whole files: the decompiler writes each file, `tools/wholefile.py` judges it against the EXE, and `tools/relink.py` links the program again with the files that are right.
 
-No model is called, and the same inputs give the same files.
+No model is called, and the same inputs give the same C, the same tables and the same EXE. The compiled objects differ in a date: Turbo C++ writes in each one when its source and headers were last changed, and the stage has just written them.
 
     python3 tools/exe2c.py --config exhume.toml                   every step
     python3 tools/exe2c.py --config exhume.toml decompile judge   some of them
