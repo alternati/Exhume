@@ -27,7 +27,7 @@ import concurrent.futures as cf, os, re, shutil, subprocess, sys, tempfile, unit
 from collections import Counter
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS); sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ruleprogs import EMU, GO, PROGS, PUTS, TWINS
+from ruleprogs import EMU, GO, PROGS, PUTS, ROOTDATA, TWINS
 from test_exeobj import EXHUME, TC, missing
 TASM = os.environ.get('EXHUME_TASM') or os.path.join(EXHUME, 'toolchain', 'borland-tc101', 'TASM')
 
@@ -142,6 +142,22 @@ for _n in PROGS: setattr(Rules, 'test_' + _n, test(_n))
 def exe(p):
     d = tempfile.mkdtemp(prefix='rule')
     try: make(d, p); return open(os.path.join(d, 'P.EXE'), 'rb').read()
+    finally: shutil.rmtree(d, True)
+
+
+def said(n, m):
+    """of the program ROOTDATA[n]: ({file: what is said of where its _DATA begins and ends}, the EXE, [what is called shown and is not so in the linker's map])"""
+    import exeobj, objtruth, rebuild
+    d = tempfile.mkdtemp(prefix='rule')
+    try:
+        p = PROGS['interleaved_acts_turn_l']._replace(files=ROOTDATA[n], model=m); make(d, p); o = os.path.join(d, 'o'); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), o).analyse(); Q.write(); T = objtruth.true_program(d, o); out = {}; wrong = []
+        rows = [l.rstrip('\n').split('\t') for l in open(os.path.join(o, 'data.tsv'))]; name = {a: f for a, b, f in T['spans'] if a < b}
+        at = {os.path.splitext(mod)[0].upper(): (off, off + n) for para, off, n, cls, seg, mod in rebuild.read_map(os.path.join(d, 'P.MAP')) if seg == '_DATA'}
+        for r, x in zip([r for r in rows if r[1:2] == ['_DATA'] and r[4] == 'part'], Q.mods):
+            how = [w.split()[1] for w in r[6].split('; ')]; out[name[x.start]] = how; part = at.get(name[x.start]); part = part if part and part[0] < part[1] else None; a = int(r[2], 16)
+            for w, got, true in zip(how, (a, a + int(r[3])), part or (a, a)):
+                if w == 'shown' and got + (got & 1) != true + (true & 1): wrong.append((name[x.start], how, got, true))
+        return out, open(os.path.join(d, 'P.EXE'), 'rb').read(), wrong
     finally: shutil.rmtree(d, True)
 
 
@@ -312,6 +328,23 @@ class Overlays(unittest.TestCase):
                 make(d, p); Q = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'o')).analyse(); Q.write()
                 with self.subTest(p.name if hasattr(p, 'name') else n): t = open(os.path.join(d, 'o', 'overlays.tsv')).read(); self.assertEqual(t.count('which is likely and not sure'), n == 'likely'); n = 0 if n == 'likely' else n; self.assertEqual(len(Q.order_open), abs(n) or t.count('which is likely and not sure')); self.assertEqual((t.count('linked first'), t.count('nothing says where it was linked')), (max(n, 0), max(-n, 0)))
             finally: shutil.rmtree(d, True)
+
+    def test_root_with_no_string(self):
+        """a file of the root with no string of its own, beside overlaid files (ROOTDATA): two sources give one EXE, so a limit there is not
+        `shown` as the beginning of either; that the file before ends there is shown all the same. Where the number of files that begin
+        there leaves one order, or a string at the limit is the file's own, `shown` stays, and it is the right file"""
+        with cf.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex: every = dict(zip([(n, m) for m in 'lm' for n in ROOTDATA], ex.map(said, *zip(*[(n, m) for m in 'lm' for n in ROOTDATA]))))
+        for m in 'lm':
+            got = {n: every[n, m] for n in ROOTDATA}
+            for n in ROOTDATA:
+                with self.subTest(m, what=n, map=True): self.assertEqual(got[n][2], [])
+            with self.subTest(m, what='one EXE'): self.assertEqual(got['own'][1], got['lent'][1]); self.assertEqual(got['nocode'][1], got['without'][1])
+            for n in ('own', 'lent'):
+                with self.subTest(m, what=n): self.assertEqual((got[n][0]['B'][1], got[n][0]['D'][0]), ('shown', 'likely'))
+            for n in ('nocode', 'without'):
+                with self.subTest(m, what=n): self.assertEqual(got[n][0]['D'][0], 'likely')
+            with self.subTest(m, what='sure'): self.assertEqual((got['sure'][0]['B'][1], got['sure'][0]['D'][0]), ('shown', 'shown'))
+            with self.subTest(m, what='two'): self.assertEqual((got['two'][0]['B'][1], got['two'][0]['S'], got['two'][0]['D'][0]), ('shown', ['shown', 'shown'], 'shown'))
 
     def test_check_under_y(self):
         """with -N and -Y the stack check names __stklen by another location in the object: the judge takes it as the same word"""

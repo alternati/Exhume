@@ -1745,17 +1745,46 @@ class Program(FarCode, HugeData):
         if s.flat and not (s.huge and s.order):
             s.gaps = gaps
             for k, q in s.unplaced():
-                if q and k not in loose: s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has no variable or string that is seen to be its own: it can lie anywhere between the overlaid files beside it, so of {q} limits of data there the place is shown, and not which file begins at it')
+                if q and isinstance(k, str): s.order_open.append(f'{k} has no string that is seen to be its own, and nothing says which files\' data it lies between: of {q} limits of data there the place is shown, and not which file begins at it')
+                elif q and k not in loose: s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has no variable or string that is seen to be its own: it can lie anywhere between the overlaid files beside it, so of {q} limits of data there the place is shown, and not which file begins at it')
             for k in sorted(loose): s.order_open.append(f'the overlaid file with its stub at {s.flat["overlays"][k][0]:04X} has data and no string of its own: ' + ('it is taken for linked where the variables lie that only it uses, which is likely and not sure' if k in told else 'nothing says where it was linked, and ' + ('it is taken with the overlaid file beside it' if b and any(b) else 'it is taken behind the root')))
         return s
 
     def unplaced(s):
-        """[(overlay, how many limits)] for the overlaid files that nothing places (s.gaps): of a limit of the data where one could lie the place is shown,
-        and not which file begins at it. Each time the data are divided"""
-        P = s.parts['data'] if s.gaps else (); in_ = lambda x, y: [n for n, p in enumerate(P[:-1]) if n and p.how == 'shown' and x < p.lo <= y]; out = [(k, in_(x, y)) for k, x, y in s.gaps]
-        for _, q in out:
-            for n in q: P[n] = P[n]._replace(how='likely')
-        return [(k, len(q)) for k, q in out]
+        """[(overlay, or what to call another file, how many limits)] for the files that nothing places (s.gaps): of a limit of the data where one
+        could lie the place is shown, and not which file begins at it (its Part is then likely), nor which ends (s.ends: {the file's number: how sure},
+        where that is another thing). Shown all the same: a file whose own string begins there, or whose own pool ends there. Each time the data are divided"""
+        P = s.parts['data'] if s.gaps else (); no = {d['val'] for d in s.doubts if d['kind'] == 'string or variable'} | {r.val for r in s.dref if r.space == 'data'}
+        own = [(v, filedata.even(v + (s.strings.get(v) or s.consts[v])), s.fns[o].module) for v, o in s.owner.items() if o is not None and v not in no and s.fns[s.shared.get(v, o)].module is s.fns[o].module]
+        first = {(a, m) for a, _, m in own}; last = {(b, m) for _, b, m in own}; out = []; open_ = set(); s.ends = {}
+        for k, x, y in s.gaps:
+            L = [n for n, p in enumerate(P[:-1]) if n and p.how == 'shown' and x < p.lo <= y]; b = [n for n in L if (P[n].lo, s.mods[n]) not in first]
+            s.ends.update({n - 1: 'shown' if (P[n].lo, s.mods[n - 1]) in last else 'likely' for n in L}); open_.update(b); out.append((k, len(b)))
+        for n in open_: P[n] = P[n]._replace(how='likely')
+        return out
+
+    def mute(s, span, over, out):
+        """the files of the root with no string of their own (span: the others' first and last), and the files with no code, which only the linker's table
+        shows. The order of the root's is known, and that of the overlaid, and not whether one of the root was linked before an overlaid file
+        beside it: the same variables in the one or in the other give one EXE. What can tell is how many files begin between two strings of
+        known files: the last of them has the second string, and each of the others is one of these. Where that takes them all, the
+        overlays go in front of the right ones (out); else the limits there are open (s.gaps)"""
+        def around(k): return max((span[m][1] for m, o in over.items() if m in span and o < k), default=-1), min((span[m][0] for m, o in over.items() if m in span and o > k), default=s.lib_data)
+        # (a segment with no byte is where the next file's begins, and before it. hollow: how many overlaid files with code are before it)
+        roots = sorted([(m.start, True) for m in s.mods if m.start not in over] + [(a, False) for a in s.flat['empty']]); begins = [v for v, sure in filecuts.begins(s).items() if sure]
+        known = [k for k, (a, code) in enumerate(roots) if code and a in span]; hollow = [around(h - .5) for h in s.flat['hollow']]; silent = hollow + [around(o) for m, o in over.items() if m not in span]
+        s.gaps += [('an overlaid file with no code', x, y) for x, y in hollow]
+        for i, j in zip([None, *known], [*known, None]):
+            run = roots[0 if i is None else i + 1:j]; nxt = None if j is None else roots[j][0]
+            x = -1 if i is None else span[roots[i][0]][1]; y = s.lib_data if j is None else span[nxt][0]
+            among = sorted((m for m in over if m in span and x < span[m][0] < y), key=span.get); other = any(a < y and b > x for a, b in silent); mute = all(code for _, code in run)
+            if not run or mute and not among and not other: continue                 # the order of the root is all there is
+            n = 0; put = {}; at = x
+            for m in [*among, nxt]:
+                n += max(0, sum(at < v <= (y if m is None else span[m][0]) for v in begins) - (m is not None))
+                if m in over: put[over[m]] = run[n][0] if n < len(run) else nxt; at = span[m][1]
+            if n == len(run) and mute and not other: out[:] = [put.get(o, r) for o, r in enumerate(out)]
+            else: s.gaps += [(f'the file of the root at {a:04X} (address in the EXE)' + ('' if code else ', with no code,'), x, y) for a, code in run]
 
     def beside(s, over, known, span, by, ovs):
         """{overlay: the root's file it goes in front of} for the overlaid files with data and no string (s.loose), as far as the variables that only one file
@@ -1822,6 +1851,7 @@ class Program(FarCode, HugeData):
             end = lambda k: span[at[k]][1] if at[k] in span else max(own[at[k]]); first = lambda k: span[at[k]][0] if at[k] in span else min(own[at[k]])
             at = {k: m for m, k in over.items()}; own = {m: {v for v, ms in by.items() if ms == {m}} for m in over}
             s.gaps = [(k, max((end(j) for j in known if j < k), default=-1), min((first(j) for j in known if j > k), default=s.lib_data)) for k in range(len(out)) if k not in known]
+        s.mute(span, over, out)
         # where a root file begins is where its segment does
         last = None
         for k in range(len(out)):

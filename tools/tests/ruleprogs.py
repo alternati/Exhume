@@ -604,6 +604,19 @@ TURN = {'A': ('-O -Y', PUTS + 'int k = 2; int b(int); int c(int); int d(int); in
         'D': ('-O -Yo', PUTS + 'extern int k; int c(int); int d(int n) { puts("overlay d"); return c(n) * k; }\n')}
 # an overlaid file with data and no string between two of the root
 MUTE = dict(TURN, B=('-O -Yo', 'extern int k; int tb[] = {3, 4}; int d(int); int b(int n) { return n > 4 ? n : d(n + 3) + tb[n & 1]; }\n'), D=('-O -Y', TURN['D'][1]))
+# a file of the root with no string that code points to, only a table of them in its data (ROOTDATA['own']): the order of the overlaid files
+# beside it is not in the EXE, which is the same with the table in the overlaid file behind it ('lent'). Where that one has a variable
+# too ('two'), two files begin between its string and the one before, and the first is the root's. A file with no code can have data
+# ('nocode': its variable, or 'without': the next one's). In 'sure' the first thing of the file behind the limit is a string of its own
+def rootdata(b='', text='overlay b', s='', n=None, d='', x='n', e='return tab[n]'):
+    return {'A': ('-O -Y', PUTS + 'int k = 2; int b(int); int s(int); int d(int); char *e(int); int main(void) { puts("root a"); return b(k) + s(k) + d(1) + *e(2); }\n'),
+            'B': ('-O -Yo', PUTS + b + f'int b(int n) {{ puts("{text}"); return n; }}\n'), 'S': ('-O -Y', s + 'extern int k; int s(int n) { n += k; n *= 3; n -= k; return n * k; }\n'),
+            **({'N': ('-O -Y', n)} if n else {}), 'D': ('-O -Yo', PUTS + d + f'int d(int n) {{ puts("overlay d"); return {x}; }}\n'),
+            'E': ('-O -Y', PUTS + f'extern char *tab[]; char *e(int n) {{ puts("root e"); {e}; }}\n')}
+TAB, TD = 'char *tab[] = { "one", "two", "three" };\n', 'int td[] = { 3, 4 };\n'
+ROOTDATA = {'own': rootdata(s=TAB), 'lent': rootdata(d=TAB), 'two': rootdata(s=TAB, d=TD, x='td[n]'), 'sure': rootdata(b=TAB, text='overlay bb'),
+            'nocode': rootdata(b=TAB, n=TD, d='extern int td[];\n', x='td[n]'), 'without': rootdata(b=TAB, n='typedef int nothing;\n', d=TD, x='td[n]')}
+for m in 'lm': P('interleaved', 'acts', ROOTDATA['two'], model=m, libs=('OVERLAY.LIB',), equal=True, name='rootdata_' + m)
 # a text that is an array of the root's, and that only the overlaid file names: it is no string of the overlay's
 LENT = {'B': ('-O -Yo', PUTS + 'extern char msg[]; extern int k; int b(int n) { puts(msg); return n * k; }\n'),
         'A': ('-O -Y', PUTS + 'char msg[] = "of the root"; int k = 2; int b(int); int main(void) { puts("root a"); puts("more a"); return b(k); }\n')}

@@ -13,7 +13,9 @@ what is in it. The linker lays the parts in the files' order, each at an even ad
   are not of one record (`relocated`)
 
 `Part`: lo, the place taken; first and last, the places where it could be; how: 'shown' (a pool ends there),
-'likely' (the one place between what the files before and after use) or 'range'."""
+'likely' (the one place between what the files before and after use) or 'range'. With overlays the
+place can be shown and not which file begins there: then it is 'likely', and P.ends has what is said of the file that ends
+there (exeobj.unplaced)."""
 import math
 from collections import namedtuple
 import exediff, filecuts
@@ -135,6 +137,7 @@ def table(P, users, o):
             a, b = getattr(m, space); p = P.parts[space][k]
             z = P.parts[space][k + 1]
             sure = lambda p: p.how if p.first == p.last else f'{p.how} {p.first:04X}-{p.last:04X}'
+            if space == 'data' and k in P.ends: z = z._replace(how=P.ends[k])
             o.write(f'{m.name}\t{seg}\t{a:04X}\t{b - a}\tpart\t\tbegins: {sure(p)}; ends: {sure(z)}\n')
             things = [(v, None, 'variable') for v in P.starts if a <= v < b]
             if space == 'data': things += [(v, n, w) for d, w in ((P.values, 'values of a local'), (P.consts, 'constant'), (P.strings, 'string')) for v, n in d.items() if a <= v < b and v not in P.odd]
