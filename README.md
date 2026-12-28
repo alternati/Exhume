@@ -1,3 +1,21 @@
+> **This is a personal fork of [Exhume](https://github.com/abedegno/Exhume), by abedegno.** All the credit for the toolkit is
+> theirs; their README follows below.
+>
+> I played *Bumpy's Arcade Fantasy* (Loriciel, 1992) as a child and always wanted to see how it worked. I tried several times,
+> with tools of my own and with other people's. Exhume is the one that worked, and these are the changes I have needed along
+> the way.
+>
+> - `bumpy-decompilation`: what Bumpy needed, with Turbo C++ 1.01 in the compact model.
+> - `agentless-decompilation`: experimental, in progress. It tries to get the C straight from the executable, with no AI agent
+>   in the loop. It needs the decompiler and the compiler library of
+>   [our fork of borland-reborn](https://github.com/alternati/borland-reborn).
+>
+> I had not programmed for many years, and Claude let me come back to it: the work is done by AI agents that I direct and
+> review. The game, its data, its code and Borland's tools are not here.
+>
+> **Similar projects:** [bumpy-reverse](https://github.com/GeReV/bumpy-reverse), [OpenBumpy](https://github.com/wildpacman/OpenBumpy),
+> [bouncy](https://github.com/nhnnx/bouncy), [pc-bumpy-doc](https://github.com/vs-sr-dev/pc-bumpy-doc).
+
 # Exhume
 
 Exhume is a toolkit and a set of Claude Code skills for byte-matching decompilation: writing C and assembly source that the original compiler, assembler and linker turn back into the same executable, byte for byte. It began with old DOS programs (Borland's 16-bit tools) and now also covers embedded firmware: for ARM Cortex-M microcontrollers built with Keil's Arm Compiler 5 (armcc), and for TI C2000 DSPs built with TI's C2000 code generation tools (cl2000). It also supports measured Watcom C32 OMF32/LE projects, with complete declared-module proofs and a project-owned exact-link gate. Each toolchain is a profile ([profile catalog](profiles/README.md)); the method, the gate and the skills are shared.
