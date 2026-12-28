@@ -265,9 +265,17 @@ class Config:
         self.far_hints = far
         return base, size, rows, org
 
+    def symbol_address(self, text):
+        """An address of symbols.tsv in the one spelling the tools compare. A far address in DGROUP's paragraph is the
+        variable at that DS offset, which is how verify.py records it; older tables have it as PPPP:x."""
+        from symbol_address import parse, format_address
+        address = parse(text)
+        if address[0] == 'FAR' and address[1] == self.dgroup_para: address = ('DS', address[2])
+        return format_address(address)
+
     def load_symbols(self):
-        """symbols.tsv as {name: (address text, source label)}."""
-        from symbol_address import parse, format_address, overlay_location
+        """symbols.tsv as {name: (address text, source label)}, the addresses as symbol_address gives them."""
+        from symbol_address import parse, overlay_location
         out = {}
         if os.path.exists(self.symbols):
             with open(self.symbols) as stream:
@@ -276,7 +284,7 @@ class Config:
                     f = l.rstrip('\n').split('\t')
                     address = parse(f[1])
                     if address[0] == 'OVL': overlay_location(self, address[1], address[2])
-                    out[f[0]] = (format_address(address), f[2] if len(f) > 2 else '')
+                    out[f[0]] = (self.symbol_address(f[1]), f[2] if len(f) > 2 else '')
         return out
 
     def matched_set(self):

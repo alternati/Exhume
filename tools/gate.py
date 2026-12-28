@@ -234,7 +234,7 @@ class Gate:
         d = tempfile.mkdtemp(prefix='syms-', dir=os.path.dirname(self.state_path))
         try:
             path = os.path.join(d, 'symbols.tsv')
-            rows = lambda p: {f[0]: (f[1], f[2] if len(f) > 2 else '') for f in
+            rows = lambda p: {f[0]: (cfg.symbol_address(f[1]), f[2] if len(f) > 2 else '') for f in
                               (l.rstrip('\n').split('\t') for l in open(p) if l.strip() and not l.startswith('#'))}
             # names the committed file marks 'library' by hand: no object defines them, and a
             # source may refer to one by its offset alone (BUMPY's T7120 and the C library's read
@@ -367,8 +367,7 @@ class Gate:
         sp = importlib.util.spec_from_file_location('bssorder', bp); bo = importlib.util.module_from_spec(sp); sp.loader.exec_module(bo)
         syms = getattr(self, 'scratch', None)
         if syms is None:
-            syms = {f[0]: (f[1], '') for f in (l.rstrip('\n').split('\t') for l in open(self.cfg.symbols))
-                    if len(f) > 1 and not f[0].startswith('#')}
+            syms = self.cfg.load_symbols()
         got = []
         for stem, src, _, _ in self.sources():
             if not src.upper().endswith('.C'): continue

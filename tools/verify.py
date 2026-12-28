@@ -766,6 +766,8 @@ def main(argv=None, on_names=None, *, bounded_resident_prefix=False, code_frame_
                             if physical_caller != base:
                                 raise ValueError(f'{name}: caller target disagrees with original overlay body')
                             overlay_location(CFG, address[1], address[2])
+                        # TLINK counts the offset of a variable in _DATA or _BSS from DGROUP, also for `extern far`
+                        if address[0] == 'DS': address = ('FAR', CFG.dgroup_para, address[1])
                         accepted = address[0] in ('FAR', 'OVL') and address[2] == h['off'][0][0] and (own_ds is None or address[1] in (own_ds, *own_cs) or near_of_another(name, own_ds, address[2], known) is not None)
                     except ValueError as error:
                         problems.append(str(error))
