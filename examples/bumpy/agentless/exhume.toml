@@ -1,0 +1,26 @@
+# Exhume project configuration for BUMPY.EXE without agents: the C from the executable alone
+# (docs/exe2c.md). Unlike ../exhume.toml it needs no Bumpy project: no source, target, map or symbol
+# is read. Everything written goes to [project] build.
+
+[project]
+name = "BUMPY"
+root = "${EXHUME}"
+build = "${EXHUME_BUILD:-build/bumpy-agentless}"
+
+[binary]
+# sha1 e874cb1a1355b53d2aa4e4d704fb35777b5a3407
+exe = "${BUMPY_EXE:-~/game/BUMPY.EXE}"
+
+[toolchain]
+profile = "borland-tc101"
+# Turbo C++ 1.01 and TASM 2.0, unpacked by profiles/borland-tc101/setup-tc.sh and setup-tasm.sh
+home = "${EXHUME_TC:-toolchain/borland-tc101/TC}"
+stage = ["${EXHUME_TC:-toolchain/borland-tc101/TC}", "${EXHUME_TASM:-toolchain/borland-tc101/TASM}/TASM.EXE"]
+dos = "emu2"
+# the compact model; each file's other switches are read from its code
+c_opts = "-mc"
+asm_opts = "/ml"
+
+[rebuild]
+# TLINK's switches in the original link (/i: the image holds the uninitialised segments too)
+link_opts = "/c /m /s /i"
