@@ -1,0 +1,214 @@
+# Exhume project configuration for Bumpy's Arcade Fantasy (BUMPY.EXE, Loriciel, DOS, 1992). It points at
+# the Bumpy project (https://github.com/alternati/bumpy-exhumed), which holds the sources, target tables,
+# map and symbols (README.md). Everything Bumpy-specific that the generic tools need is here.
+#
+# The game, its data, the IDA listing and the toolchain are supplied by the user and never committed.
+# Paths are relative to [project] root unless absolute. "~" and ${VAR} / ${VAR:-default} are expanded.
+
+[project]
+name = "BUMPY"
+root = "${BUMPYDECOMP:-~/bumpy-exhumed/bumpy}"
+src = "${EXHUME_SRC:-src}"            # a copy of src/ to build a modded game from
+targets = "targets"
+symbols = "${EXHUME_SYMBOLS:-symbols.tsv}"
+matched = "${EXHUME_MATCHED:-matched.txt}"
+map = "${EXHUME_MAP:-map}"
+build = "${EXHUME_BUILD:-build}"
+queue = "queue"
+exclude = ["port"]                   # src/port: the native port's own C (docs/PORT.md), never in the DOS build
+
+[binary]
+# sha1 e874cb1a1355b53d2aa4e4d704fb35777b5a3407
+exe = "${BUMPY_EXE:-~/game/BUMPY.EXE}"
+# DGROUP's load paragraph: DS:0 is at file 0x1200 + 0x103B * 16 = 0x115B0, where C0's _DATA
+# starts (4 zero bytes, then "Turbo C++ - Copyright 1990 Borland Intl."); 923 of the EXE's
+# 1050 relocations hold 0x103B. Confirmed by a string the code references (see docs/MATCHING.md).
+dgroup_para = 0x103B
+# IDA Pro 9.3 listing (auto-analysis); its segment names carry no load paragraphs
+listing = "${BUMPY_ASM:-~/game/BUMPY.asm}"
+
+[toolchain]
+profile = "borland-tc101"
+# Turbo C++ 1.01 and TASM 2.0, unpacked by profiles/borland-tc101/setup-tc.sh and setup-tasm.sh
+home = "${EXHUME_TC:-~/Exhume/toolchain/borland-tc101/TC}"
+stage = ["${EXHUME_TC:-~/Exhume/toolchain/borland-tc101/TC}", "${EXHUME_TASM:-~/Exhume/toolchain/borland-tc101/TASM}/TASM.EXE"]
+dos = "emu2"
+# Proven (docs/MATCHING.md, stage 1): Turbo C++ 1.01, compact model, stack checking, no -1, on three
+# functions from different parts of _TEXT (-mc and -N with negative cases; -G and -O matched
+# but are not proven either way); each source still names its own switches.
+c_opts = "-mc -G -O -N"
+# Proven on seg 0C28h's last routine: TASM 2.0, single pass, 8086 mode, case-sensitive names; the
+# modules say JUMPS (a plain forward jcc is padded with three nops). Each source names its own.
+asm_opts = "/ml"
+
+[run]
+data = "${BUMPY_DATA:-~/game/data}"
+exe_name = "BUMPY.EXE"
+
+[layout]
+# tools/addrscan.py. No overlays: DGROUP is named by dgroup_para; its static data ends
+# with _BSS at DS:A202 (CC.LIB's HARDERR), so larger displacements are stack/heap.
+dgroup_end = 0xA202
+# ASMPROBE is the stage 3 probe (UNPACK's last routine), not linked
+library_objects = ["ASMPROBE"]
+
+[gate]
+# tools/gate.py: the exact link (TLINK, then UNLZEXE's header) must equal [binary] exe;
+# the modding build with nothing changed must equal it
+link = "{python} {exhume}/examples/bumpy/link.py --config {config}"
+mod_link = "{python} {exhume}/examples/bumpy/link.py --mod --config {config}"
+exact_exe = "LINK/out/BUMPY.EXE"
+mod_exe = "MODLINK/out/BUMPY.EXE"
+# Declinv's order ties must equal this file (gate.py ties --write records a proved change)
+# Public _BSS variables stay at their addresses whatever they are called (gate.py bss --write)
+bss_layout = "map/bss.tsv"
+ties = "map/ties.json"
+# Generated port files that read the exact link's map and EXE, each by its own --check
+generated = [["port: asmdata.c", "{python} tools/asmdata.py --check"]]
+# After the link, the tree at the header pass's fixed point (Exhume headermove --all --check:
+# the pass tools/rename.py runs after a rename changes nothing, so a rename and its reverse give the
+# tree back) and the port compiling and linking (incremental: a few seconds when nothing changed;
+# --check, so that a fresh clone without SDL3 compiles all it can and links nothing, and passes)
+after = [["header pass: fixed point", "{python} {exhume}/tools/headermove.py --config {config} --all --check"],
+         ["port: compiles and links", "{python} {exhume}/tools/portbuild.py --config {config} --check"]]
+boot = ["w:10000", "s:menu", "k:F3", "w:5000", "k:F5", "w:15000", "s:title", "k:Space", "w:10000", "s:k1",
+        "k:Enter", "w:10000", "s:k2", "k:Space", "w:10000", "s:k3"]
+
+[rename]
+# Exhume's tools/rename.py: function names go into map/row_names.tsv and the target
+# tables are regenerated from it; the subsystem headers are regenerated with map/headers.toml
+rows = "map/row_names.tsv"
+tables = "python3 tools/tables.py"
+headers_plan = "map/headers.toml"
+headers_keep = ["bumpy.h", "hookgame.h", "rpgame.h"]   # The port's bindings (portable.h and replay.c include them) are not subsystem headers
+# Files that quote names follow a rename too
+also = ["tests/portasan.sh", "tests/blackbox.sh", "tests/gameopts.sh", "tools/record_world2.py", "tools/tilesheet.py", "tools/names.py",
+        "tools/play_pretty.py", "tools/play_lift.py", "tools/datafiles.py", "map/structs/*"]
+
+[cparse]
+# portable.h (Exhume's runtime, not src/include) wraps parameter lists: OLDSTYLE((unsigned char))
+param_macros = ["OLDSTYLE"]
+
+[port]
+# The native port (docs/PORT.md; Exhume's docs/port.md). src/port holds BUMPY's bindings for Exhume's
+# runtime (portgame.h now; asmgame.h, the replacements for the assembly and the stubs later); the
+# runtime is compiled where it is. BUMPY has no Miles AIL: the runtime's AIL sound layer is not built.
+dir = "src/port"
+shared = ["src/replay"]              # C both the port (empty there) and the replay DOS build compile: RPSOUND.C
+out = "port"                           # <build>/port, port-debug, port-cov
+exe = "bumpyport"
+name = "bumpy"
+icon = "tools/dist/icon/bumpy.ico"      # The Windows program's icon, an original drawing (tools/makeicon.py)
+backend = "sdl3"
+runtime_exclude = ["port/sound/ail.c", "port/sound/xmidi.c", "port/sound/yamaha.c", "port/sound/dmasound.c", "port/sound/mt32.c"]   # The runtime's audio.c (the mixer, Nuked OPL3, the speaker) is built; its AIL drivers are not (BUMPY has its own: MUSIC, SPEAKER)
+libs = "build/libs"                    # SDL3 built by Exhume's tools/setup-libs.sh; git-ignored
+
+[[port.vendor]]
+# fetched by Exhume's tools/setup-sound.sh tools/nuked-opl3, never committed (LGPL-2.1)
+name = "Nuked OPL3"
+dir = "tools/nuked-opl3"
+sources = ["opl3.c"]
+define = "AUDIO_HAVE_OPL"
+for = "sound/audio.c"
+missing = "no OPL emulator (sh ~/Exhume/tools/setup-sound.sh tools/nuked-opl3): the AdLib is silent"
+
+[port.layout]
+# tools/layoutcheck.py: the records BUMPY reads from its files (it writes none: docs/PORT.md, section 7)
+probe = 'TCC -mc -1 -f- -w- -IC:\\ -LC:\\ LPROBE.C > BUILD.TXT'   # BUMPY's model is compact (far data pointers); the default probes medium
+io_calls = ['file_read', 'read', '_read', 'unpack_chunks', 'memcpy']
+[port.layout.file_records]
+s_level = "D?.BUM: 15 (or 12) records of 0xC2 bytes after a 2-byte header, read whole"
+s_decor = "D?.DEC: 15 records of 0x32C bytes after a 2-byte header, read whole"
+s_pal = "the 0x63-byte header of every .VEC picture, laid over the bytes read"
+
+[replay]
+# Record and replay against DOS (docs/PORT.md, M3; Exhume's docs/port.md, "Verifying a port"). The
+# replay DOS build is the modding build with the hook users compiled with -DREPLAY and Exhume's
+# runtime/replay/replay.c (bindings: src/include/rpgame.h) linked in by tools/link.py --add.
+# Recordings and dumps stay in build/replay (git-ignored).
+magic = "BUMR"
+exe_name = "BUMPY.EXE"
+# BUMPY_DATA as in [run], so that every replay (verify, golden, and tests/portasan.sh, which
+# replays through replay.py) finds the game where the user put it
+data = "${BUMPY_DATA:-~/game/data}"
+link = "{python} {exhume}/examples/bumpy/link.py --mod --config {config}"
+shared_opts = "-mc -G -O"
+hooks = ["KEY_DOWN", "JOY_TEST", "MUSIC_PLAYING", "MUSIC_DETECT", "SND_READ", "CHECKPOINT", "VIDEO_MENU", "SOUND_MENU"]
+
+[replay.steps]
+# session 1: the gate's boot keys (VGA with F3, the sound menu's F5), the title, on to the game, a
+# little play. _menus are the keys the two start-up menus read inside assembly: typed when recording;
+# since an earlier pass the menus' choices are recorded (hookgame.h's VIDEO_MENU, SOUND_MENU), so a replay,
+# in DOS or in the port, needs no keys.
+_menus = ["w:10000", "k:F3", "w:5000", "k:F5"]
+first = ["@_menus", "w:15000", "s:title", "k:Space", "w:10000", "s:k1", "k:Enter", "w:10000", "s:k2", "k:Space", "w:10000", "s:k3", "h:ArrowRight,1200", "w:1000", "h:ArrowLeft,1200", "w:3000", "s:end", "h:F12,2000", "w:2000"]
+# Session 2, the screens that need no play: the main menu's high scores, the password screen
+# with a wrong password (AAAAAA: PASSWORD ERROR), the world map, Esc on it (the game given up: game over)
+# and the menu again
+screens = ["@_menus", "w:15000", "s:title", "k:Space", "w:6000", "s:menu", "k:ArrowDown", "w:1500", "k:Enter", "w:6000", "s:hiscores", "k:Space", "w:6000", "s:menu2", "k:ArrowDown", "w:800", "k:ArrowDown", "w:800", "k:ArrowDown", "w:800", "k:Enter", "w:6000", "s:password", "k:Enter", "w:6000", "s:pwerror", "w:4000", "s:menu3", "k:ArrowUp", "w:800", "k:ArrowUp", "w:800", "k:ArrowUp", "w:800", "k:Enter", "w:10000", "s:map", "k:Escape", "w:8000", "s:gameover", "w:8000", "s:end", "h:F12,2000", "w:2000"]
+# Session 3, play: world 1's first level for about a minute of moves in every direction (lives
+# lost on the way), then F10 (the game ended in the level: game over), the menu again
+play = ["@_menus", "w:15000", "k:Space", "w:8000", "k:Enter", "w:8000", "s:map", "k:Space", "w:8000", "s:level", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "s:p1", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:Space,500", "w:3000", "s:p2", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "s:p3", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "s:p4", "h:ArrowRight,3000", "h:ArrowDown,3000", "w:4000", "s:p5", "h:F10,500", "w:10000", "s:gameover", "w:10000", "s:end", "h:F12,2000", "w:2000"]
+# Session 4, the password screen (AAAAAA: PASSWORD ERROR), then world 1 played on with moves
+# that lose lives, towards game over and the high-score entry (Space and Enter to go on at each stop)
+lives = ["@_menus", "w:15000", "k:Space", "w:6000", "h:ArrowDown,300", "w:900", "h:ArrowDown,300", "w:900", "h:ArrowDown,300", "w:900", "h:Enter,300", "w:5000", "s:password", "h:Enter,300", "w:6000", "s:pwerror", "w:3000", "s:menu", "h:ArrowUp,300", "w:900", "h:ArrowUp,300", "w:900", "h:ArrowUp,300", "w:900", "h:Enter,300", "w:8000", "s:map", "h:Space,300", "w:8000", "s:level", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m0", "h:Space,300", "w:6000", "h:Space,300", "w:6000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m1", "h:Space,300", "w:6000", "h:Space,300", "w:6000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m2", "h:Space,300", "w:6000", "h:Space,300", "w:6000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m3", "h:Space,300", "w:6000", "h:Space,300", "w:6000", "w:8000", "s:after", "h:Enter,300", "w:3000", "h:Enter,300", "w:3000", "h:Enter,300", "w:6000", "s:end", "h:F12,2000", "w:2000"]
+# Session 5, world 1 played on for about eight minutes of moves (nine rounds of the lives
+# session's), Space and Enter after each round, towards game over by lives and the high-score entry
+long = ["@_menus", "w:15000", "k:Space", "w:6000", "h:Enter,300", "w:8000", "s:map", "h:Space,300", "w:8000", "s:level", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m0", "h:Space,300", "w:5000", "h:Space,300", "w:5000", "h:Enter,300", "w:3000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m1", "h:Space,300", "w:5000", "h:Space,300", "w:5000", "h:Enter,300", "w:3000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m2", "h:Space,300", "w:5000", "h:Space,300", "w:5000", "h:Enter,300", "w:3000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m3", "h:Space,300", "w:5000", "h:Space,300", "w:5000", "h:Enter,300", "w:3000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m4", "h:Space,300", "w:5000", "h:Space,300", "w:5000", "h:Enter,300", "w:3000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m5", "h:Space,300", "w:5000", "h:Space,300", "w:5000", "h:Enter,300", "w:3000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m6", "h:Space,300", "w:5000", "h:Space,300", "w:5000", "h:Enter,300", "w:3000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m7", "h:Space,300", "w:5000", "h:Space,300", "w:5000", "h:Enter,300", "w:3000", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "h:ArrowLeft,4000", "w:3000", "h:ArrowUp,4000", "w:3000", "h:Space,500", "w:2000", "s:m8", "h:Space,300", "w:5000", "h:Space,300", "w:5000", "h:Enter,300", "w:3000", "w:8000", "s:after", "h:Enter,300", "w:2500", "h:Enter,300", "w:2500", "h:Enter,300", "w:2500", "h:Enter,300", "w:2500", "h:Enter,300", "w:2500", "h:Enter,300", "w:2500", "w:6000", "s:end", "h:F12,2000", "w:2000"]
+
+# Session 7, the PC speaker (F6 at the sound menu): title, menu, map, world 1 level 1 with
+# moves (hops, items, a life lost: the speaker's sweeps on tick channel 2), for M5's timer and SPEAKER
+_menus_spk = ["w:10000", "k:F3", "w:5000", "k:F6"]
+speaker = ["@_menus_spk", "w:15000", "k:Space", "w:6000", "h:Enter,300", "w:8000", "s:map", "h:Space,300", "w:8000", "s:level", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "s:p1", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "s:end", "h:F12,2000", "w:2000"]
+
+# Sessions 8 and 9, session 7's steps with the AdLib (F7) and with the MPU-401 (F8) at the sound
+# menu, for M5's exit test on those devices
+_menus_adlib = ["w:10000", "k:F3", "w:5000", "k:F7"]
+_menus_mpu = ["w:10000", "k:F3", "w:5000", "k:F8"]
+_sndplay = ["w:15000", "k:Space", "w:6000", "h:Enter,300", "w:8000", "s:map", "h:Space,300", "w:8000", "s:level", "h:ArrowRight,1500", "w:1500", "h:ArrowUp,1500", "w:1500", "h:ArrowRight,2500", "w:2000", "h:ArrowDown,1500", "w:1500", "h:ArrowLeft,2500", "w:2000", "h:ArrowUp,3000", "w:2000", "s:p1", "h:ArrowRight,4000", "w:3000", "h:ArrowDown,4000", "w:3000", "s:end", "h:F12,2000", "w:2000"]
+adlib = ["@_menus_adlib", "@_sndplay"]
+mpu = ["@_menus_mpu", "@_sndplay"]
+
+# Session 10, the AdLib (F7) and 45 s on the title screen, for its music; then the menu
+titlemusic = ["@_menus_adlib", "w:15000", "s:title", "w:45000", "s:title2", "k:Space", "w:6000", "s:menu", "h:F12,2000", "w:2000"]
+
+# Session 11, EGA (F2 at the video menu; no sound, F5): session 8's steps (title, menu, map,
+# world 1 level 1 with moves, a life lost), for the EGA path no other session takes
+_menus_ega = ["w:10000", "k:F2", "w:5000", "k:F5"]
+ega = ["@_menus_ega", "@_sndplay"]
+
+# Session 12, the two start-up menus run in every replay and compared with DOS (VGA, F3; the
+# no sound, F5; then the title): with BUMPY_MENUS (below) the replays, in DOS and in the port, run both
+# menus with the recorded choice's key down, and both builds dump the text screen after each
+# (checkpoints 5 and 6, section TEXT; src/replay/RPMENU.C)
+menus = ["@_menus", "w:15000", "s:title", "h:F12,2000", "w:2000"]
+# Sessions 13-15, session 12's steps with the menus' other choices, each run in the replays
+# and compared with DOS: EGA (F2) with the PC speaker (F6), VGA (F3) with the AdLib (F7), EGA with the
+# MPU-401 (F8); the title in the chosen mode, with its music on the chosen device
+_menus_ega_spk = ["w:10000", "k:F2", "w:5000", "k:F6"]
+_menus_ega_mpu = ["w:10000", "k:F2", "w:5000", "k:F8"]
+menus_ega_spk = ["@_menus_ega_spk", "w:15000", "s:title", "h:F12,2000", "w:2000"]
+menus_adlib = ["@_menus_adlib", "w:15000", "s:title", "h:F12,2000", "w:2000"]
+menus_ega_mpu = ["@_menus_ega_mpu", "w:15000", "s:title", "h:F12,2000", "w:2000"]
+
+[replay.session_env]
+# The variables a session is recorded and replayed
+# with, in DOS and in the port
+menus = { BUMPY_MENUS = "1" }
+menus_ega_spk = { BUMPY_MENUS = "1" }
+menus_adlib = { BUMPY_MENUS = "1" }
+menus_ega_mpu = { BUMPY_MENUS = "1" }
+
+[asm2c]
+# tools/asm2c.py (docs/PORT.md, M4): the spec and outputs live in src/port, never in Exhume
+spec = "src/port/asm2c_spec.py"
+
+[fuzz]
+# Exhume tools/fuzzasm.py (docs/PORT.md, M4): translated routines against the original bytes
+targets = "${EXHUME}/examples/bumpy/port/fuzz_targets.py"
+host_glue = "${EXHUME}/examples/bumpy/port/fuzzhost-bumpy.c"
+main = "sys/main.c"
+# The flags every target compares unless it names its own (Exhume fuzzasm's default: CF, ZF, SF,
+# OF, DF); PF and AF since the runtime sets them
+flags = ["cf", "pf", "af", "zf", "sf", "of", "df"]
+
