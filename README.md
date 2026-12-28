@@ -8,7 +8,9 @@
 > - `bumpy-decompilation`: what Bumpy needed, with Turbo C++ 1.01 in the compact model.
 > - `agentless-decompilation`: experimental, in progress. It tries to get the C straight from the executable, with no AI agent
 >   in the loop. It needs the decompiler and the compiler library of
->   [our fork of borland-reborn](https://github.com/alternati/borland-reborn).
+>   [our fork of borland-reborn](https://github.com/alternati/borland-reborn). To run it on Bumpy: `git checkout
+>   agentless-decompilation`, then `examples/bumpy/agentless/prove.sh`, whose README says what it needs. For another program,
+>   `docs/exe2c.md`. Both are only on that branch.
 >
 > I had not programmed for many years, and Claude let me come back to it: the work is done by AI agents that I direct and
 > review. The game, its data, its code and Borland's tools are not here.

@@ -8,7 +8,8 @@
 # checks the program that comes out against your BUMPY.EXE.
 # Exit status 0 only when the link is EQUAL.
 # Needs: BUMPY.EXE and the toolchain as in agentless/exhume.toml, the decompiler (EXHUME_DECOMPILER)
-# and the tc101 port's library (TCC101_LIB). Those two are not part of Exhume, nor published with it.
+# and the tc101 port's library (TCC101_LIB). Those two are not part of Exhume: README.md, beside this, says
+# where they are.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); ex=$(cd "$here/../../.." && pwd)
 : "${EXHUME_DECOMPILER:?names the decompiler (docs/exe2c.md)}" "${TCC101_LIB:?names the library of the tc101 port (docs/exe2c.md)}"
