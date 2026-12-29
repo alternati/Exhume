@@ -13,6 +13,9 @@ That bytes decode says nothing: nearly any do. A byte is code only when somethin
   likely      it is named by a far pointer in the data, by one that code keeps in memory, by a table that an indirect jump reads
               but whose length nothing says, or a word that the EXE relocates is where it is in `mov AX,PARAGRAPH; mov DS,AX` or in
               a far call of a known function; and it reads as code to every end it has. This is no proof, and is counted apart
+  unseen      nothing names it and nothing seen comes to it, and from its first byte to its last it is routines, one behind the other:
+              routines() says what that asks. It is no proof either, and never counted with what is shown or likely. How far it can be trusted
+              is measured in each program: false_alarms() asks the same of the program's own data, where every yes is wrong
 
 A path is followed as the processor would: it ends at a jump, a return, or what does not come back (INT 20h, INT 21h with 4Ch,
 31h or 0). Behind a call it goes on, unless the routine takes its own return address, as one does that has its arguments
@@ -30,7 +33,7 @@ All the rest is data, and says why:
   pointer        a word that the EXE relocates
   padding        one byte, 90h or 0, that takes what is behind it to an even address, behind code that does not run on
   unknown        nothing says what it is. It may be code that nothing seen calls"""
-import bisect, struct
+import bisect, re, struct
 from collections import defaultdict
 import compiled
 from iced_x86 import Code, CpuidFeature, Decoder, FlowControl as FC, MemorySizeExt, Mnemonic as M, OpKind, Register as R
@@ -40,7 +43,12 @@ CPU = {CpuidFeature.INTEL8086, CpuidFeature.INTEL186, CpuidFeature.INTEL286, Cpu
 ENDS = {'_exit', '__exit', '_abort'}                             # of the library: they do not come back
 HALF = {R.AL: (R.AX, 0), R.AH: (R.AX, 8), R.BL: (R.BX, 0), R.BH: (R.BX, 8), R.CL: (R.CX, 0), R.CH: (R.CX, 8), R.DL: (R.DX, 0), R.DH: (R.DX, 8)}
 WORDS = (R.AX, R.BX, R.CX, R.DX, R.SI, R.DI, R.BP, R.DS, R.ES)
-SHOWN = ('function', 'library', 'called', 'vector', 'table')     # and 'likely', which is not
+SHOWN = ('function', 'library', 'called', 'vector', 'table')     # and 'likely' and 'unseen', which are not
+# what shows that no instruction lies behind one
+STOPS = ('runs into what is no instruction', 'behind a call to a routine that takes its return address')
+PREFIX = b'\x26\x2e\x36\x3e\x64\x65\x66\x67\xf0\xf2\xf3'; TEXT = re.compile(rb'[ -~]{8}')
+# instructions that data read as code often have and routines hardly ever
+ODD = {M.AAA, M.AAS, M.AAM, M.AAD, M.DAA, M.DAS, M.HLT, M.INTO, M.BOUND, M.SALC, M.LAHF, M.SAHF, M.CMC, M.INSB, M.INSW, M.OUTSB, M.OUTSW, M.INT1, M.INT3, M.ARPL}
 
 
 def waits(b, a, emulated=None):
@@ -66,7 +74,7 @@ class CodeMap:
         s.ins = {}; s.how = {}; s.tables = {}; s.table_of = {}; s.used = {}; s.names = {}; s.inner = {}; s.behind = {}; s.pads = set()
         s.calls_through = set(); s.kept = {}; s.jumps = []; s.eats = {}; s.table_ends = {}; s.far = {}; s.patched = {}; s.places = {P.dg + v for v in P.starts}; s._inside = {}; s._inside_n = 0
         s.relocated = sorted(P.rel)
-        s.find(); s.rest()
+        s.find(); s.unseen(); s.rest()
 
     # ---------------------------------------------------------------- places
     def piece(s, a):
@@ -141,7 +149,7 @@ class CodeMap:
                     if not sure: return None
                     if s.fits(a, n, ins) or a >= p.hi:
                         for x in run: ins.pop(x, None); how.pop(x, None); s.dropped(x)
-                    s.behind.setdefault(run[-1] if run and run[-1] in ins else a, 'runs into what is no instruction'); break
+                    s.behind.setdefault(run[-1] if run and run[-1] in ins else a, STOPS[0]); break
                 ins[a] = n; how[a] = why; run.append(a); why = 'called' if why in SHOWN else why
                 go, more, end = s.step(i, a, n, p, st, cs, sure)
                 todo += [(t, 'called' if why in SHOWN else why, dict(st), None) for t in go]
@@ -203,7 +211,7 @@ class CodeMap:
             if fc == FC.CALL:
                 to = i.far_branch_selector * 16 + i.far_branch16 if far else p.org + i.near_branch_target
                 if P.lib.get(to) in ENDS and not P.at.get(p.lo): end = True; s.behind[a] = 'behind a call that does not come back'
-                elif t is not None and s.takes_return(t): end = True; s.behind[a] = 'behind a call to a routine that takes its return address'
+                elif t is not None and s.takes_return(t): end = True; s.behind[a] = STOPS[1]
                 s.lost(st)
                 # (a callee's DS is its own affair: what C calls has to give it back)
         elif fc in (FC.INDIRECT_BRANCH, FC.INDIRECT_CALL):
@@ -503,6 +511,72 @@ class CodeMap:
         for k, (t, at, a) in s.kept.items():
             if at is not None and at not in P.rel and a in s.ins: s.names.setdefault(at, ('code', t, a))
         s.names = {k: v for k, v in s.names.items() if v[2] is None or v[2] in s.ins}
+
+    def routines(s, lo, hi, org, known):
+        """the first bytes of the routines that [lo, hi) is, or []. Each byte is of an instruction, none an odd one, no two bytes 0 for one; every routine ends with a return or a jump, and the
+        last one where the bytes end, but for a byte that aligns; every branch comes to an instruction of theirs, or to one of known(place), and a far one is relocated; and what a routine
+        takes from the stack it has put there. Text and small numbers read as code too, and seldom have an opcode from 80h on, which is where a program's loads, stores, calls
+        and ports are: a third of each routine's instructions, its ends apart, have one, and no eight characters in a row can be printed. Less than three instructions
+        besides the ends are none, unless something goes to known code"""
+        b = s.img; at = {}; out = []; start = a = lo; to = []; out_of = 0; depth = high = n = every = 0
+        if TEXT.search(b, lo, hi): return []
+        while a < hi:
+            if a == start and out and b[a] in (0, 0x90) and (a + 1 == hi or (a + 1 - org) % 2 == 0): a += 1; start = a; continue
+            i = s.dec(a, org); m = i.mnemonic; fc = i.flow_control; near = i.op_count and i.op0_kind == OpKind.NEAR_BRANCH16
+            if s.bad(i, a, hi) or m in ODD or b[a:a + 2] == b'\0\0' or 0xD8 <= b[a] < 0xE0 or i.is_invalid: return []
+            if fc in (FC.CALL, FC.UNCONDITIONAL_BRANCH, FC.CONDITIONAL_BRANCH) and near: to.append(org + i.near_branch_target)
+            elif fc in (FC.CALL, FC.UNCONDITIONAL_BRANCH):
+                if a + 3 not in s.P.rel: return []
+                out_of += 1
+            depth += 1 if m in (M.PUSH, M.PUSHF) else -1 if m in (M.POP, M.POPF) else 0
+            if depth < 0: return []
+            ends = fc in (FC.RETURN, FC.UNCONDITIONAL_BRANCH, FC.INDIRECT_BRANCH); op = next(x for x in b[a:a + i.len] if x not in PREFIX); n += not ends; high += not ends and op >= 0x80
+            at[a] = i; a += i.len
+            if ends and not any(a <= t < hi and t > start for t in to if t not in at):
+                if high * 3 < n: return []
+                out.append(start); start = a; every += n; depth = high = n = 0
+        if start != hi or not out: return []
+        for t in to:
+            if t in at: continue
+            if not known(t): return []
+            out_of += 1
+        return out if every >= 3 or out_of else []
+
+    def gaps(s):
+        """[(from, to, piece)] of what nothing comes to and nothing names, between instructions and the places that the code names"""
+        named = {*s.used, *s.tables, *s.table_ends, *s.table_of, *(v[1] for v in s.names.values() if v[0] != 'ds')}; out = []; inner = s.inside_of()
+        for p in s.pieces:
+            if p.c: continue
+            a = p.lo; last = None
+            while a < p.hi:
+                if a in s.ins: last = a; a += s.ins[a]; continue
+                if a in named or a in inner:                    # (how long what is named is, nothing says)
+                    while a < p.hi and a not in s.ins: a += 1
+                    continue
+                e = a
+                while e < p.hi and e not in s.ins and e not in named: e += 1
+                if s.behind.get(last) not in STOPS or last + s.ins[last] != a: out.append((a, e, p))
+                a = e
+        return out
+
+    def unseen(s):
+        s.stretches = [0, 0, 0]                                 # how many were asked, and how many are routines, and their bytes
+        for a, e, p in s.gaps():
+            got = s.routines(a, e, p.org, lambda t: t in s.ins or t in s.P.at or t in s.P.lib)
+            s.stretches[0] += 1; s.stretches[1] += bool(got); s.stretches[2] += (e - a) * bool(got)
+            for t in got: s.trace(t, 'unseen', {})
+        s.follow()
+
+    def false_alarms(s, most=4000):
+        """(how many questions, how many of them wrong): the program's own data in DGROUP asked the same, from each place in it up to the next one that the code names, at most so many
+        places, evenly; as it is, and with a return put behind it, as if the end of a routine lay there. Nothing there is code: each yes is wrong"""
+        P = s.P; V = sorted({v for v in P.count if P.count[v] and P.user_data(v)} | set(P.strings)); org = P.dg; img = s.img; b = s.img = bytearray(img); asked = wrong = 0
+        ask = [(org + v, org + z) for a, z in zip(V, V[1:]) if P.user_data(z - 1) for v in range(a, z - 1)]
+        for lo, hi in ask[::max(1, -(-len(ask) // most))]:
+            for more in (0, 1):
+                if more and {hi - 1, hi} & P.rel.keys(): continue
+                was = b[hi]; b[hi] = 0xC3 if more else was; asked += 1; wrong += bool(s.routines(lo, hi + more, org, lambda t: False)); b[hi] = was
+        s.img = img; return asked, wrong
 
     def address(s, r):
         """can the word that the EXE relocates at r be the segment half of a far address in the data of a segment of code?"""

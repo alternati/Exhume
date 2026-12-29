@@ -633,8 +633,14 @@ class Stage:
         n = lambda k: sum(sum(r[k].values()) for r in res.values() if r['linked'])
         print(f"assembler: {len(P.source.objs)} of {len(res)} sources give what the copies say, {n('instructions')} bytes as instructions and {n('data')} in data directives, with room for {sum(hi - lo for r in res.values() if r['linked'] for _, lo, hi, _ in r['C'])} from the C of {sum(len(r['C']) for r in res.values() if r['linked'])} functions; {sum(r['rounds'] for r in res.values())} assemblies, {time.time() - t0:.0f} s")
         if P.source.laid: print(f'assembler: {len(P.source.laid)} of the objects are laid out again, for the order of the relocations' + (' and what the linker needs to know of overlaid files' if P.flat else ''))
+        if s.unseen(): print('assembler: ' + s.unseen())
         for k, r in res.items():
             if not r['linked']: print(f"assembler: {k} is copied: {r['why']}")
+
+    def unseen(s):
+        """what the class `unseen` of codemap.py rests on in this program, in words, or ''"""
+        p = os.path.join(s.out, 'asm', 'unseen.json'); u = json.load(open(p)) if os.path.exists(p) else {}; c = u.get('control')
+        return u and u['stretches'] and f"{u['routines']} of {u['stretches']} stretches that nothing seen reaches read as whole routines, {u['bytes']} bytes, and are written as instructions; the control: asked {c['asked']} times of the program's own data in DGROUP, that was so {c['wrong']} times, wrongly" + ('' if c['asked'] >= 1000 else ', and so few say little') or ''
 
     def told_apart(s, files, rows, n, library):
         """the bytes of the image by where they come from: {'C', 'library', 'copied', 'instructions': {'shown', 'likely'}, 'data': {why: bytes}, 'alignment': zeros that no
@@ -810,6 +816,7 @@ class Stage:
             b = c['sources']; whole = c['compare']['image']; row = lambda n, v: f'| {n} | {v} | {100 * v / whole:.1f}% |'
             L += ['', f"The program linked again is {'equal to' if c['compare']['equal'] else 'NOT equal to'} the EXE. Where the bytes of its image come from:", '', '| from | bytes | share |', '|---|---|---|', row('C, files that are right as a whole', b['C'] - b['C_in_other_files']), row('C, functions that are right in a file that is not', b['C_in_other_files'])]
             L += [row('assembler, instructions: ' + ('something shows that the processor comes there' if k == 'shown' else objasm.WHY[k]), v) for k, v in b['instructions'].items()] + [row('assembler, data: ' + objasm.WHY.get(k, k), v) for k, v in b['data'].items()] + [row("the compiler's library", b['library']), *([row('the alignment of the segment behind', b['alignment'])] if b['alignment'] else []), row('copied from the EXE', b['copied'])]
+            if s.unseen(): L += ['', s.unseen()[0].upper() + s.unseen()[1:] + '.']
             if b['right_in_no_right_file']: L += ['', f"{b['right_in_no_right_file']} bytes of the assembler are functions whose C is right by itself, and not in the place it has in its file."]
         c = os.path.join(s.out, 'control.json')
         if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."] + ([f"A number written for a floating variable: {c['numbers']} sources, {c['numbers_doubtful']} doubtful, {c['numbers_clean']} accepted as clean, the others refused."] if c.get('numbers') else [])

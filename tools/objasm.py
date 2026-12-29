@@ -29,7 +29,7 @@ from iced_x86 import Decoder, FlowControl, Formatter, FormatterSyntax, MemorySiz
 W = lambda b, a: struct.unpack_from('<H', b, a)[0]
 hx, hb = asmgen.hx, asmgen.hb
 ALIGN = {1: 'byte', 2: 'word', 4: 'dword', 16: 'para', 256: 'page'}
-WHY = {'likely': 'nothing proves it, but a pointer or a table names it and it reads as code to its ends', 'unknown': 'nothing shows what this is',
+WHY = {'likely': 'nothing proves it, but a pointer or a table names it and it reads as code to its ends', 'unseen': 'nothing seen comes here, but it reads as whole routines from its first byte to its last', 'unknown': 'nothing shows what this is',
        'used': 'the code reads or writes it as data', 'switch table': 'a table of code addresses that an indirect jump reads', 'pointer': 'an address: the EXE relocates it, or the code uses it as one',
        'padding': 'fills up to an even address', 'string': 'a string', 'constant': 'a floating constant', 'variable': 'the code names it', 'start-up': 'a row of the start-up\'s tables',
        'encoding': 'an instruction with an encoding that TASM does not write', 'room': 'has no value in the program', 'behind': 'nothing names it: it lies behind what the code names, and may be part of it'}
@@ -355,8 +355,8 @@ class Segment(asmgen.Gen):
         a = o + s.segbase; how = s.cm.how.get(a)
         if a in s.cm.matched: body.append(f'; (the C of this function is right, in files/{s.src.stem}.C, and does not fit into this object)')
         if how != s.last_how:
-            if how == 'likely': body.append('; code, likely: ' + WHY['likely'])
-            elif s.last_how == 'likely': body.append('; code')
+            if how in ('likely', 'unseen'): body.append(f'; code, {how}: ' + WHY[how])
+            elif s.last_how in ('likely', 'unseen'): body.append('; code')
             s.last_how = how
         if n != i.len:
             # an instruction of the 8087 with its wait, which the assembler puts there
@@ -598,7 +598,7 @@ class Source:
             for kind, o, n, _ in g.items:
                 if kind != 'ins': continue
                 if o in g.dbwhy: data['encoding'] += n
-                else: code['likely' if g.cm.how.get(o + g.segbase) == 'likely' else 'shown'] += n
+                else: h = g.cm.how.get(o + g.segbase); code[h if h in ('likely', 'unseen') else 'shown'] += n
             for w, n in g.reasons.values(): data[w] += n
         return dict(code), dict(data)
 
@@ -795,5 +795,6 @@ def program(P, files, d, replace, exact, run, C={}):
         with open(os.path.join(d, n + '.ASM'), 'w', encoding='latin1', newline='') as o: o.write(t.replace('\n', '\r\n'))
         code, data = by[n].tally() if t else ({}, {}); res[n] = dict(linked=n in objs, why=why or dropped.get(n, ''), rounds=rounds, C=[list(x) for x in by[n].C] if t else [], instructions=code, data=data)
     P.source.save(d); json.dump(res, open(os.path.join(d, 'assembler.json'), 'w'), indent=1)
+    ask, wrong = cm.false_alarms(); json.dump(dict(stretches=cm.stretches[0], routines=cm.stretches[1], bytes=cm.stretches[2], control=dict(asked=ask, wrong=wrong)), open(os.path.join(d, 'unseen.json'), 'w'), indent=1)
     if os.environ.get('EXHUME_KEEP') is None: shutil.rmtree(work)
     return res, []

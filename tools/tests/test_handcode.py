@@ -181,7 +181,10 @@ TAIL = '''TAIL_TEXT segment word public 'CODE'
         assume cs:TAIL_TEXT
         public _tail,_never
 _never  proc far
+        cli
         mov     dx,3D9h
+        in      al,dx
+        xchg    al,ah
         out     dx,al
         ret
 _never  endp
@@ -376,7 +379,7 @@ def one(job):
                 for x, code in T.get(f, {}).items():
                     n += 1; unsure += code and a + x not in ins
                     if not code and a + x in ins: wrong.append((f, x))
-        return job, off, (c['equal'], c['differ'], c['relocations']), [r for r in rows if r[1] in ('copied', 'between') and r[2] + r[3]], wrong, unsure, n
+        return job, off, (c['equal'], c['differ'], c['relocations']), [r for r in rows if r[1] in ('copied', 'between') and r[2] + r[3]], wrong, unsure, n, sorted(P.para(a) * 16 - a for a, h in cm.how.items() if h == 'unseen'), cm.false_alarms()[1]
     except unittest.SkipTest as x: return job, 'skip', str(x)
     except (Exception, SystemExit) as x: import traceback; return job, None, traceback.format_exc()[-600:]
     finally: shutil.rmtree(d, True)
@@ -391,8 +394,9 @@ class Handcode(unittest.TestCase):
         for job, off, *more in got:
             with self.subTest(job):
                 if off == 'skip': self.skipTest(more[0])
-                self.assertIsNotNone(off, more); link, copied, wrong, unsure, n = more
+                self.assertIsNotNone(off, more); link, copied, wrong, unsure, n, unseen, alarms = more
                 self.assertEqual((off, link, copied, wrong), ([], (True, {}, 'the same'), [], [])); self.assertGreater(n, 100); self.assertLess(unsure * 10, n)
+                self.assertEqual(alarms, 0); self.assertEqual(len(unseen), 6 * (job[0] == 'kinds'))         # TAIL's _never, and nothing else: MATHS's _seed is too short to say
 
     def test_without(self):
         """without the rule the hand-written segments have no name that the link knows, and none is made"""
@@ -414,6 +418,16 @@ class Handcode(unittest.TestCase):
             for f in P.fns:
                 c = next(c for (a, b), c in true.items() if a <= f.start < b); got[c][bool(compiled.foreign(P, f.fn, P.at) or P.para(f.start) in mixed)] += 1
             self.assertEqual(got[True][1], 0); self.assertGreater(got[True][0], 3); self.assertEqual(got[False], [unseen, hand])
+
+    def test_unseen(self):
+        """what routines() takes for routines, and what one thing changed makes it refuse"""
+        import codemap, types
+        good = 'BAD903 EC A808 75FB C3 55 8BEC 8B4604 E8EEFF 5D CB'; at = bytes.fromhex(good)
+        def ask(b, known=(), rel=()): c = codemap.CodeMap.__new__(codemap.CodeMap); c.P = types.SimpleNamespace(rel=dict.fromkeys(rel), fp={}, image=b); c.img = b; c.relocated = sorted(rel); return c.routines(0, len(b), 0, lambda t: t in known)
+        self.assertEqual(ask(at), [0, 9]); self.assertEqual(ask(at[:9] + b'\x90' + at[9:-4] + b'\xED\xFF' + at[-2:]), [0, 10])
+        for what, b in dict(cut=at[:-1], pop=at[:9] + b'\x59' + at[9:], zeros=at[:8] + b'\0\0' + at[8:], odd=at[:8] + b'\x27' + at[8:], outside=at.replace(b'\x75\xFB', b'\x75\x7B'), inside=at.replace(b'\x75\xFB', b'\x75\xF9'), float=at[:8] + b'\xD9\xE8' + at[8:], tiny=b'\xF8\xC3', ends=b'\xC3' * 5, low=bytes.fromhex('0A060605250A4B0AC3'), words=b'PQRS, WORDS THAT READ AS CODE\0\xB8\1\0\xC3', text=b'the title', ints=bytes(range(1, 9))).items():
+            with self.subTest(what): self.assertEqual(ask(b), [])
+        far = bytes.fromhex('50 9A34127856 C3'); self.assertEqual((ask(far), ask(far, {0x1234 + 0x56780}, {4})), ([], [0]))
 
     def test_table(self):
         """the paragraph that the table of relocations gives a place by is that of its segment; a table that a packer has undone gives others, and is not believed"""
