@@ -118,8 +118,10 @@ class FarCode:
             if not shown: s.unseen.add(p)
         s.text_end = end; s.called = {a for q in called.values() for a in q}
         s.pointed = {v * 16 + struct.unpack_from('<H', s.image, a - 2)[0] for a, v in s.rel.items() if a > 1}              # what a relocated far pointer names
-        # {paragraph: the places that something reaches by it}
-        s.reached_by = {p: set(called.get(p, ())) | ({p * 16 + struct.unpack_from('<H', s.image, a - 2)[0] for a, v in s.rel.items() if v == p and a > 1 and a - 2 not in s.rel} if 'handmade' in s.rules else set()) for p in code}
+        # {paragraph: the places that something reaches by it}. With overlays, the word in front of a paragraph is no place where the overlay manager's table of
+        # the segments (_EXEINFO_) has it, behind the code
+        table = lambda a: s.flat and end <= a < s.dg
+        s.reached_by = {p: set(called.get(p, ())) | ({p * 16 + struct.unpack_from('<H', s.image, a - 2)[0] for a, v in s.rel.items() if v == p and a > 1 and a - 2 not in s.rel and not table(a)} if 'handmade' in s.rules else set()) for p in code}
         s.others_of = {p: {a for q, L in s.reached_by.items() for a in L if q < p} for p in code}
 
     def begins_behind(s, k, end):

@@ -75,7 +75,9 @@ class HandCode:
         s.begin = {}
         if not s.far_code or 'handmade' not in s.rules or len(s.segments) < 2: return
         S = s.segments; S[1:] = sorted(S[1:], key=lambda x: x[1]); img = s.image; read = [f for f in s.others if f.fn]
-        end = max([b for _, b in s.libspans if b <= S[1][1] * 16 + 15], default=S[1][0]); before = 'C'                 # (of the library's modules too the last byte is known)
+        end = max([b for _, b in s.libspans if b <= S[1][1] * 16 + 15], default=S[1][0])
+        # of the library's modules too the last byte is known; but with other bytes from there to the segment's paragraph, one that was not found is the last
+        before = 'hand' if any(img[end:S[1][1] * 16]) else 'C'
         for k in range(1, len(S)):
             p = S[k][1]; org = p * 16; low = max([end, org] + [a + 2 for a, q in s.holder.items() if q < p and a < org + 16]); nxt = S[k + 1][1] * 16 if k + 1 < len(S) else s.text_end
             mine = [f for f in s.fns if s.para(f.start) == p and f.start not in s.others_of.get(p, ())]; low = max([low] + [f.end for f in [*s.fns, *read] if f.start in s.others_of.get(p, ()) and org <= f.start < org + 15 and f.end <= org + 16]); first = min((f.start for f in mine), default=None)
