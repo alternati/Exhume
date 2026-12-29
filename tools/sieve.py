@@ -82,25 +82,32 @@ def passing(kind, a):
     """an answer that says what happened to the machine and not to the question: it is not kept"""
     if kind == 'judge': return not a[0] and (a[1] == 'build: no object' or a[1].endswith('no output'))
     if kind == 'link': return not a[0][1] and not any(x.endswith('.EXE') for x in a[1])
-    return any(x.startswith(('the decompiler stopped: MemoryError', 'the decompiler stopped: OSError')) for x in (a[0] if kind == 'one' else a)['why'])
+    # (nor what the clock said: exe2c.Stage.instead)
+    return 'late' in (a[0] if kind == 'one' else a) or any(x.startswith(('the decompiler stopped: MemoryError', 'the decompiler stopped: OSError')) for x in (a[0] if kind == 'one' else a)['why'])
 
 
 class Stage(exe2c.Stage):
-    """asked: [(what was asked, its key, the digest of the answer, the run it is from)]"""
-    def __init__(s, *a, cache, **k):
-        super().__init__(*a, **k); s.cache = cache; s.spent = {}; s.jobs = {}; s.step = ''; s.asked = []; s.seen = {}; s.main = Turn()
+    """asked: [(what was asked, its key, the digest of the answer, the run it is from)]. kinds: the questions whose answers are kept. An answer is kept as soon as it is
+    there, so a run that is stopped goes on where it was. told_late: are the functions that had no answer at the limit of time to be remembered too, with that limit,
+    and not asked again with the same? A run that measures does not: the clock would then be in the cache"""
+    def __init__(s, *a, cache, kinds=('one', 'whole', 'judge', 'link'), told_late=False, **k):
+        super().__init__(*a, **k); s.cache = cache; s.kinds = kinds; s.told_late = told_late; s.asks = {}; s.spent = {}; s.jobs = {}; s.step = ''; s.asked = []; s.seen = {}; s.main = Turn()
         s.who = answers.Who(cache, s.cfg, s.decompiler, s.lib, s.include); s.tlink = s.r.tlink; s.r.tlink = s.linked; tool = s.r.tool
         def held(*a, **k):                                      # (a tool the stage itself waits for works in the stage's place)
             with contextlib.nullcontext() if s.main.f else Turn(): return tool(*a, **k)
         s.r.tool = held
 
     def ask(s, kind, L, answer):
-        """{name: answer} of the questions L, {name: (what it is called, its key, the question)}. answer: {name: (answer, seconds)}
-        of those the cache has not"""
+        """{name: answer} of the questions L, {name: (what it is called, its key, the question)}. answer(names, keep): {name: (answer, seconds)}
+        of those the cache has not; it may call keep(name, answer, seconds) for each before"""
         got = {n: s.cache.get(k) for n, (_, k, _) in L.items()}; left = [n for n in L if got[n] is None]; s.main.give()
-        try: new = answer(left) if left else {}
+        def keep(n, a, sec):
+            if not passing(kind, a): got[n] = s.cache.put(L[n][1], kind, L[n][2], a, sec)
+        if s.told_late and len(left) < len(L) > 1: print(f'  {s.step}: {len(L) - len(left)} of {len(L)} answers are there from before', flush=True)
+        try: new = answer(left, keep) if left else {}
         finally: s.main.take()
-        for n, (a, sec) in new.items(): got[n] = dict(answer=a, seconds=sec, run=s.cache.run) if passing(kind, a) else s.cache.put(L[n][1], kind, L[n][2], a, sec)
+        for n, (a, sec) in new.items():
+            if got[n] is None: got[n] = dict(answer=a, seconds=sec, run=s.cache.run) if passing(kind, a) else s.cache.put(L[n][1], kind, L[n][2], a, sec)
         for n, e in got.items():
             s.spent[s.step] = s.spent.get(s.step, 0) + e['seconds']; s.jobs[s.step] = s.jobs.get(s.step, 0) + 1
             if not passing(kind, e['answer']): s.asked.append((f'{kind} {L[n][0]}', L[n][1], e['told'], e['run']))
@@ -111,6 +118,17 @@ class Stage(exe2c.Stage):
         if path not in s.seen: s.seen[path] = tuple(s.cache.blob(open(p, 'rb').read()) for p in (path, *(f'{path[:-4]}.{x}' for x in ('strings', 'constants'))))
         return s.seen[path]
 
+    def known(s, L, by, left):
+        """what an earlier run found to pass its limit, for workers.work"""
+        s.asks = {n: (answers.digest('late', L[n][1]), L[n][0]) for n in left} if s.told_late else {}
+        for n, (k, _) in s.asks.items():
+            e = s.cache.entry(k); g = s.same(by[n])
+            if e and g and not (s.cache.fresh and e['run'] != s.cache.run): s.late[g] = max(s.late.get(g, 0), e['answer'])
+        return [by[n] for n in left]
+
+    def passed(s, job, late):
+        if late.limit and job[0] in s.asks: k, what = s.asks[job[0]]; s.cache.put(k, 'late', what, late.limit, late.limit)
+
     def pool(s, jobs, run=exe2c._run):
         by = {j[0]: j for j in jobs}; s.seen.clear()
         if not jobs: return {}
@@ -120,21 +138,27 @@ class Stage(exe2c.Stage):
             finally: s.main.take()
         if run is exe2c._whole:
             L = {n: (os.path.basename(j[1]), *answers.whole(s.cache, s.who, s.kept(j[1], j[2]), j[2], j[3], j[4], j[5])) for n, j in by.items()}
-            return s.ask('whole', L, lambda left: {n: (a, a['seconds']) for n, a in s.workers_of(exe2c._whole, [by[n] for n in left]).items()})
+            return s.ask('whole', L, lambda left, keep: {n: (a, a['seconds']) for n, a in s.workers_of(exe2c._whole, s.known(L, by, left), lambda j, a: keep(j[0], a, a['seconds'])).items()})
         L = {n: (' '.join((j[2], *j[3], str(j[4]))), *answers.one(s.cache, s.who, s.kept(j[1], j[3]), j[2], j[3], j[4])) for n, j in by.items()}
-        got = s.ask('one', L, lambda left: {n: (a, a[0]['seconds']) for n, a in s.workers_of(_both, [by[n] for n in left]).items()})
+        got = s.ask('one', L, lambda left, keep: {n: (a, a[0]['seconds']) for n, a in s.workers_of(_both, s.known(L, by, left), lambda j, a: keep(j[0], a, a[0]['seconds'])).items()})
         return {n: a[1] if run is exe2c._alone else a[0] for n, a in got.items()}
 
-    def workers_of(s, run, jobs): return super().pool(jobs, functools.partial(_turned, run), _start)
+    def workers_of(s, run, jobs, keep=None): return super().pool(jobs, run, _start, keep, _turned)
+
+    def instead(s, run, late, start=_start):
+        """as exe2c's, and for a question that has both answers, both"""
+        if run is not _both: return super().instead(run, late, start)
+        a, b = super().instead(exe2c._run, late, start), super().instead(exe2c._alone, late, start); return {k: (a[k], b[k]) for k in late}
 
     def judge(s, files, where=None):
         if not files: return {}
+        if 'judge' not in s.kinds: return super().judge(files, where)
         raw = tomllib.load(open(s.r.dcfg_path, 'rb')); text = lambda p: open(p, 'rb').read().decode('latin1'); stem = lambda p: os.path.basename(p)[:-2]; T = os.path.join(s.out, 'targets')
         exe, *tables = (s.cache.blob(open(p, 'rb').read()) for p in (raw['binary']['exe'], os.path.join(s.out, 'symbols.tsv'), os.path.join(s.out, 'constants.tsv')))
         of = {}
         for f in sorted(os.listdir(T)): of.setdefault(f.split('.')[0], []).append((f, text(os.path.join(T, f))))
         L = {p: (stem(p), *answers.judged(s.cache, s.who, raw, exe, tables, s.P.far_code, stem(p), text(p), of[stem(p)])) for p in files}
-        def new(left):
+        def new(left, keep):
             t = time.time(); r = super(Stage, s).judge(left, where); t = (time.time() - t) / len(left); return {p: (answers.cleared(v, where or s.out), t) for p, v in r.items()}
         return s.ask('judge', L, new)
 
@@ -146,8 +170,9 @@ class Stage(exe2c.Stage):
         finally: s.main.take()
 
     def linked(s, objs, outdir, name, libs, opts, overlaid=()):
+        if 'link' not in s.kinds: return s.tlink(objs, outdir, name, libs, opts, overlaid)
         q = answers.link(s.cache, s.who, [(os.path.basename(o), s.cache.blob(answers.untimed(open(o, 'rb').read()))) for o in objs], name, [(x, answers.content(s.r.lib_file(x))) for x in libs], opts, overlaid)
-        def new(left):
+        def new(left, keep):
             t = time.time()
             with Turn(): r = s.tlink(objs, outdir, name, libs, opts, overlaid)
             return {0: ((r, answers.linked(outdir, name)), time.time() - t)}
@@ -209,7 +234,7 @@ def staged(o):
     F = J('exe2c.json')
     if F:
         ok = [f for f in F if f.get('match')]; res.update(functions=len(F), match=len(ok), doubtful=sum(bool(f.get('doubtful')) for f in ok), closed_match=sum(inside(f['start']) for f in ok), compiles=sum(f['compiles'] for f in F))
-        res['matching'] = {f'{f["start"]:05X}': bool(f.get('doubtful')) for f in ok if not inside(f['start'])}
+        res['hand'] = [f['name'] for f in F if f.get('hand')]; res['late'] = [f['name'] for f in F if 'late' in f]; res['matching'] = {f'{f["start"]:05X}': bool(f.get('doubtful')) for f in ok if not inside(f['start'])}
     W = J('files.json')
     if W: res['files'] = {e['name']: [e['whole'], e['exe'], e['bytes'] + e['data']] for e in W}; res['equal'] = sum(e['exe'] == 'equal' for e in W)
     L = J('link.json')
@@ -225,7 +250,7 @@ def staged(o):
 
 def line(r):
     t = r.get('truth', {}); g = lambda k: t.get(k, 0); l = r.get('link') or {}
-    return f"match {r.get('match')}-{r.get('doubtful')}d of {r.get('functions')} equal {r.get('equal')}/{len(r.get('files', ()))} link {'EQUAL' if l.get('equal') else 'NOT ' + str(l.get('differ')) + ' ' + str(l.get('errors'))} addr {g('fixups: found')}/{g('fixups: missed')}/{g('fixups: invented')} limits {g('modules: limits found')}/{g('modules: limits missed')}/{g('modules: limits invented')} wall {r['wall']} asked {r['asked']} hits {r['hits']}" + (f" FAILED {r['failed']}" if r['failed'] else '')
+    return f"match {r.get('match')}-{r.get('doubtful')}d of {r.get('functions')} equal {r.get('equal')}/{len(r.get('files', ()))} link {'EQUAL' if l.get('equal') else 'NOT ' + str(l.get('differ')) + ' ' + str(l.get('errors'))} addr {g('fixups: found')}/{g('fixups: missed')}/{g('fixups: invented')} limits {g('modules: limits found')}/{g('modules: limits missed')}/{g('modules: limits invented')} wall {r['wall']} asked {r['asked']} hits {r['hits']}" + (f" STOPPED BY THE CLOCK {len(r['late'])}: {' '.join(r['late'][:5])}" if r.get('late') else '') + (f" FAILED {r['failed']}" if r['failed'] else '')
 
 
 # ---------------------------------------------------------------- the analysis alone

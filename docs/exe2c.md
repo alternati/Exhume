@@ -13,6 +13,64 @@ No model is called, and the same inputs give the same C, the same tables and the
     python3 tools/exe2c.py --config exhume.toml                   every step
     python3 tools/exe2c.py --config exhume.toml decompile judge   some of them
     python3 tools/exe2c.py --config exhume.toml --no-listing      without IDA's listing
+    python3 tools/exe2c.py --config exhume.toml --limit 120       no function may take more than 120 seconds
+
+## To begin with a program
+
+1. **Is it Turbo C++ 1.01's?** `strings` or a hex editor shows `Turbo C++ - Copyright 1990 Borland Intl.` in its data. A program of another compiler, or a tiny one (`-mt`), is not for this.
+2. **Is it packed?** Then that text is not to be seen, and the program has to be unpacked first, by a tool that writes the EXE back (LZEXE, PKLITE, EXEPACK and DIET have such tools). The stage knows these four and says so; any other shows as an EXE that does not begin with the start-up code. An unpacked EXE is a good input, but its header and the order of its relocations are the unpacker's, so the link can be equal only with its header laid out again, and less is known of where files begin.
+3. **What has to be there.** Turbo C++ 1.01, a directory with `TCC.EXE`, `TLINK.EXE`, `LIB` and `INCLUDE`; TASM 2.0, in a directory that `EXHUME_TASM` names (without it what is not C is copied and not written as assembler); the decompiler, and its compiler library (`TCC101_LIB`); node, for the DOS that links.
+4. **The smallest `exhume.toml`**, in a directory of its own with the EXE:
+
+        [project]
+        name = "game"
+
+        [binary]
+        exe = "GAME.EXE"
+
+        [toolchain]
+        profile = "borland-tc101"
+        home = "/path/to/TC"
+
+        [exe2c]
+        decompiler = "/path/to/the/decompiler"
+
+    No switch has to be known. The memory model is read from the EXE, `-1` from the instructions, and `-G`, `-O`, `-Z`, `-N` and `-k-` for each file from its code. `c_opts` is only for a file that shows nothing.
+5. **Run it without a step.** `python3 tools/exe2c.py --config exhume.toml` goes through all of them, and what it finds is in `build/exe2c`: `report.md` first, then `files/` (C), `asm/` (assembler) and `link/all/run` (the EXE).
+
+It can be stopped at any time, and the same command goes on where it was (below). The steps, for one that is run by itself: each needs what is in the second column to have been written.
+
+| step | needs | gives |
+|---|---|---|
+| `objects` | the EXE | the objects; deletes what the output had |
+| `switches` | `objects` | each file's switches |
+| `decompile` | `objects`, and `switches` for the right ones | `src/`, `exe2c.json` |
+| `judge` | `decompile` | which functions match |
+| `files` | `decompile` | `files/`, `files.json` |
+| `assembler` | `files` | `asm/` |
+| `link` | `files`, and `assembler` where bytes are not to be copied | `link/`, `link.json` |
+| `control` | `judge` | what the checks see |
+| `report` | `decompile`; it has of the others what there is | `report.md` |
+
+A step without what it needs says which one writes it and what to run. A step that fails says so, the others go on with what there is, and the command ends with an error that names it.
+
+## How long it may take, and what is kept
+
+The decompiler's search has an end in compiles (`budget`), and still a function can keep it for hours. So each job has a limit of time too:
+
+| `[exe2c]` | option | seconds | of what |
+|---|---|---|---|
+| `limit` | `--limit` | 600 | a function |
+| `trial_limit` | `--trial-limit` | 150 | a function, for one trial of the switches |
+| `file_limit` | `--file-limit` | 600 | a file as a whole |
+
+0 is no limit. Measured on 39 open programs, by the clock of a machine with other work: of 3,803 functions the longest took 126 seconds, and the longest one that came back exact 93; of 14,164 trials the longest took 54; of 458 whole files, 25. The limit is of the processor's time and not of the clock on the wall, so that a machine with other work gives the same result.
+
+- **What passes the limit** is `INCOMPLETE`, with that reason; so is a function that brings its process down. A process of its own is ended for it (`tools/workers.py`), and nothing else is lost: its file is written without it, its neighbours have their C there, and its own bytes are assembler in the link. It is not begun again under other switches, nor in the steps that follow. In the worst case a function costs one trial and one search: 750 seconds of one processor.
+- **What is done is kept as it is done**, in `<out>.answers`, by all that decides it (the object, the switches, the decompiler, its library). A command that was stopped, run again, takes from there what it has: also `objects` from the beginning, since the same EXE gives the same questions. The functions that passed the limit are kept with it, and are asked again only with a longer one. `--fresh` takes nothing from there; the directory can be deleted.
+- **A line every half a minute** says how many are done, and which one is the longest at work.
+- **It takes all the cores but one.** `TCC101_WORKERS=4` in the environment makes it four processes at a time.
+- **What depends on the clock is told from what does not.** Every result that a limit stopped has `late` in `exe2c.json` or `files.json`, the steps name them, and the report counts them. When there is none, the result does not depend on the machine. `tools/sieve.py` keeps no answer that the clock gave: another run asks again, and its `result.json` has their names (`late`), so that two runs that differ in one can be told from two that differ in the stage.
 
 ## What a project gives
 
@@ -96,6 +154,7 @@ The list is a file of the project's: a `[[program]]` for each, with its configur
 ## What to trust
 
 - A match means that the code and data agree with the EXE and that every name is at its address.
+- **Not every function was the compiler's.** One that has no right C, and that something shows to be hand-written, is counted apart (`hand` in `exe2c.json` says what shows it) and is no failure of the C: an instruction or a use of a register that the compiler does not write (`tools/compiled.py`), a POP of what the function did not push, an end that runs on into what lies behind, or, in the models with far code, a segment with bytes that are in no function. This is asked only after the verdict, so no function that matches can become one: C has `__emit__`, `_AX` and `geninterrupt()`. Hand-written code that does nothing of the kind is counted among the compiler's. Of the 3,060 functions of 30 programs, all C, two do such a thing, and both match.
 - **A missing fixup does not show in the bytes.** Where the objects lack one, the C has the address as a number and still matches. The judge therefore counts apart, as doubtful, every matching function that makes a pointer of a number inside DGROUP, or holds a constant that could be an address or a number and of which nothing in the program shows which (`doubtful.tsv`). Most of these are numbers: a value passed on to assembly code, or stored and never read. A clean match is one with none of them. `control` measures what that search and the other checks see: it plants missing, invented and misplaced fixups, writes a number where the code reads a floating variable, and changes switches.
 - An address held in only one place of the code or the data has one witness. `report.md` counts them.
 - Two adjoining files with the same switches and no strings or variables between them look like one. The C of their functions does not depend on it.
@@ -138,6 +197,8 @@ Without `TASM.EXE`, in `[toolchain] stage` or in the directory that `EXHUME_TASM
 ## The link
 
 `tools/relink.py` gives TLINK the start-up module, the files in the EXE's order, and the libraries. A file that is `equal` goes in as compiled C. Any other goes in from its assembler, and so does code that is no compiler's, between files or in segments of its own behind the library. Where there is no assembler that says the same, an object with the EXE's own bytes takes its place. **Those bytes are copied, and an equal EXE says nothing about them**: every result has their number beside it. An equal EXE does not prove either that the assembler has code and data told apart rightly: the bytes are the same both ways, which is why the reasons are counted. An EXE that was packed and unpacked has a header no linker wrote; `rebuild.py`'s `restyle_header` lays it out again, and the result says what it changed.
+
+**What cannot be linked as it is** does not take the rest with it (`Mends`). TLINK names the module and the symbol in each of its errors. A file whose C names something that is nowhere goes in as its bytes; a name that no object has is given as the number it is in the EXE; of two objects that define one name, the one that does not have its place goes without it; an object that cannot be placed otherwise has the EXE's numbers in the place of names. The link is tried again with that, up to twelve times. Each such thing is said with TLINK's words, is in `link.json` (`mended`), and is a thing to repair in the stage: the EXE can be equal with it, and the sources are less than they could be.
 
 What else TLINK puts in an EXE, and the link has to give it (`tools/linkparts.py`, `tools/libplace.py`):
 

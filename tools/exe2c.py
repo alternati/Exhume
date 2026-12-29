@@ -2,7 +2,10 @@
 (tools/exeobj.py), each file's switches, a decompiler that works from objects, and the project's own
 verdict on every function (match.py and verify.py).
 
-    python3 tools/exe2c.py [--config PATH] [--no-listing] [STEP ...]
+    python3 tools/exe2c.py [--config PATH] [--no-listing] [--limit S] [--trial-limit S] [--file-limit S] [--fresh] [STEP ...]
+
+--limit, --trial-limit and --file-limit are the keys below of the same names, in seconds, and win over them; 0: no limit. What the decompiler
+answered is kept beside the output, in <out>.answers, as it comes, so a step that was stopped goes on where it was; --fresh forgets it first.
 
 Steps, in order (all when none is named):
     objects     the EXE's functions, modules, data, fixups and names (exeobj.py)
@@ -45,15 +48,55 @@ project's own (C sources, target tables, symbols.tsv). Everything goes to [exe2c
     out = "build/exe2c"
     budget = 400            compiles a function may take; switches_budget = 20 while trying switches
     switches_budget_of = { "1A2B" = 40 }    the same for one function, by the address it has in files/ and functions.tsv
+    limit = 600             seconds of the processor's time that a function may take, and a whole file with file_limit = 600 or a trial of
+                            switches with trial_limit = 150. What passes it is INCOMPLETE, says so, and is counted apart
     faults = 60             matching functions the control plants faults in, evenly spread; 0: all
 The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.md has the rest."""
-import inspect, json, os, pickle, re, shutil, struct, sys, time
-import concurrent.futures as cf, multiprocessing as mp
+import functools, inspect, json, os, pickle, re, shutil, struct, sys, time
+import concurrent.futures as cf
+from iced_x86 import CpuidFeature
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile
+import compiled, config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile, workers
 from rulebook import N
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'control', 'report')
+
+
+# what a step reads that another one writes: [(file of the output, that step)]
+NEEDS = dict(switches=[('summary.json', 'objects')], decompile=[('summary.json', 'objects')], judge=[('exe2c.json', 'decompile')], files=[('exe2c.json', 'decompile')], assembler=[('files.json', 'files')],
+             link=[('files.json', 'files')], control=[('exe2c.json', 'decompile'), ('doubtful.tsv', 'judge')], report=[('exe2c.json', 'decompile')])
+
+
+def lacks(out, step):
+    """what the step has to have and has not, in words, or None"""
+    L = [(f, w) for f, w in NEEDS.get(step, ()) if not os.path.exists(os.path.join(out, f))]
+    if not L: return None
+    todo = {step}
+    def want(x):
+        for f, w in NEEDS.get(x, ()):
+            if not os.path.exists(os.path.join(out, f)): todo.update({w} | ({'switches'} if w == 'decompile' else set())); want(w)
+    want(step); todo = [x for x in STEPS if x in todo]
+    return f'the step `{step}` reads {" and ".join(f"{f}, which the step `{w}` writes" for f, w in L)}, and it is not in {out}. Run: {" ".join(todo)}' + ('  (or no step at all: that runs them all)' if todo[0] == 'objects' else '')
+
+
+def unfit(e, given=False):
+    """why an EXE can not be read, in words, or None. given: the configuration says where DGROUP is"""
+    if len(e) < 0x20 or e[:2] not in (b'MZ', b'ZM'): return 'it is no DOS EXE: it does not begin with MZ'
+    w = lambda i: struct.unpack_from('<H', e, i)[0]; by = next((n for n, there in (('LZEXE', e[0x1C:0x20] in (b'LZ09', b'LZ91')), ('PKLITE', b'PKLITE' in e[0x1C:0x60].upper()), ('EXEPACK', b'Packed file is corrupt' in e), ('DIET', b'dlz' in e[:0x100])) if there), None)
+    if by: return f'it is packed by {by}, so what is in it is not the program: unpack it first, with a tool that writes the EXE as it was, and give that one'
+    at = w(8) * 16 + w(0x16) * 16 + w(0x14)
+    if not given and (at >= len(e) or e[at] != 0xBA): return 'it does not begin with the start-up code of Turbo C++ 1.01 (C0x.OBJ). Either something has packed it, and it has to be unpacked first, or another compiler made it, and then this is not the tool'
+    return None
+
+
+def unsaid(cfg):
+    """what the stage takes for what a configuration does not say. The profile's own switches are some program's, and here they would be an answer to what is asked"""
+    t = cfg.raw.setdefault('toolchain', {})
+    if not cfg.home or not os.path.isdir(cfg.home): sys.exit(f'exe2c: [toolchain] home has to be the directory of Turbo C++ 1.01, with TLINK.EXE, LIB and INCLUDE in it: {cfg.home or "it is not given"}')
+    cfg.c_opts_given = 'c_opts' in t
+    if not cfg.c_opts_given: cfg.c_opts = t['c_opts'] = '-m' + (exeobj.seen_model(cfg) or 's')
+    if not cfg.stage: cfg.stage = t['stage'] = [cfg.home]
+    if not cfg.native and os.environ.get('EXHUME_NATIVE') is None: cfg.native = t['native'] = 'tcc101'
 
 
 # ---------------------------------------------------------------- in a worker process
@@ -132,21 +175,29 @@ def _whole(job):
     out['seconds'] = time.time() - t0; return key, out
 
 
+def _left_out(job):
+    """(key, a function's result in place of the decompiler's own, which there is not, packed: the file is written without it)"""
+    r = _tool['d'].Result(); r.verdict, r.why, r.text, r.score, r.parts = 'INCOMPLETE', [job[1]], '', None, None; return job[0], pickle.dumps(r)
+
+
 class Stage:
     def __init__(s, path, listing=True, rules=exeobj.RULES):
         import tcc101
-        s.path = path; s.cfg = config.load(path); o = s.cfg.raw.get('exe2c', {}); s.opt = dict(budget=N['budget'], switches_budget=N['trial'], faults=60); s.opt.update(o)
+        s.path = path; s.cfg = config.load(path); o = s.cfg.raw.get('exe2c', {}); s.opt = dict(budget=N['budget'], switches_budget=N['trial'], faults=60, limit=N['limit'], trial_limit=N['trial_limit'], file_limit=N['file_limit']); s.opt.update(o); s.step = ''; s.late = {}
         root = s.cfg.root
         d = os.environ.get('EXHUME_DECOMPILER') or o.get('decompiler')
         if not d: sys.exit('exe2c: no decompiler: [exe2c] decompiler, or EXHUME_DECOMPILER')
         s.decompiler = os.path.normpath(os.path.join(root, os.path.expanduser(d)))
         if not os.path.exists(os.path.join(s.decompiler, 'tools', 'decompile.py')): sys.exit(f'exe2c: no tools/decompile.py in {s.decompiler}')
-        s.out = os.path.normpath(os.path.join(root, o.get('out', os.path.join(s.cfg.build, 'exe2c'))))
+        s.out = s.where(s.cfg)
         s.lib = str(tcc101.default_library()); s.workers = tcc101.default_workers()
         s.P = exeobj.Program(path, s.out, listing, rules); s.r = s.P.r; s.ready = False; s.cfg.c_opts = s.P.cfg.c_opts
         # the C may have the headers that the program had: where they are, for a compile here and for build.py's
         s.headers = os.path.join(s.out, 'headers'); s.include = s.cfg.home if includes.installed(s.cfg.home) else s.headers
         t = s.P.cfg.raw['toolchain']; t['stage'] = [*t.get('stage', []), os.path.join(s.include, 'INCLUDE')]
+
+    @staticmethod
+    def where(cfg): return os.path.normpath(os.path.join(cfg.root, cfg.raw.get('exe2c', {}).get('out', os.path.join(cfg.build, 'exe2c'))))
 
     def tool_commit(s):
         """what the decompiler's checkout says it is"""
@@ -156,24 +207,55 @@ class Stage:
         r = subprocess.run(['git', '-C', s.decompiler, 'rev-parse', 'HEAD'], capture_output=True, text=True)
         return r.stdout.strip() or 'unknown'
 
-    def pool(s, jobs, run=_run, start=_start):
-        """{key: result}, in parallel; big functions first so that no long one is left for the end"""
+    def limit(s, job):
+        """the seconds that a job may take: of a whole file, of a function, or of one with the few compiles of a trial"""
+        return s.opt['file_limit'] if len(job) == 6 else 0 if len(job) != 5 else s.opt['trial_limit'] if job[4] < s.opt['budget'] else s.opt['limit']
+
+    def same(s, job):
+        """what the jobs of one function, or of one file, have in common: one that has not ended under some switches is not tried under others"""
+        n = os.path.basename(job[1])[:-4] if len(job) in (5, 6) else None; return None if n is None or os.path.basename(os.path.dirname(job[1])) != 'objects' else job[2] if len(job) == 5 else n
+
+    def pool(s, jobs, run=_run, start=_start, keep=None, wrap=None):
+        """{key: result}, in parallel; big functions first so that no long one is left for the end. keep(job, result): called when each is there.
+        wrap(run, job): what a worker does in the place of run(job)"""
         if not jobs: return {}
         # no object is a mistake of the caller's, not something the decompiler says of the function
         gone = sorted({j[1] for j in jobs if isinstance(j[1], str) and not os.path.exists(j[1])})
         if gone: raise FileNotFoundError('not written: ' + ' '.join(gone))
-        with cf.ProcessPoolExecutor(min(s.workers, len(jobs)), mp_context=mp.get_context('spawn'), initializer=start, initargs=(s.decompiler, s.lib, s.include)) as ex:
-            return dict(ex.map(run, jobs))
+        args = s.decompiler, s.lib, s.include; name = lambda j: j[2] if len(j) == 5 else os.path.basename(str(j[1]))[:-4] if len(j) == 6 else str(j[0]); t0 = time.time(); call = functools.partial(wrap, run) if wrap else run
+        def say(n, of, now): print(f'  {s.step or "at work"}: {n} of {of} {"files" if len(jobs[0]) == 6 else "functions" if len({j[2] for j in jobs}) == of else "trials"} after {time.time() - t0:.0f} s' + (f'; the longest at work: {name(now[0][0])}, {now[0][1]:.0f} s' if now else ''), flush=True)
+        kept = lambda j, r: s.passed(j, r) if isinstance(r, workers.Late) else keep(j, r) if keep else None
+        got = workers.work(jobs, call, start, args, min(s.workers, len(jobs)), s.limit, s.same, s.late, kept, say); by = {j[0]: j for j in jobs}
+        late = {k: r for k, r in got.items() if isinstance(r, workers.Late)}
+        if late: got.update(s.instead(run, {k: (by[k], r) for k, r in late.items()}, start))
+        return got
+
+    def passed(s, job, late):
+        """a job has just been stopped"""
+
+    def instead(s, run, late, start=_start):
+        """{key: the result} of jobs that gave none: {key: (job, workers.Late)}. `late` in it says that it is the clock's, or the machine's, and not the decompiler's"""
+        if run is _join: raise RuntimeError('the names of the files: ' + next(iter(late.values()))[1].why)
+        say = lambda r: dict(why=[r.why], text='', seconds=r.limit or 0, late=r.limit or 'ended')
+        if run is _whole: return {k: dict(say(r), verdict='FAILED', funcs={}, data=[], names={}) for k, (_, r) in late.items()}
+        if run is _alone: return workers.work([(k, r.why) for k, (_, r) in late.items()], _left_out, start, (s.decompiler, s.lib, s.include), 1)
+        return {k: dict(say(r), verdict='INCOMPLETE', score=None, gotos=0, compiles=0) for k, (_, r) in late.items()}
 
     # ---------------------------------------------------------------- objects, switches
+    def cpu(s):
+        """-1, where the configuration gives no switches: a function with an instruction of the 80186 was compiled with it"""
+        if getattr(s.cfg, 'c_opts_given', True) or '-1' in s.cfg.c_opts: return
+        n = sum(any(f == CpuidFeature.INTEL186 for i in F.fn.ins.values() for f in i.cpuid_features()) for F in s.P.fns if F.fn and F.framed)
+        if n: s.cfg.c_opts += ' -1'; s.P.cfg.c_opts = s.cfg.c_opts; s.P.modules(s.cfg.c_opts); print(f'objects: {n} functions have instructions of the 80186: -1')
+
     def step_objects(s):
-        s.P.analyse(); s.P.write(); s.ready = True; includes.root(s.cfg.home, s.headers)
+        s.P.analyse(); s.cpu(); s.P.write(); s.ready = True; includes.root(s.cfg.home, s.headers)
         c = s.P.summary; print(f"objects: {c['functions']} functions ({c['bytes']} bytes) in {c['modules']} modules, {c['fixups']} fixups, {c['variables']} variables, {c['strings']} strings, {c['sure_strings']} of them sure")
 
     def need(s):
         """the analysis, for a step run by itself: with the switches an earlier run settled"""
         if s.ready: return
-        t = os.path.join(s.out, 'trial.json'); s.P.analyse(fresh=False); s.ready = True; includes.root(s.cfg.home, s.headers)
+        t = os.path.join(s.out, 'trial.json'); s.P.analyse(fresh=False); s.cpu(); s.ready = True; includes.root(s.cfg.home, s.headers)
         if os.path.exists(t):
             s.P.trial = {int(a, 16): {tuple(x == '+' for x in c): v for c, v in d.items()} for a, d in json.load(open(t)).items()}
             f = os.path.join(s.out, 'firm.json'); s.P.firm = set(json.load(open(f))) if os.path.exists(f) and 'firm' in s.P.rules else set()
@@ -257,11 +339,15 @@ class Stage:
         for d in ('src', 'targets', 'obj'): os.makedirs(os.path.join(s.out, d), exist_ok=True)
         for m in P.mods:
             for f in m.fns:
-                r = res[f.start]; e = dict(name=f.name, start=f.start, end=f.end, module=m.name, opts=' '.join(s.opts(m.sw)), stem=f'F{f.start:04X}', note=f.note, **{k: r[k] for k in ('verdict', 'score', 'why', 'gotos', 'compiles')})
+                r = res[f.start]; e = dict(name=f.name, start=f.start, end=f.end, module=m.name, opts=' '.join(s.opts(m.sw)), stem=f'F{f.start:04X}', note=f.note, **{k: r[k] for k in ('verdict', 'score', 'why', 'gotos', 'compiles')}, **({'late': r['late']} if 'late' in r else {}))
                 s.fns.append(e)
                 if r['verdict'] != 'INCOMPLETE': s.source(e, r['text'])
         s.symbols(); s.save(); n = {v: [f for f in s.fns if f['verdict'] == v] for v in ('EXACT', 'NEAR', 'INCOMPLETE')}
-        print(f'decompile: {len(s.fns)} functions in {time.time() - t0:.0f} s: ' + ', '.join(f'{len(x)} {v} ({sum(f["end"] - f["start"] for f in x)} bytes)' for v, x in n.items()))
+        print(f'decompile: {len(s.fns)} functions in {time.time() - t0:.0f} s: ' + ', '.join(f'{len(x)} {v} ({sum(f["end"] - f["start"] for f in x)} bytes)' for v, x in n.items())); s.say_late([f for f in s.fns if 'late' in f])
+
+    def say_late(s, L):
+        """the functions, or files, for which there was not the time: another machine, or another limit, can give something else for these, and for no others"""
+        if L: print(f'{s.step or "decompile"}: {len(L)} of them stopped before the decompiler had an answer, so this is the clock\'s result and not the program\'s: ' + ', '.join(f"{f['name']} ({f['why'][0]})" for f in L[:8]) + (' ...' if len(L) > 8 else ''))
 
     def settle(s, res):
         """a file's switches that its code leaves open: the functions not found are tried under the others that
@@ -433,6 +519,11 @@ class Stage:
                     again[p] = f; f['filled'] = len(b[1])
         res.update(s.judge(list(again)))
         for f in fns: f['match'], f['judge'] = res.get(src.get(f['stem']), (False, f['verdict']))
+        # what is not the compiler's is no failure of the C: it is counted apart. One that has right C stays what it is, whatever it does
+        mixed = s.P.mixed_paras()
+        for f in fns:
+            F = s.P.at[f['start']]
+            f['hand'] = '' if f['match'] or f['verdict'] == 'EXACT' else (F.fn and compiled.foreign(s.P, F.fn, s.P.at)) or ('its segment has bytes that are no function\'s, and the compiler makes no such file' if s.P.far_code and s.P.para(F.start) in mixed else '')
         # no check of the bytes sees an address the objects lack a fixup for: the C has it as a number,
         # and the bytes are the same. A number made a pointer, where the program has data, gives it away
         for f in fns: f['numbers'] = s.numbers(open(src[f['stem']], encoding='latin1').read(), f['start']) if f['match'] else []
@@ -446,8 +537,9 @@ class Stage:
             o.write('# matching function\twhere\tvalue\ttaken for\twhy it is in doubt\n')
             for f in fns:
                 for a, v, t, w in f['doubtful']: o.write(f"{f['name']}\t{'' if a is None else s.P.where(a)}\t{v:04X}\t{t}\t{w}\n")
-        s.save(); ok = [f for f in fns if f['match']]; size = lambda L: sum(f['end'] - f['start'] for f in L); bad = [f for f in ok if f['doubtful']]
-        print(f'judge: {len(ok)} of {len(fns)} functions match ({size(ok)} of {size(fns)} bytes, {100 * size(ok) / max(1, size(fns)):.1f}%); {sum(bool(f["gotos"]) for f in ok)} with goto')
+        s.save(); ok = [f for f in fns if f['match']]; size = lambda L: sum(f['end'] - f['start'] for f in L); bad = [f for f in ok if f['doubtful']]; hand = [f for f in fns if f['hand']]; ours = [f for f in fns if not f['hand']]
+        print(f'judge: {len(ok)} of {len(ours)} functions match ({size(ok)} of {size(ours)} bytes, {100 * size(ok) / max(1, size(ours)):.1f}%); {sum(bool(f["gotos"]) for f in ok)} with goto')
+        if hand: print(f'judge: {len(hand)} more, {size(hand)} bytes, are hand-written, by what they do, and not counted there: the step `assembler` has them; exe2c.json says what shows each')
         print(f'judge: {len(ok) - len(bad)} of them clean ({size(ok) - size(bad)} bytes), {len(bad)} doubtful ({size(bad)} bytes)')
         for f in ok:
             if f['doubtful']: print(f"  matches, but an address or a number: {f['name']}: {' '.join(sorted({f'{x[1]:04X}' for x in f['doubtful']}))}")
@@ -480,8 +572,13 @@ class Stage:
         with open(os.path.join(s.out, 'newnames.tsv'), 'w') as o:
             o.write("# name\tname in the files\taddress\n# the compiler lays a file's _BSS out by its names: with these it has the order of the EXE\n" + ''.join(f'{a}\t{b}\t{s.P.given[a]}\n' for a, b in sorted(s.names.items())))
 
+    def mends(s):
+        """what the link learnt of other files is not of these"""
+        p = os.path.join(s.out, 'mended.json'); s.P.mends = None
+        if os.path.exists(p): os.unlink(p)
+
     def step_files(s):
-        s.need(); P = s.P; fns = {f['start']: f for f in s.load()}; t0 = time.time(); d = os.path.join(s.out, 'files'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
+        s.need(); s.mends(); P = s.P; fns = {f['start']: f for f in s.load()}; t0 = time.time(); d = os.path.join(s.out, 'files'); shutil.rmtree(d, ignore_errors=True); os.makedirs(d)
         obj = lambda m: os.path.join(s.out, 'objects', m.name + '.OBJ'); size = lambda m: m.end - m.start
         jobs = sorted([((m.name, f.name), obj(m), f.name, s.opts(m.sw), s.opt['budget']) for m in P.mods for f in m.fns], key=lambda j: -(P.at[P.fn_named[j[2]]].end - P.fn_named[j[2]]))
         one = s.pool(jobs, _alone); s.files = []
@@ -493,7 +590,7 @@ class Stage:
         W.update(s.pool([job(m, s.names) for m in M if W[m.name]['names'] or s.names.keys() & s.externs(obj(m))], _whole)); P.rename(s.names); s.new_names()
         for w in wrong: print('files: names in doubt, not changed: ' + w)
         for m in P.mods:
-            r = W[m.name]; e = dict(name=m.name, functions=len(m.fns), exact=sum(v[0] == 'EXACT' for v in r['funcs'].values()), bytes=size(m), data=m.data[1] - m.data[0], bss=m.bss[1] - m.bss[0], whole=r['verdict'], why=r['why'])
+            r = W[m.name]; e = dict(name=m.name, functions=len(m.fns), exact=sum(v[0] == 'EXACT' for v in r['funcs'].values()), bytes=size(m), data=m.data[1] - m.data[0], bss=m.bss[1] - m.bss[0], whole=r['verdict'], why=r['why'], **({'late': r['late']} if 'late' in r else {}))
             v = wholefile.Verdict('differs', {f.name: 'no C' for f in m.fns}, '', '', ['no file'])
             if r['text'] and (P.huge or P.far_of):
                 t = P.declared(m, r['text'], s.names)
@@ -515,7 +612,7 @@ class Stage:
         n = lambda k, v: sum(e[k] == v for e in s.files)
         print(f'files: {len(s.files)} in {time.time() - t0:.0f} s; the decompiler, against the objects: ' + ', '.join(f"{n('whole', v)} {v}" for v in ('IDENTICAL', 'HOLES', 'FUNCTIONS', 'JOINED', 'PARTIAL', 'ASSEMBLER', 'FAILED') if n('whole', v)))
         print(f'files: {len(s.names)} variables with another name, for the order of _BSS; {len(wrong)} in doubt')
-        print(f"files: against the EXE: {n('exe', 'equal')} equal ({sum(e['bytes'] for e in s.files if e['exe'] == 'equal')} bytes of code), {n('exe', 'order')} but for the order of _BSS, {n('exe', 'differs')} differ; {sum(e['right'] for e in s.files)} of {len(fns)} functions right in their file")
+        print(f"files: against the EXE: {n('exe', 'equal')} equal ({sum(e['bytes'] for e in s.files if e['exe'] == 'equal')} bytes of code), {n('exe', 'order')} but for the order of _BSS, {n('exe', 'differs')} differ; {sum(e['right'] for e in s.files)} of {len(fns)} functions right in their file"); s.say_late([e for e in s.files if 'late' in e])
 
     # ---------------------------------------------------------------- the assembler of what has no right C
     def assemble(s, cfg, where, jobs):
@@ -523,7 +620,7 @@ class Stage:
         return objasm.assemble(cfg, where, jobs)
 
     def step_assembler(s):
-        s.need(); P = s.P; P.rename(s.renamed()); P.source = None; files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'asm'); shutil.rmtree(d, ignore_errors=True); t0 = time.time()
+        s.need(); s.mends(); P = s.P; P.rename(s.renamed()); P.source = None; files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'asm'); shutil.rmtree(d, ignore_errors=True); t0 = time.time()
         cfg = objasm.assembler(s.r.cfg)
         if not cfg: print('assembler: no TASM.EXE in [toolchain] stage or EXHUME_TASM: what has no right C is copied'); return
         cfg.asm_jobs = s.workers; exact = {P.fn_named[f.name] for m in P.mods for e in files if e['name'] == m.name for f in m.fns if f.name not in e['wrong']}
@@ -600,14 +697,15 @@ class Stage:
 
     def step_link(s):
         s.need(); P = s.P; P.rename(s.renamed()); files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'link'); shutil.rmtree(d, ignore_errors=True)
-        P.source = objasm.Assembly.load(P, os.path.join(s.out, 'asm')); yo = s.overlaid(files); c, rows, left, errs = relink.link(P, files, os.path.join(d, 'all'), yo); n = {k: (sum(r[2] for r in rows if r[1] == k), sum(r[3] for r in rows if r[1] == k), sum(r[1] == k for r in rows)) for k in ('C', 'assembled', 'copied', 'between')}
-        own = sum(a + b for a, b, _ in n.values()); asm = sum(n['assembled'][:2]); left_over = own - sum(n['C'][:2]) - asm; res = dict(compare=c, errors=errs, bytes=n, names=left, waiting=[e['name'] for e in files if e['exe'] == 'order'], controls=[])
+        P.source = objasm.Assembly.load(P, os.path.join(s.out, 'asm')); yo = s.overlaid(files); c, rows, left, errs = relink.link(P, files, os.path.join(d, 'all'), yo); mended = P.mends.say() if getattr(P, 'mends', None) else []; files = [{**e, 'exe': 'differs'} if mended and e['name'] in P.mends.copies else e for e in files]; n = {k: (sum(r[2] for r in rows if r[1] == k), sum(r[3] for r in rows if r[1] == k), sum(r[1] == k for r in rows)) for k in ('C', 'assembled', 'copied', 'between')}
+        own = sum(a + b for a, b, _ in n.values()); asm = sum(n['assembled'][:2]); left_over = own - sum(n['C'][:2]) - asm; res = dict(compare=c, errors=errs, bytes=n, names=left, waiting=[e['name'] for e in files if e['exe'] == 'order'], mended=mended, controls=[])
         src = s.told_apart(files, rows, n, 0); part = src['C_in_other_files']
         print(f"link: {n['C'][2]} files from their C, {n['C'][0] + n['C'][1]} bytes ({n['C'][0]} of code); from the assembler: {n['assembled'][2]} files and pieces, {asm - part} bytes, and {part} from the C of functions in them; copied from the EXE: {n['copied'][2]} files and {n['between'][2]} pieces between, {left_over} bytes; {len(left)} names of the library given as numbers")
+        if mended: print(f'link: {len(mended)} things could not be linked as they are, and something else is in their place, so that the rest is linked:'); [print('  ' + x) for x in mended]
         if c is None: print('link: FAILED: ' + ' / '.join(errs[:6]))
         else:
             res['library'] = c['image'] - own; res['sources'] = {**src, 'library': res['library']}; res['mixed'] = P.mixed
-            if P.mixed: print(f"link: {len(P.mixed)} copied files have relocations in an order that no one file has, so their limits can be wrong (the copy takes the EXE's order): {' '.join(P.mixed)}")
+            if P.mixed: print(f"link: {len(P.mixed)} copied files have relocations in an order that no one file has, so their limits can be wrong, or they are not the compiler's (the copy takes the EXE's order): {' '.join(P.mixed)}")
             print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE{', with its header laid out again (' + '; '.join(c['restyled']) + ')' if c.get('restyled') else ''}, with {left_over} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}" + (f"; behind the image the original has {c['behind']} bytes that are not linked again" if c['behind'] else ''))
             # with overlays the link was compared as the whole EXE, block included: that is what EQUAL says there
             if c.get('whole'): print(f"link: the EXE has overlays: the whole file, {c['whole'][0]} bytes with the overlays' block, against the link's {c['whole'][1]}: {c['whole'][2]} bytes differ" + (f"; {c['stamp']}, which is set aside" if c.get('stamp') else ''))
@@ -676,6 +774,7 @@ class Stage:
         res = s.pool(jobs); by = {f['stem']: f for f in fns}; seen = {}; files = {}
         for (st, k), p, name, o, _ in jobs:
             r = res[st, k]
+            if 'late' in r: seen[st, k] = 'nobody: no time'; continue
             if r['verdict'] != 'EXACT': seen[st, k] = 'the decompiler'; continue
             # under another switch the C is judged as the file it claims to be
             e = dict(by[st], opts=' '.join(o)); q = s.source(e, r['text'], os.path.join('control', k.strip('-'))); files[q] = (st, k)
@@ -697,9 +796,11 @@ class Stage:
         fns = s.load(); size = lambda L: sum(f['end'] - f['start'] for f in L); tot = max(1, size(fns)); sm = json.load(open(os.path.join(s.out, 'summary.json')))
         A = [f for f in fns if f.get('match')]; R = [f for f in fns if f['verdict'] == 'EXACT' and not f.get('match')]
         D = [f for f in A if f.get('doubtful')]
-        rows = [('match, clean', [f for f in A if not f.get('doubtful')]), ('match, doubtful: an address or a number', D), ('exact for the decompiler, refused by match.py or verify.py', R)] + [(v.lower(), [f for f in fns if f['verdict'] == v]) for v in ('NEAR', 'INCOMPLETE')]
+        rows = [('match, clean', [f for f in A if not f.get('doubtful')]), ('match, doubtful: an address or a number', D), ('exact for the decompiler, refused by match.py or verify.py', R)] + [(v.lower(), [f for f in fns if f['verdict'] == v and not f.get('hand')]) for v in ('NEAR', 'INCOMPLETE')]; T = [f for f in fns if f.get('late') and not f.get('hand')]; H = [f for f in fns if f.get('hand')]; tot = max(1, tot - size(H))
         L = [f'# The C of {s.cfg.raw["project"]["name"]} from its EXE', '', f'Decompiler: {s.tool_commit()}. Listing: {"used" if sm["listing"] else "none"}.', '', '| result | functions | bytes | share |', '|---|---|---|---|']
-        L += [f'| {n} | {len(x)} | {size(x)} | {100 * size(x) / tot:.1f}% |' for n, x in rows] + [f'| all | {len(fns)} | {size(fns)} | 100% |', '']
+        L += [f'| {n} | {len(x)} | {size(x)} | {100 * size(x) / tot:.1f}% |' for n, x in rows] + [f'| all that is not shown to be hand-written | {len(fns) - len(H)} | {size(fns) - size(H)} | 100% |', '']
+        if H: L += [f'{len(H)} more functions, {size(H)} bytes, are hand-written and no failure of the C: what shows it is beside each, below.', '']
+        if T: L += [f'{len(T)} of the incomplete, {size(T)} bytes, were stopped by the limit of time or by the end of their process: that is a result of this machine and this run, and the others are not.', '']
         L += [f'{sum(bool(f["gotos"]) for f in A)} of the matching functions have a goto.', '', f"Objects: {sm['modules']} modules, {sm['fixups']} fixups, {sm['variables']} variables ({sm['one_witness']} held in one place only, code or data), {sm['strings']} strings, {sm['sure_strings']} of them without a doubt and in the objects' lists."]
         L += [f'- {k}: {n}' for k, n in sm['doubts'].items()] + ['', '| module | first | last | functions | switches | not settled by the code |', '|---|---|---|---|---|---|']
         for l in open(os.path.join(s.out, 'switches.tsv')):
@@ -715,27 +816,53 @@ class Stage:
         if D: L += ['', 'Matching functions with a constant that could be an address or a number. The bytes are the same either way:', '', '| function | where | value | taken for | why it is in doubt |', '|---|---|---|---|---|'] + [f"| {f['name']} | {'' if a is None else f'{a:04X}'} | {v:04X} | {t} | {w} |" for f in D for a, v, t, w in f['doubtful']]
         c = os.path.join(s.out, 'faults.json')
         if os.path.exists(c):
-            c = json.load(open(c)); cols = ('the decompiler', 'match.py', 'verify.py', 'the search for numbers', 'none'); L += ['', 'Faults planted in the matching functions, and what sees them:', '', '| fault | functions | the decompiler | match.py | verify.py | the search for numbers | nothing |', '|---|---|---|---|---|---|---|']
+            c = json.load(open(c)); cols = ('the decompiler', 'match.py', 'verify.py', 'the search for numbers', 'none', 'nobody: no time'); L += ['', 'Faults planted in the matching functions, and what sees them:', '', '| fault | functions | the decompiler | match.py | verify.py | the search for numbers | nothing | not tried to the end |', '|---|---|---|---|---|---|---|']
             L += [f"| {'fixup ' + k if k[0] != '-' else k + ' changed'} | {sum(map(len, v.values()))} | " + ' | '.join(str(len(v.get(x, []))) for x in cols) + ' |' for k, v in c.items()]
         L += ['', '| function | module | bytes | result | bytes that differ | why |', '|---|---|---|---|---|---|']
         for f in fns:
-            what = ('match, doubtful' if f.get('doubtful') else 'match') if f.get('match') else 'refused' if f['verdict'] == 'EXACT' else f['verdict'].lower()
-            L.append(f"| {f['name']} | {f['module']} | {f['end'] - f['start']} | {what} | {f['score'] or ''} | {'; '.join(f['why']) if f['verdict'] == 'INCOMPLETE' else f['judge'] if what == 'refused' else ''}{' ' + f['note'] if f['note'] else ''} |")
+            what = ('match, doubtful' if f.get('doubtful') else 'match') if f.get('match') else 'refused' if f['verdict'] == 'EXACT' else 'hand-written' if f.get('hand') else f['verdict'].lower()
+            L.append(f"| {f['name']} | {f['module']} | {f['end'] - f['start']} | {what} | {f['score'] or ''} | {f['hand'] if f.get('hand') else '; '.join(f['why']) if f['verdict'] == 'INCOMPLETE' else f.get('judge', '') if what == 'refused' else ''}{' ' + f['note'] if f['note'] else ''} |")
         open(os.path.join(s.out, 'report.md'), 'w').write('\n'.join(L) + '\n'); print('report: ' + os.path.relpath(os.path.join(s.out, 'report.md'), s.r.root))
 
 
 def main(argv):
-    path, a = config.pop_config(argv); lst = True; steps = []; rules = exeobj.RULES
+    import answers, sieve
+    path, a = config.pop_config(argv); lst = True; steps = []; rules = exeobj.RULES; opt = {}; fresh = False; sys.stdout.reconfigure(line_buffering=True)
     while a:
         x = a.pop(0)
         if x == '--no-listing': lst = False
         elif x == '--without': v = a.pop(0).split(','); rules = tuple(r for r in rules if r not in v)
+        elif x in ('--limit', '--trial-limit', '--file-limit'):
+            try: opt[x[2:].replace('-', '_')] = float(a.pop(0))
+            except (IndexError, ValueError): sys.exit(f'exe2c: {x} SECONDS (0: no limit)')
+        elif x == '--fresh': fresh = True
+        elif x[:1] == '-': sys.exit(f'exe2c: no option {x}\n\n{__doc__}')
         else: steps.append(x)
     bad = [x for x in steps if x not in STEPS]
-    if bad: sys.exit(f'exe2c: no step {bad[0]}')
-    S = Stage(path, lst, rules)
-    for x in steps or STEPS: getattr(S, 'step_' + x)()
+    if bad: sys.exit(f'exe2c: no step {bad[0]}: they are {" ".join(STEPS)}')
+    c = config.find(path); cfg = config.load(path) if os.path.isfile(c) else sys.exit(f'exe2c: there is no {c}: docs/exe2c.md has the smallest one')
+    no = unfit(cfg.exe, 'dgroup_para' in cfg.raw.get('binary', {}))
+    if no: sys.exit(f'exe2c: {cfg.exe_path}: {no}')
+    unsaid(cfg)
+    # the decompiler's answers are kept beside the output, by all that decides them: what is done is not done again
+    out = Stage.where(cfg); keep = answers.Cache(out + '.answers', fresh, f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}')
+    S = sieve.Stage(path, lst, rules, cache=keep, kinds=('one', 'whole'), told_late=True); S.opt.update(opt)
+    bad = []
+    for x in steps or STEPS:
+        no = lacks(out, x)
+        if no and not bad: sys.exit('exe2c: ' + no)
+        if no: print(f'{x}: not done: {no}'); continue
+        S.step = x
+        try: getattr(S, 'step_' + x)()
+        except (Exception, SystemExit) as e:
+            # one step's trouble does not take what the others can still give
+            bad.append(x); said = isinstance(e, SystemExit)
+            if not said: import traceback; traceback.print_exc()
+            print(f'{x}: FAILED: ' + (str(e) if said else f'{type(e).__name__}: {e}'))
+            if x == 'objects': break
+    if bad: sys.exit(f'exe2c: {" ".join(bad)} did not end as it should: what comes from {"it" if len(bad) == 1 else "them"} is missing or old, and the rest is in {out}')
 
 
 if __name__ == '__main__':
-    main(sys.argv[1:])
+    import exe2c                                                # (the workers, and sieve.py, know the stage by that name)
+    exe2c.main(sys.argv[1:])
