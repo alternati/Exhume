@@ -61,16 +61,20 @@ here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, here)
 import config
 from symbol_address import symbol_maps
-CFG = config.load(config.pop_config(sys.argv[1:])[0])
 PLAN = None             # --plan: tools/rebuild.py's description of the unit (see above)
-load_targets = CFG.load_targets
 
-ASM = CFG.listing
-DGROUP_PARA = CFG.dgroup_para         # DGROUP's load paragraph
-IDA_BIAS = CFG.listing_para_bias      # IDA's segment names carry load paragraph + this
 
-exe = CFG.exe
-hdr = struct.unpack_from('<H', exe, 8)[0] * 16
+def setup(cfg):
+    """the program that this module works on, for a run of its own: tools/objasm.py, which has Gen write the assembler of an
+    object, needs none"""
+    global CFG, ASM, DGROUP_PARA, IDA_BIAS, exe, hdr, MZEND
+    CFG = cfg; ASM = cfg.listing
+    DGROUP_PARA = cfg.dgroup_para         # DGROUP's load paragraph
+    IDA_BIAS = cfg.listing_para_bias      # IDA's segment names carry load paragraph + this
+    exe = cfg.exe; hdr = struct.unpack_from('<H', exe, 8)[0] * 16
+    cblp, cp = struct.unpack_from('<HH', exe, 2); MZEND = (cp - 1) * 512 + cblp
+
+
 word = lambda o: struct.unpack_from('<H', exe, o)[0]
 
 
@@ -101,9 +105,6 @@ def ida_segments():
         if len(f) > 1 and f[1] and int(f[1], 16) < MZEND:
             names.setdefault((int(f[1], 16) - hdr) // 16, f[0])
     return names, ranges
-
-
-cblp, cp = struct.unpack_from('<HH', exe, 2); MZEND = (cp - 1) * 512 + cblp
 
 
 def ida_procs():
@@ -194,10 +195,12 @@ def parse_ida(seg, rng, segbase, lo, hi):
 
 
 class Gen:
+    settles = False                           # compare(): the displacement of a merged `push cs; call` settles too once every length agrees
+
     def __init__(s, seg, keep_db=False, no_near_names=False):
         s.no_near_names = no_near_names
         s.seg = seg
-        s.base, s.size, s.rows, s.org = load_targets(seg)
+        s.base, s.size, s.rows, s.org = CFG.load_targets(seg)
         s.para = (s.base - s.org - hdr) // 16
         s.segbase = s.base - s.org            # file offset of the segment's paragraph
         s.lo, s.hi = s.org, s.org + s.size    # segment offsets this file covers
@@ -238,6 +241,12 @@ class Gen:
         s.dbwhy = {}                          # segment offset -> why an instruction is written as bytes
         s.decode()
 
+    def note(s, what): print('note: ' + what, file=sys.stderr)
+
+    def length(s, b, p):
+        """the bytes of the instruction at p of the assembled b"""
+        return next(iter(Decoder(16, b[p:], ip=0))).len
+
     def b(s, o, n=1): return exe[s.segbase + o:s.segbase + o + n]
 
     # ---------- decoding and classification
@@ -277,16 +286,18 @@ class Gen:
             s.decode_from(starts)
         s.offtables = {st: ws for st, ws in s.offtables.items() if all(w == 0 or w in s.ins for w in ws)}
         # JUMPS (plan mode): a forward short jcc followed by exactly three NOPs, in 8086 code
-        if s.plan:
-            for o, i in s.ins.items():
-                t = s.branch_target(i)
-                if t is not None and t > o and i.len == 2 and 0x70 <= s.b(o)[0] <= 0x7F \
-                        and s.b(o + 2, 4) [:3] == b'\x90\x90\x90' and s.b(o + 5) != b'\x90':
-                    s.jumps = True; break
+        if s.plan: s.jumps = s.with_jumps()
         # instruction coverage
         s.covered = {}
         for o, i in s.ins.items():
             for k in range(o, o + i.len): s.covered[k] = o
+
+    def with_jumps(s):
+        for o, i in s.ins.items():
+            t = s.branch_target(i)
+            if t is not None and t > o and i.len == 2 and 0x70 <= s.b(o)[0] <= 0x7F \
+                    and s.b(o + 2, 4) [:3] == b'\x90\x90\x90' and s.b(o + 5) != b'\x90': return True
+        return False
 
     def decode_from(s, starts):
         s.ins = {}
@@ -409,9 +420,9 @@ class Gen:
                       else '_' + r[0]) for o, r in procs.items()}
         for o, r in procs.items():
             if s.pname[o] != '_' + r[0]:
-                print(f'note: +{o:X} is {s.pname[o]} in symbols.tsv, {r[0]} in the table', file=sys.stderr)
+                s.note(f'+{o:X} is {s.pname[o]} in symbols.tsv, {r[0]} in the table')
             if len(s.pname[o]) > 33:
-                print(f'note: {s.pname[o]} is longer than match.py looks up (32 characters)', file=sys.stderr)
+                s.note(f'{s.pname[o]} is longer than match.py looks up (32 characters)')
         # labels: branch targets and cs: data references inside the segment
         cpu = s.cpu(); s.cpuname = cpu
         s.special = s.find_special()
@@ -869,8 +880,7 @@ def compare(g, obj, mask):
             if any(not mask[p + k] and got[k] != want[k] for k in range(min(n, len(got)))):
                 bad[o] = 'data'; g.evidence[o] = (want.hex(), bytes(got).hex())
             p += n; continue
-        i = next(iter(Decoder(16, obj[p:], ip=0)))
-        L = i.len
+        L = g.length(obj, p)
         ori = g.ins.get(o)
         isjump = ori is not None and g.branch_target(ori) is not None and ori.mnemonic != Mnemonic.CALL
         iscall = ori is not None and g.branch_target(ori) is not None and ori.mnemonic == Mnemonic.CALL
@@ -882,8 +892,9 @@ def compare(g, obj, mask):
         else:
             # merged push cs; call: TASM writes it as one item
             if n > L and obj[p] == 0x0E:
-                j = next(iter(Decoder(16, obj[p + 1:], ip=0))); L = 1 + j.len
+                L = 1 + g.length(obj, p + 1)
                 if n > L and obj[p + L] == 0x90: L += 1
+                if g.settles and L == n and obj[p + 1] == want[1] == 0xE8: p += L; continue
             got = obj[p:p + L]
             if L != n or any(not mask[p + k] and got[k] != want[k] for k in range(L)):
                 bad[o] = 'bytes'; g.evidence.setdefault(o, (want.hex(), bytes(got).hex()))
@@ -891,9 +902,14 @@ def compare(g, obj, mask):
     return bad
 
 
+def mend(g, o, why):
+    """how the item at o, which assembled to other bytes, is written the next time"""
+    g.fix[o] = {'longer': 'short', 'shorter': 'nearbytes'}.get(why, 'db') if g.fix.get(o) is None else 'db'
+
+
 def main():
     global PLAN
-    a = config.pop_config(sys.argv[1:])[1]
+    path, a = config.pop_config(sys.argv[1:]); setup(config.load(path))
     if '--plan' in a:
         import json
         PLAN = json.load(open(a[a.index('--plan') + 1]))
@@ -924,12 +940,7 @@ def main():
             bad = compare(g, obj, mask)
             print(f'round {rnd}: {len(bad)} items differ', file=sys.stderr)
             if not bad: break
-            for o, why in bad.items():
-                cur = g.fix.get(o)
-                if why == 'longer' and cur is None: g.fix[o] = 'short'
-                elif why == 'shorter' and cur is None: g.fix[o] = 'nearbytes'
-                elif why in ('bytes', 'data') and o in g.ins: g.fix[o] = 'db'
-                else: g.fix[o] = 'db'
+            for o, why in bad.items(): mend(g, o, why)
             text = g.run()
     sys.stdout.write(text)
     if '--items' in a:
