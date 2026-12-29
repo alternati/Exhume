@@ -15,7 +15,7 @@ The control changes one thing at a time in the C of a file that is right (a cons
 type, an initial value), links again, and wants to see the difference from the EXE linked without the change."""
 import glob, json, os, re, shutil, struct
 import ovlflat
-import exediff, exeobj, fixups as omffix, linkparts, objwrite, rebuild
+import exediff, exeobj, fixups as omffix, fpu, linkparts, objwrite, rebuild
 from context_omf import make_record
 
 W = lambda b, a: struct.unpack_from('<H', b, a)[0]
@@ -43,6 +43,14 @@ def copied(P, m, wanted):
     lost = unrelocated(P, m.start, m.end, omffix.fixups(b))
     if lost: b = P.module_object(m, code + [exeobj.Ref(at, v, 'seg', 'seg', True, 'relocated', None, at, loc=2) for at, v in lost], [r for r in P.dref if m.data[0] <= r.at - P.dg < m.data[1]], P.new, linkparts.order(P, m), linkparts.rows(P, m), stub=True)
     return named(P, m, b, wanted)
+
+
+def copied_somehow(P, m, wanted, M):
+    """copied(), or where something in the file is not understood, its bytes with the words that the EXE relocates and nothing else"""
+    try: return copied(P, m, wanted)
+    except Exception as x:
+        M.numbers.setdefault(m.name, f'its object can not be made with its names ({type(x).__name__}: {x})'); ref = lambda at, v: exeobj.Ref(at, v, 'seg', 'seg', True, 'relocated', None, at, loc=2)
+        return named(P, m, P.module_object(m, [ref(at, v) for at, v in sorted(P.rel.items()) if m.start <= at < m.end], [], P.new, linkparts.order(P, m), linkparts.rows(P, m), stub=True), wanted)
 
 
 def named(P, m, b, wanted):
@@ -133,10 +141,107 @@ def hand_names(P, hand, wanted, rec):
     if P.far_code and 'handmade' in P.rules: wanted.update({seg(v): (v, 0) for m in P.mods if m.name in rec for at, v in unrelocated(P, m.start, m.end, omffix.fixups(rec[m.name])) if v and v != P.r.dgroup})
 
 
+class Mends:
+    """what TLINK could not do with one file, or one name, of the program, and what is given to it instead, so that the others are linked all the same.
+    Every such thing is counted, and says what TLINK said: the link has less of the program's sources with it, or an address as a number. They stay for the
+    links that follow, and in the file mended.json of the output for the next step
+
+    copies    {file: why}: its C, though right, is not linked: the EXE's bytes are
+    numbers   {object: why}: the copy's words that the EXE does not relocate are the EXE's numbers, and no longer names
+    names     {name: [paragraph, offset, why]}: given as a number; one with no place known is 0:0
+    twice     [[object, name, why]]: of two objects that define a name, the one that does not have its place in the EXE, or the second, is without it"""
+    KINDS = 'copies', 'numbers', 'names', 'twice'; ROUNDS = 12; rounds = 0
+    def __init__(s, path): s.path = path; d = json.load(open(path)) if os.path.exists(path) else {}; [setattr(s, k, d.get(k, [] if k == 'twice' else {})) for k in s.KINDS]
+    def count(s): return sum(len(getattr(s, k)) for k in s.KINDS)
+
+    def save(s):
+        if s.count(): json.dump({k: getattr(s, k) for k in s.KINDS}, open(s.path, 'w'), indent=1)
+
+    def say(s):
+        return [f'{n}: {w}: its C is not linked, a copy of its bytes is' for n, w in s.copies.items()] + [f"{n}: {w}: the copy has the EXE's numbers in the place of names" for n, w in s.numbers.items()] + \
+            [f'{n}: {w}: ' + (f'given as the number {p:04X}:{o:04X}' if p or o else 'nothing says where it is, and it is given as 0') for n, (p, o, w) in s.names.items()] + [f'{o}: {w}: it is linked without that name' for o, n, w in s.twice]
+
+    def learn(s, P, rows, errs):
+        """something else to give for what the errors of a link name; False: there is nothing more to try, or it is of an object from the assembler, which
+        objasm.program takes out by itself"""
+        kind = {r[0].upper(): (r[0], r[1]) for r in rows}; was = s.count()
+        for e in errs:
+            m = re.search(r'Undefined symbol (\S+) in module (\S+)', e); t = re.search(r'(\S+) defined in module (\S+) is duplicated in module (\S+)', e); f = re.search(r'in module (\S+)', e)
+            name = m[1] if m else t[1] if t else None; second = t and (t[2] if owner(P, name) == kind.get(t[3].upper(), (None,))[0] is not None else t[3]); at = kind.get((m[2] if m else second if t else f[1] if f else '').upper()); why = re.sub(r'^\s*(Error|Warning|Fatal): ', '', e).strip()
+            if at and at[1] == 'assembled': continue
+            if m:
+                a = place_of(P, m[1])
+                if a is None and at and at[1] == 'C': s.copies.setdefault(at[0], why)
+                else: s.names.setdefault(m[1], [*(a or (0, 0)), why])
+            elif t:
+                # (of a file's C the names are the file's own: the other one's are taken)
+                if at and at[1] == 'C': s.copies.setdefault(at[0], why)
+                elif at and not any(x[:2] == [at[0], name] for x in s.twice): s.twice.append([at[0], name, why])
+            elif at and at[1] == 'C': s.copies.setdefault(at[0], why)
+            elif at: s.numbers.setdefault(at[0], why)
+        return s.count() > was
+
+    def mend(s, P, out, rows):
+        """the objects of a plan, each with its own name for the linker's messages, and with what was learnt"""
+        for st, kind, *_ in rows:
+            p = os.path.join(out, st + '.OBJ'); b = open(p, 'rb').read(); drop = {n for o, n, _ in s.twice if o == st}
+            if st in s.numbers and kind != 'assembled': b = as_numbers(P, st, b)
+            if drop: b = without(b, drop)
+            n = 3 + W(b, 1); t = st.encode(); open(p, 'wb').write(make_record(0x80, bytes([len(t)]) + t) + b[n:])
+
+
+def place_of(P, name):
+    """(paragraph, offset) of a name of the program or of its library, or None"""
+    a = P.given.get(name)
+    if a: p, o = a.split(':'); return P.r.dgroup if p == 'DS' else int(p, 16), int(o, 16)
+    m = re.fullmatch(r'_seg_([0-9A-F]{4,5})', name)
+    if m: return int(m[1], 16), 0
+    at = next((a for a, n in P.lib.items() if n == name), None)
+    if at is not None: return 0, at
+    at = next((a for a, n in P.libdata.items() if n == name), None); return None if at is None else (P.r.dgroup, at)
+
+
+def owner(P, name):
+    """the file that has the place of a name, or None"""
+    a = place_of(P, name)
+    if a is None: return None
+    x = a[0] * 16 + a[1]; d = x - P.dg; return next((m.name for m in P.mods if m.start <= x < m.end or m.data[0] <= d < m.data[1] or m.bss[0] <= d < m.bss[1]), None)
+
+
+def without(b, names):
+    """the object b without these of its publics"""
+    out = []; p = 0
+    while p < len(b):
+        n = 3 + W(b, p + 1); r = b[p:p + n]
+        if r[0] == 0x90:
+            q = 3; q = q + 2 + (2 if r[q] == 0 and r[q + 1] == 0 else 0); keep = r[3:q]
+            while q < n - 1:
+                k = r[q]; one = r[q:q + k + 4]; q += k + 4
+                if one[1:k + 1].decode('latin1') not in names: keep += one
+            r = make_record(0x90, bytes(keep))
+        out.append(r); p += n
+    return b''.join(out)
+
+
+def as_numbers(P, st, b):
+    """the object b of the plan with the EXE's own bytes wherever it has an address that the EXE does not relocate"""
+    import objasm
+    o = omffix.fixups(b); segs, body, fx = objasm.parts(o, b); code, data = objasm.layout(P, st, o); size = objwrite.SIZE
+    for k in fx:
+        lo = code[k][0] if k in code else P.dg + data[k] if k in data else None
+        if lo is None: continue
+        for a, (loc, rel, frame, target) in list(fx[k].items()):
+            # (those of the 8087's instructions are no address: the linker makes the emulator's of them)
+            if loc == 2 or target[0] == 2 and o['ext'][target[1]] in fpu.NAMES: continue
+            body[k][a:a + 2] = P.image[lo + a:lo + a + 2]; del fx[k][a]
+            if loc == 3: body[k][a + 2:a + 4] = b'\0\0'; fx[k][a + 2] = 2, rel, frame, target
+    return objasm.write(o, b, objasm.full(segs, body), fx, o['ext'][1:], [(k, a) for k, a in objasm.order(o)])
+
+
 def plan(P, files, out, replace={}, unnamed=0):
     """writes the objects into out; [(stem, kind, bytes of code, bytes of data)] in the link's order.
     replace: {module: an object to use for its C's}"""
-    right = {e['name'] for e in files if e['exe'] == 'equal'}; objs = {m.name: replace.get(m.name) or open(os.path.join(P.out, 'files', m.name + '.OBJ'), 'rb').read() for m in P.mods if m.name in right}
+    M = P.mends = getattr(P, 'mends', None) or Mends(os.path.join(P.out, 'mended.json')); right = {e['name'] for e in files if e['exe'] == 'equal' and e['name'] not in M.copies}; objs = {m.name: replace.get(m.name) or open(os.path.join(P.out, 'files', m.name + '.OBJ'), 'rb').read() for m in P.mods if m.name in right}
     addr = {}
     for n, a in P.given.items(): p, o = a.split(':'); addr[n] = ('DS' if p == 'DS' else int(p, 16), int(o, 16))
     rec = {m.name: open(os.path.join(P.out, 'objects', m.name + '.OBJ'), 'rb').read() for m in P.mods if m.name not in right}
@@ -182,7 +287,7 @@ def plan(P, files, out, replace={}, unnamed=0):
         if not P.far_code: gap(prev, m.start)
         elif k == ahead: gap(prev, first)
         handmade(m.start)
-        b = named(P, m, objs[m.name], wanted) if m.name in objs else copied(P, m, wanted)
+        b = named(P, m, objs[m.name], wanted) if m.name in objs else copied_somehow(P, m, wanted, M)
         if m.name in objs and getattr(P, 'flat', None) and 'stuborder' in P.rules:
             x = stub_order(P, m, b)
             if x and x != b: P.unlisted += len(omffix.fixups(b)['pubs']) - len(omffix.fixups(x)['pubs']); b = x; P.reordered.append(m.name)
@@ -212,6 +317,7 @@ def plan(P, files, out, replace={}, unnamed=0):
     # copied bytes do not say every name the original object asked the library for (`main` with parameters asks
     # for the arguments' set-up): each of its modules in the EXE is asked for
     ask = sorted({n for what, o in ((v[1], v[3]) for a, v in P.libmods.items() if a) for n in sorted(o['pubs'])[:1] if '@' not in n[:1]} | set(P.only_data)) if len(right) < len(P.mods) else []
+    base += [(n, p, o) for n, (p, o, _) in M.names.items() if n not in {x[0] for x in base} | have]; M.mend(P, out, rows)
     if base or ask: open(os.path.join(out, 'NAMES.OBJ'), 'wb').write(names_object(base, ask)); rows.append(('NAMES', 'names', 0, 0))
     return rows, left
 
@@ -264,7 +370,15 @@ def places(was, now):
 
 
 def link(P, files, where, replace={}, unnamed=0):
-    """(the comparison, the plan) of one link in directory `where`; the comparison None, with the errors, if it failed"""
+    """(the comparison, the plan, names given as numbers, errors) of one link in directory `where`; the comparison None, with the errors, if it failed. What TLINK
+    says of one file or one name is mended there (Mends), and the rest is linked"""
+    while True:
+        got = _link(P, files, where, replace, unnamed); M = getattr(P, 'mends', None)
+        if got[0] is not None or M is None or M.rounds >= M.ROUNDS or not M.learn(P, got[1], got[3]): return got
+        M.rounds += 1; M.save()
+
+
+def _link(P, files, where, replace={}, unnamed=0):
     # the overlaid files are not in the image: with only the root's the link can not give the EXE, and none is claimed
     if getattr(P, 'ovl', None) and not P.flat: return None, [], [], [f'not linked: the EXE has {len(P.ovl)} overlays, whose files the stage does not have; each file of the root is compared with its own bytes']
     shutil.rmtree(where, ignore_errors=True); os.makedirs(where); rows, left = plan(P, files, where, replace, unnamed)
@@ -275,7 +389,7 @@ def link(P, files, where, replace={}, unnamed=0):
     rc, errs = P.r.tlink(objs, os.path.join(where, 'run'), name, libraries(P), linkparts.options(P), over); exe = os.path.join(where, 'run', name + '.EXE')
     if errs or not os.path.exists(exe): return None, rows, left, errs or [f'TLINK gave no EXE (exit {rc})']
     P.unnamed = unnamed; more = 0 if unnamed or P.flat else linkparts.lost(P, exe[:-3] + 'MAP')
-    if more: return link(P, files, where, replace, more)
+    if more: return _link(P, files, where, replace, more)
     if P.flat:
         # the EXE as it is, block and all, is what the link has to give; where they differ is read in the two laid out alike
         got = open(exe, 'rb').read(); fl = ovlflat.flat(got, P.flat['before'], P.flat['at']); c = compare(P, fl[0], rows) if fl else dict(equal=False, differ={'the link has no overlays': 1}, header=[], behind=0, relocations='not compared', image=len(P.cfg.exe), linked=0)

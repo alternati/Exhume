@@ -647,18 +647,24 @@ def assemble(cfg, where, jobs):
     return {n: read(n) for n in jobs}
 
 
+def told(x):
+    """why there is no source of one object: what cannot be written, or what in this program was not foreseen. The others have theirs all the same"""
+    return str(x) if isinstance(x, Unwritten) else f'{type(x).__name__}: {x}'
+
+
 def sources(units, run, rounds=9):
     """assembles each Source until it says what its copy does: {stem: (text, object or None, why not, rounds)}. run: {stem: text} -> {stem: (log, object)}"""
     out = {}; todo = {}
     def again(u, n):
         try: t = u.text(); todo[u.stem] = u, t, n
-        except Unwritten as x: out[u.stem] = '', None, str(x), n
+        except Exception as x: out[u.stem] = '', None, told(x), n
     for u in units: again(u, 1)
     while todo:
         now, todo = todo, {}; got = run({n: t for n, (_, t, _) in now.items()})
         for n, (u, t, k) in now.items():
             log, b = got[n]
-            why = u.judge(log, b)
+            try: why = u.judge(log, b)
+            except Exception as x: why = told(x)
             if why is None and k < rounds: again(u, k + 1)
             else: out[n] = t, u.made if why == '' else None, why if why is not None else f'not settled in {rounds} rounds', k
     return out
@@ -767,7 +773,7 @@ def program(P, files, d, replace, exact, run, C={}):
                     if not no: break
                     fns = [f for f in fns if f.name not in no]
                 by[st] = u; units.append(u)
-            except Unwritten as x: out[st] = '', None, str(x), 0; by.pop(st, None)
+            except Exception as x: out[st] = '', None, told(x), 0; by.pop(st, None)
         got = sources(units, asm); out.update(got)
         for u in units:
             b = got[u.stem][1]; like = P.source.copies[u.stem]; objs.pop(u.stem, None); laid.discard(u.stem)

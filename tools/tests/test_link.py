@@ -5,7 +5,7 @@ that link. As test_exeobj.py, it needs Turbo C++ 1.01 and a DOS to link in.
 
     .venv/bin/python -m unittest tools.tests.test_link
 """
-import concurrent.futures as cf, os, re, shutil, subprocess, sys, tempfile, unittest
+import concurrent.futures as cf, json, os, re, shutil, subprocess, sys, tempfile, unittest
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOLS = os.path.dirname(HERE); sys.path[:0] = [HERE, TOOLS]
 from test_exeobj import missing, TC
 
@@ -108,6 +108,35 @@ class Link(unittest.TestCase):
         v = judged(f'extern char {more}[];', f'(int (*)(int)){more}'); self.assertEqual(v.file, 'differs'); self.assertTrue(v.functions['_main'], v)
         # a place before a variable is no such thing: what the bytes hold is added in 16 bits
         k = next(m for m in P.mods if P.fns[-1] in m.fns); p = wholefile.Placed(P, k, open(os.path.join(P.out, 'objects', k.name + '.OBJ'), 'rb').read()); self.assertEqual(p.resolve(p.code, False)[2], [])
+
+    def test_mended(self):
+        """what the linker cannot do with one file or one name is given to it otherwise, counted, and the rest is linked"""
+        import exeobj, relink, fixups, objasm, objwrite
+        from unittest import mock
+        d = self.temp(); make(d, 's', PROGRAMS['startup'][1]); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write(); a, m = P.mods[:2]; os.makedirs(os.path.join(P.out, 'files')); was = relink.copied
+        def changed(b, name):
+            o = fixups.fixups(b); segs, body, fx = objasm.parts(o, b); return objasm.write(o, b, objasm.full(segs, body), fx, [name if n == o['ext'][1] else n for n in o['ext'][1:]], objasm.order(o))
+        def linked(right=(), **k):
+            P.mends = None; p = os.path.join(P.out, 'mended.json'); os.path.exists(p) and os.unlink(p)
+            with mock.patch.object(relink, 'copied', k.get('copied', was)): c, rows, left, errs = relink.link(P, [dict(name=q.name, exe='equal' if q.name in right else 'differs') for q in P.mods], os.path.join(d, 'link'))
+            self.assertIsNotNone(c, errs); again = json.load(open(p)) if os.path.exists(p) else {}; return c, P.mends, again
+        c, M, again = linked(); self.assertTrue(c['equal']); self.assertEqual((M.count(), again), (0, {}))
+        # the C of a file names what is nowhere: its bytes are copied, and the EXE is the same
+        open(os.path.join(P.out, 'files', a.name + '.OBJ'), 'wb').write(changed(open(os.path.join(P.out, 'objects', a.name + '.OBJ'), 'rb').read(), '_nowhere'))
+        c, M, again = linked([a.name]); self.assertTrue(c['equal']); self.assertEqual(list(M.copies), [a.name]); self.assertIn('_nowhere', M.say()[0]); self.assertEqual(list(again['copies']), [a.name])
+        # a copy does: the name is a number, and only what has it can differ
+        c, M, _ = linked(copied=lambda P, q, w: changed(was(P, q, w), '_nowhere') if q is a else was(P, q, w)); self.assertEqual(list(M.names), ['_nowhere']); self.assertLessEqual(c['differ'].keys(), {a.name})
+        # two objects define a name
+        n = m.fns[0].name.encode(); two = objwrite.make_record(0x90, bytes([0, 1, len(n)]) + n + b'\0\0\0')
+        c, M, _ = linked(copied=lambda P, q, w: was(P, q, w)[:-5] + two + was(P, q, w)[-5:] if q is a else was(P, q, w)); self.assertTrue(c['equal'], c); self.assertEqual([x[1] for x in M.twice], [n.decode()])
+        # an object that can not be made with its names
+        def fails(P, q, w):
+            if q is a: raise KeyError('not foreseen')
+            return was(P, q, w)
+        c, M, _ = linked(copied=fails); self.assertIn(a.name, M.numbers); self.assertLessEqual(c['differ'].keys(), {a.name})
+        # and the EXE's numbers in the place of every name, in every copy
+        with mock.patch.object(relink.Mends, 'learn', lambda *a: False):
+            P.mends = relink.Mends(os.path.join(d, 'none')); P.mends.numbers = {q.name: 'forced' for q in P.mods}; self.assertTrue(relink.link(P, [dict(name=q.name, exe='differs') for q in P.mods], os.path.join(d, 'link'))[0]['equal'])
 
     def test_control(self):
         """a change that lies at a byte which differed already, and one that makes the link less different"""
