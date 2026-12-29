@@ -8,7 +8,7 @@
 
 Then the same for whole files: the decompiler writes each file, `tools/wholefile.py` judges it against the EXE, `tools/objasm.py` writes everything else as assembler, and `tools/relink.py` links the program again from both.
 
-No model is called, and the same inputs give the same C, the same tables and the same EXE. The compiled objects differ in a date: Turbo C++ writes in each one when its source and headers were last changed, and the stage has just written them.
+No model is called, and the same inputs give the same C, the same tables and the same EXE. The compiled objects differ in a date: Turbo C++ writes in each one when its source and headers were last changed, TASM when its source was, and the stage has just written them.
 
     python3 tools/exe2c.py --config exhume.toml                   every step
     python3 tools/exe2c.py --config exhume.toml decompile judge   some of them
