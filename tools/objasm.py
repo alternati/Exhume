@@ -10,6 +10,9 @@ as data directives, each with the reason beside it; and an address by its name w
 - the object that TASM gives is compared with the copy, in all that the linker sees (effect()): only one that says the
   same is linked in its place. A source that does not come to that is kept, with why, and the bytes are copied as before.
 
+A function that is right in a file that is not comes from its C (compiled()): the source has room for it, and the compiler's bytes and
+fixups are put into the assembled object (fill()), with each address as the program has it.
+
 The copies know fewer addresses than codemap.py finds in the code: a near call from a piece between two files is a number there.
 More gives them those names first, so that they are in the source too.
 
@@ -18,7 +21,7 @@ table shows another, the object is laid out again with its fixups in that order 
 no directive of TASM 2.0 says: the linker's comment for an overlaid file, and the location of a function's offset in one."""
 import bisect, copy, json, os, re, shutil, struct
 from collections import defaultdict
-import asmgen, build, codemap, fixups as omffix, linkparts, objwrite
+import asmgen, build, codemap, fixups as omffix, linkparts, objwrite, wholefile
 from context_omf import make_record
 from omf import records, idx, lidata
 from iced_x86 import Decoder, FlowControl, Formatter, FormatterSyntax, MemorySizeOptions, Mnemonic, OpKind, Register
@@ -135,6 +138,100 @@ def lay(b, like):
     return write({**r}, like, segs, out, ext, order(r))
 
 
+def full(segs, body):
+    """the segments that parts() gave with the bytes of `body`"""
+    size = lambda x: x if isinstance(x, int) else getattr(x, 'length', None) or len(x)
+    return [(al, n, c, x if not body[k] else objwrite.Short(bytes(body[k]), size(x)) if len(body[k]) < size(x) else bytes(body[k])) for k, (al, n, c, x) in enumerate(segs, 1)]
+
+
+def fill(b, like, spans):
+    """the object b with what the object `like`, of the same segments, has in the spans [(segment, from, to)]: bytes and fixups"""
+    o = omffix.fixups(b); r = omffix.fixups(like); segs, body, fx = parts(o, b); _, new, more = parts(r, like); ext = o['ext'][1:]; group = {g[0]: n for n, g in enumerate(o['groups']) if g}
+    def mine(x):
+        m, i = x
+        if m == 1: return 1, group[r['groups'][i][0]]
+        if m != 2: return x
+        if r['ext'][i] not in ext: ext.append(r['ext'][i])
+        return 2, ext.index(r['ext'][i]) + 1
+    for k, lo, hi in spans:
+        body[k] += bytes(max(0, hi - len(body[k]))); body[k][lo:hi] = new[k][lo:hi]
+        for a in [a for a in fx[k] if lo <= a < hi]: del fx[k][a]
+        for a, (loc, rel, frame, target) in more[k].items():
+            if lo <= a < hi: fx[k][a] = loc, rel, mine(frame), mine(target)
+    return write(o, b, full(segs, body), fx, ext, order(r))
+
+
+def compiled(P, m, ref, objb, named, right, proved=True):
+    """(the object `ref` of the module m, which has the EXE's bytes, with the functions `right` as the compiler made them in objb, the
+    object of the file's C; [(segment, from, to, function)] of them). named: as wholefile.Placed's. The compiler has the functions, and the
+    strings, at the places that a file without the wrong ones gives them: an address is one of the program here. A function that says
+    anything else than the EXE there is left out, but for a control (proved=False), which wants to see what a change makes"""
+    x = wholefile.Placed(P, m, objb, named); y = wholefile.Placed(P, m, ref); o = omffix.fixups(ref); near = in_dgroup(P, o)
+    if x.code is None or y.code is None: return ref, []
+    code = x.calls(x.o['data'][x.code]); at = {n: a for a, n in x.pubs.get(x.code, ())}; seg = {x.code: y.code, x.data: y.data, x.bss: y.bss}; own(o); pubs = o['pubs']
+    def place(v):
+        """(the segment of the module, how far in it) of an address from DGROUP"""
+        for k, (lo, hi) in ((y.data, m.data), (y.bss, m.bss), (y.code, (m.start - P.dg, m.end - P.dg))):
+            if k and lo <= v < hi: return k, v - lo
+        raise Unwritten('an address outside the file')
+    def words(f, here):
+        """(target, held) in the terms of ref; ext: a name"""
+        k, i = f['target']; v = held(x.o, f)
+        if k == 2:
+            n = x.o['ext'][i]
+            if n in pubs: j, a = pubs[n]; return (0, j), v + a
+            if wholefile.PLACE.match(n): j, a = place(x.address(n)); return (0, j), v + a
+            return (2, n), v
+        if k == 1: return (1, x.o['groups'][i][0]), v
+        if f['loc'] == 2: return (0, seg[i]), v
+        if i == x.data and (not x.pubs.get(x.data) or x.literal(v)):
+            e = W(P.image, here); e = P.virtual(x.data_para, e) if P.huge else e
+            if not x.same_text(v, e): raise Unwritten('another text')
+            j, a = place(e); return (0, j), a
+        n, d = x.owner(i, v); a = x.address(n) if n else None
+        if a is None: raise Unwritten('a place that has no name')
+        j, a = place(a); return (0, j), a + d
+    def put(fns):
+        segs, body, fx = parts(o, ref); ext = o['ext'][1:]; groups = {g[0]: n for n, g in enumerate(o['groups']) if g}; spans = []; k = y.code
+        def E(t):
+            if t[0] != 2: return (1, groups[t[1]]) if t[0] == 1 else t
+            if t[1] not in ext: ext.append(t[1])
+            return 2, ext.index(t[1]) + 1
+        for f in fns:
+            a = at.get(f.name); n = f.end - f.start; lo = f.start - m.start; new = {}
+            if a is None or min([z for z in at.values() if z > a], default=len(code)) != a + n: continue
+            b = bytearray(code[a:a + n])
+            try:
+                for q in x.o['fixups']:
+                    if q['seg'] != x.code or not a <= q['off'] < a + n: continue
+                    z = q['off'] - a; w, v = words(q, f.start + z); fm, fi = q['frame']
+                    # (a call to a function further on in the file, which the compiler leaves to the linker: the distance is known here)
+                    if not q['rel'] and q['loc'] == 1 and w == (0, k): struct.pack_into('<H', b, z, v - lo - z - 2 & 0xFFFF); continue
+                    frame = (0, seg[fi]) if fm == 0 else E((1, x.o['groups'][fi][0])) if fm == 1 else E((2, x.o['ext'][fi])) if fm == 2 else (fm, fi)
+                    new[lo + z] = q['loc'], q['rel'], frame, E(w)
+                    if q['loc'] in (1, 3, 5): struct.pack_into('<H', b, z, v & 0xFFFF)
+            except (Unwritten, KeyError): continue
+            for z in [z for z in fx[k] if lo <= z < lo + n]: del fx[k][z]
+            fx[k].update(new); body[k][lo:lo + n] = b; spans.append((k, lo, lo + n, f.name))
+        try: return write(o, ref, full(segs, body), fx, ext, order(o)), spans
+        except Exception: return None, spans
+    fns = sorted(right, key=lambda f: f.start); want = effect(ref, near)
+    for _ in range(2):
+        b, spans = put(fns)
+        if b is None or not spans: return ref, []
+        if not proved: return b, spans
+        got = effect(b, near); bad = {(q[0], q[1]) for q in want['fixups'] ^ got['fixups']} | {(k, z) for k in want['data'] for z, (p, q) in enumerate(zip(want['data'][k], got['data'][k])) if p != q}
+        if not bad and not unlike(want, got): return b, spans
+        lost = {n for k, lo, hi, n in spans if any(k == q and lo <= z < hi for q, z in bad)}; fns = [f for f in fns if f.name not in lost and any(s[3] == f.name for s in spans)]
+        if not lost: break
+    return ref, []
+
+
+def in_dgroup(P, o):
+    """the names that lie in DGROUP, for effect()"""
+    return set() if P.huge or not any(g and g[0] == 'DGROUP' for g in o['groups']) else {n for n, a in P.given.items() if a[:3] == 'DS:'} | set(P.libdata.values())
+
+
 # ---------------------------------------------------------------- the names that the search for code found
 class More:
     """what the copies are given besides their own fixups: {place in the image: (kind, name or None, the place it is or its offset in DGROUP)}"""
@@ -193,8 +290,7 @@ class More:
                 if size == 4: body[k][x + 2:x + 4] = b'\0\0'
                 done += 1
         if not done: return b
-        full = [(al, n, c, objwrite.Short(bytes(body[k]), x.length) if isinstance(x, objwrite.Short) else bytes(body[k]) if not isinstance(x, int) else x) for k, (al, n, c, x) in enumerate(segs, 1)]
-        return write(o, b, full, fx, ext, order(o))
+        return write(o, b, full(segs, body), fx, ext, order(o))
 
     def keys(s, lo, hi):
         if not hasattr(s, '_k'): s._k = sorted(s.rows)
@@ -212,11 +308,12 @@ class Segment(asmgen.Gen):
         s.jumps = False; s.fix = {}; s.evidence = {}; s.dbwhy = {}; s.covered = {}; s.names = {}; s.cur = 0; s.keep_db = True; s.also = {}
         s.F = {lo - s.segbase + a: f for (q, a), f in source.fx.items() if q == k}; s.ins = {}
         for a, m in s.cm.ins.items():
-            if lo <= a < lo + n:
+            if lo <= a < lo + n and not source.compiled(k, a - lo):
                 s.ins[a - s.segbase] = s.cm.dec(a + codemap.waits(P.image, a, P.fp.get(a)), s.segbase)
         s.jumps = s.with_jumps(); s.size_of = {a: s.cm.ins[a + s.segbase] for a in s.ins}
-        s.functions = sorted(a - s.at + s.lo for a in P.at if s.at <= a < s.at + n and a - s.segbase in s.ins)
-        s.sort = sorted(s.ins); s.why = [(a - s.segbase, e - s.segbase, w) for a, e, w in s.cm.data if lo <= a < lo + n]; s._w = [x[0] for x in s.why]
+        s.room = {a + s.lo: b + s.lo for q, a, b, _ in source.C if q == k}; s.functions = sorted(a - s.at + s.lo for a in P.at if s.at <= a < s.at + n and (a - s.segbase in s.ins or a - s.segbase in s.room))
+        s.returns = {a: 'far' if P.image[P.at[a + s.segbase].code[-1][0].ip] in (0xCA, 0xCB) else 'near' for a in s.room if a + s.segbase in P.at}
+        s.sort = sorted(s.ins); s.why = [(a - s.segbase, e - s.segbase, w) for a, e, w in s.cm.data if lo <= a < lo + n and not source.compiled(k, a - lo)]; s._w = [x[0] for x in s.why]
 
     def b(s, o, n=1): return s.P.image[s.segbase + o:s.segbase + o + n]
     def note(s, what): pass
@@ -247,7 +344,7 @@ class Segment(asmgen.Gen):
         i = s.ins[o]; n = s.size_of[o]; s.cur = o
         for x in s.also.get(o, ()): body.append(f'{x}:')
         a = o + s.segbase; how = s.cm.how.get(a)
-        if a in s.cm.matched: body.append(f'; (the C of this function is right, in files/{s.src.stem}.C; that of its file as a whole is not)')
+        if a in s.cm.matched: body.append(f'; (the C of this function is right, in files/{s.src.stem}.C, and does not fit into this object)')
         if how != s.last_how:
             if how == 'likely': body.append('; code, likely: ' + WHY['likely'])
             elif s.last_how == 'likely': body.append('; code')
@@ -304,6 +401,8 @@ class Segment(asmgen.Gen):
         return '\n'.join(f'        {x:<40}; {t} {note if s.dbwhy.get(o) != "encoding" else ""}'.rstrip() if k == 0 else '        ' + x for k, x in enumerate(out))
 
     def emit_data(s, o, body):
+        if o in s.room:
+            n = s.room[o] - o; body += [f'; from its C, in files/{s.src.stem}.C', f'        db      {hx(n)} dup (?)']; s.last_why = None; s.items.append(('room', o, n, s.line0)); return n
         j = bisect.bisect_right(s._w, o) - 1; e, why = s.why[j][1:]; end = o + 1
         for x in s.also.get(o, ()): body.append(f'{x} label byte')
         while end < min(e, s.hi) and end not in s.labels: end += 1
@@ -317,22 +416,31 @@ class Segment(asmgen.Gen):
 
 class Source:
     """the assembler of one object"""
-    def __init__(s, P, cm, stem, b, place, data={}):
-        s.P = P; s.cm = cm; s.stem = stem; s.b = b; s.o = omffix.fixups(b); s.end = extent(b); s.wanted = {}; s.data_at = data
+    def __init__(s, P, cm, stem, b, place, data={}, C=()):
+        """C: compiled()'s spans, for which the source leaves room"""
+        s.P = P; s.cm = cm; s.stem = stem; s.b = b; s.C = list(C); s.made = None; s.o = omffix.fixups(b); s.end = extent(b); s.wanted = {}; s.data_at = data
         own(s.o)
-        s.near = set() if P.huge or not any(g and g[0] == 'DGROUP' for g in s.o['groups']) else {n for n, a in P.given.items() if a[:3] == 'DS:'} | set(P.libdata.values())
-        s.fx = {(f['seg'], f['off']): f for f in s.o['fixups']}; s.kind = {}; s.publics = defaultdict(lambda: defaultdict(list))
+        s.near = in_dgroup(P, s.o)
+        s.fixups = [f for f in s.o['fixups'] if not s.compiled(f['seg'], f['off'])]; s.fx = {(f['seg'], f['off']): f for f in s.fixups}; s.kind = {}; s.publics = defaultdict(lambda: defaultdict(list))
         for n, (k, a) in s.o['pubs'].items(): s.publics[k][a].append(n)
         s.group = {k: g[0] for g in s.o['groups'] if g for k in g[1]}; s.data_segment = s.o['groups'][1][0] if len(s.o['groups']) > 1 else next((g[0] for g in s.o['segs'] if g and g[1] == 'DATA'), None)
         s.many = sum(k in place for k in range(len(s.o['segs']))) > 1; s.gens = {k: Segment(s, k, *place[k]) for k in sorted(place)}
-        s.emulated = any(s.fpu(f) for f in s.o['fixups'])
-        for f in s.o['fixups']:
+        s.emulated = any(s.fpu(f) for f in s.fixups)
+        for f in s.fixups:
             m, i = f['target']
             if m == 2 and not s.fpu(f): s.declare(s.o['ext'][i], f)
             elif m == 0 and f['loc'] != 2: s.local(i, f['held'])
         for k, g in s.gens.items():
             for a, L in s.publics[k].items(): g.names[a + g.lo] = L[0]; g.also[a + g.lo] = L[1:]
             for a, n in s.wanted.get(k, {}).items(): g.names.setdefault(a + g.lo, n)
+
+    def compiled(s, k, a, inside=False):
+        """does the place a of segment k lie in a function that comes from its C"""
+        return any(k == q and lo + inside <= a < hi for q, lo, hi, _ in s.C)
+
+    def clash(s):
+        """the functions from C into which something of the assembler points"""
+        L = [(k, a) for D in (s.publics, s.wanted) for k, v in D.items() for a in v]; return {n for q, lo, hi, n in s.C if any(k == q and lo < a < hi for k, a in L)}
 
     def fpu(s, f): m, i = f['target']; return m == 2 and re.fullmatch(r'F[IJ][A-Z]RQQ', s.o['ext'][i]) is not None
 
@@ -454,7 +562,7 @@ class Source:
         o = s.o; s.count = defaultdict(int); s.code = defaultdict(int); G = [(k, *g) for k, g in enumerate(o['segs']) if g]; head = lambda k, n, c: f"{n:<8} segment {ALIGN[o['align'][k]]} public '{c}'"
         names = {n for _, n, _, _ in G}
         if len(names) != len(G): raise Unwritten('two segments of one name')
-        L = [f'; /* opts: /ml{" /e" if s.emulated else ""} */', f'; {s.stem}: written from the EXE by tools/objasm.py, as a first draft. An instruction stands where something shows that there is code,', '; and a data directive where nothing does, with the reason over it.', '']
+        L = [f'; /* opts: /ml{" /e" if s.emulated else ""} */', f'; {s.stem}: written from the EXE by tools/objasm.py, as a first draft. An instruction stands where something shows that there is code,', '; and a data directive where nothing does, with the reason over it.', *([f'; The room left for a function is for its C, in files/{s.stem}.C: objasm.py puts what the compiler makes of it into the object.'] if s.C else []), '']
         for k, n, c, _ in G: L += [head(k, n, c), f'{n:<8} ends']
         for g in o['groups'][1:]: L.append(f"{g[0]:<8} group   {','.join(o['segs'][k][0] for k in g[1])}")
         L += [f'        extrn   {n}:{k}' for n, (k, q) in sorted(s.kind.items()) if k != 'near'] + [f'        public  {n}' for n in sorted(o['pubs'])] + ['']
@@ -503,11 +611,13 @@ class Source:
             q = names.index(g.seg); mask = bytearray(a['segs'][q][2])
             for f in a['fixups']:
                 if f['seg'] == q: mask[f['off']:f['off'] + objwrite.SIZE[f['loc']]] = b'\1' * objwrite.SIZE[f['loc']]
-            bad = asmgen.compare(g, bytes(a['data'][q][:ends.get(q, 0)]), mask)
+            got = a['data'][q][:ends.get(q, 0)]; got = bytes(got).ljust(g.hi - g.lo, b'\0') if g.room else got
+            bad = asmgen.compare(g, bytes(got), mask)
             for o, why in bad.items():
                 if g.fix.get(o) == 'db' or o not in g.ins: return f'{g.seg} at {o:X}: {why}, and it can not be written otherwise: {g.evidence.get(o)}'
                 asmgen.mend(g, o, why); did = True
-        return None if did else unlike(effect(s.b, s.near), effect(b, s.near))
+        if did: return None
+        s.made = fill(b, s.b, [c[:3] for c in s.C]) if s.C else b; return unlike(effect(s.b, s.near), effect(s.made, s.near))
 
 
 def assembler(cfg):
@@ -541,7 +651,7 @@ def sources(units, run, rounds=9):
             log, b = got[n]
             why = u.judge(log, b)
             if why is None and k < rounds: again(u, k + 1)
-            else: out[n] = t, b if why == '' else None, why if why is not None else f'not settled in {rounds} rounds', k
+            else: out[n] = t, u.made if why == '' else None, why if why is not None else f'not settled in {rounds} rounds', k
     return out
 
 
@@ -626,32 +736,49 @@ def moved(was, now):
     return None if any(a[k] != b[k] for k in a if k != 'data') else [(k, x) for k in a['data'] for x, (p, q) in enumerate(zip(a['data'][k], b['data'][k])) if p != q]
 
 
-def program(P, files, d, replace, exact, run):
+def program(P, files, d, replace, exact, run, C={}):
     """writes into the directory d the assembler of all that the link of P would copy, and its objects, and leaves them in P.source for the link: ({object: {'linked',
     'why' not, 'rounds', 'instructions': {how shown: bytes}, 'data': {why: bytes}}}, []), or (None, the errors) when the link with copies fails already.
-    files, replace: relink.link's; exact: the places of the functions that are right in their file; run: {stem: text} -> {stem: (log, object)}, in a directory"""
+    files, replace: relink.link's; exact: the places of the functions that are right in their file; run: {stem: text} -> {stem: (log, object)}, in a directory;
+    C: {module that is not right as a whole: (the object of its C, the same without `static`, its functions that are right)}, for compiled()"""
     import relink
     work = os.path.join(d, 'work'); P.source = None; base, rows, _, errs = relink.link(P, files, os.path.join(work, 'copies'), replace)
     if base is None: shutil.rmtree(d); return None, errs
     cm = codemap.CodeMap(P, pieces(P, rows, {e['name'] for e in files if e['exe'] == 'equal'}), exact); P.source = Assembly(P, More.of(P, cm)); ref = os.path.join(work, 'named'); os.makedirs(ref)
-    relink.plan(P, files, ref, replace, P.unnamed); units = []; out = {}
-    for st, b in P.source.copies.items():
-        try: units.append(Source(P, cm, st, b, *layout(P, st, omffix.fixups(b))))
-        except Unwritten as x: out[st] = '', None, str(x), 0
-    out.update(sources(units, lambda jobs: run(os.path.join(work, 'src'), jobs))); by = {u.stem: u for u in units}; objs = {n: b for n, (_, b, _, _) in out.items() if b}; laid = set()
-    for n, b in objs.items():
-        like = P.source.copies[n]
-        if P.flat or P._table and order(omffix.fixups(b)) != order(omffix.fixups(like)): objs[n] = lay(b, like); laid.add(n)
-    # the link says whether they serve: one that makes it differ where the copies do not is left out
-    dropped = {}; P.source.objs = objs
+    relink.plan(P, files, ref, replace, P.unnamed); out = {}
+    mods = {m.name: m for m in P.mods}; by = {}; objs = {}; laid = set(); dropped = {}; asm = lambda jobs: run(os.path.join(work, 'src'), jobs)
+    def write(names, C):
+        """writes and assembles the sources of these objects, with room for the functions of C"""
+        units = []
+        for st in names:
+            b = P.source.copies[st]; at = layout(P, st, omffix.fixups(b)); fns = list(C[st][2]) if st in C else []
+            try:
+                while True:
+                    ref, spans = compiled(P, mods[st], b, *C[st][:2], fns) if fns else (b, []); u = Source(P, cm, st, ref, *at, C=spans); no = u.clash()
+                    if not no: break
+                    fns = [f for f in fns if f.name not in no]
+                by[st] = u; units.append(u)
+            except Unwritten as x: out[st] = '', None, str(x), 0; by.pop(st, None)
+        got = sources(units, asm); out.update(got)
+        for u in units:
+            b = got[u.stem][1]; like = P.source.copies[u.stem]; objs.pop(u.stem, None); laid.discard(u.stem)
+            if b and (P.flat or P._table and order(omffix.fixups(b)) != order(omffix.fixups(like))): b = lay(b, like); laid.add(u.stem)
+            if b: objs[u.stem] = b
+        again = [u.stem for u in units if u.C and u.stem not in objs]
+        if again: write(again, {})
+    write(list(P.source.copies), C)
+    # the link says whether they serve: one that makes it differ where the copies do not is written without the functions from C, and then left out
+    P.source.objs = objs
     while objs:
         c, now, _, errs = relink.link(P, files, os.path.join(work, 'linked'), replace, P.unnamed); bad = worse(P, base, c, now, errs)
         if not bad: break
+        again = [n for n in bad if by[n].C]
+        if again: write(again, {}); continue
         for n in bad: dropped[n] = ' / '.join(errs[:2]) or 'the link with it differs from the EXE where the one with the copy does not'; del objs[n]
     P.source.laid = laid & set(objs); res = {}
     for n, (t, b, why, rounds) in sorted(out.items()):
         with open(os.path.join(d, n + '.ASM'), 'w', encoding='latin1', newline='') as o: o.write(t.replace('\n', '\r\n'))
-        code, data = by[n].tally() if t else ({}, {}); res[n] = dict(linked=n in objs, why=why or dropped.get(n, ''), rounds=rounds, instructions=code, data=data)
+        code, data = by[n].tally() if t else ({}, {}); res[n] = dict(linked=n in objs, why=why or dropped.get(n, ''), rounds=rounds, C=[list(x) for x in by[n].C] if t else [], instructions=code, data=data)
     P.source.save(d); json.dump(res, open(os.path.join(d, 'assembler.json'), 'w'), indent=1)
     if os.environ.get('EXHUME_KEEP') is None: shutil.rmtree(work)
     return res, []

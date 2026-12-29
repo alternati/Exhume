@@ -43,9 +43,9 @@ In `[exe2c] out`, default `<build>/exe2c`:
 | `src/F<start>.C`, `exe2c.json` | the C and the verdict of each function |
 | `files/M<start>.C`, `files.tsv` | each file as a whole; the decompiler's verdict, the EXE's, how many of its functions, bytes of `_DATA` and places in `_BSS` are right, and the first differences |
 | `newnames.tsv` | the variables that have another name in `files/` than in `objects/` and `src/`, so that the compiler lays `_BSS` out in the EXE's order |
-| `asm/*.ASM`, `asm/*.OBJ` | TASM source for each object of the link that is not from right C, and what it assembles to: `M<start>` a file, `G<start>` code between files, `SEGMENTS` the program's segments behind the library's |
+| `asm/*.ASM`, `asm/*.OBJ` | TASM source for each object of the link that is not from right C, and what it assembles to: `M<start>` a file, `G<start>` code between files, `SEGMENTS` the program's segments behind the library's. The object has the functions that come from C, the source has room for them |
 | `asm/assembler.json`, `asm/names.json` | for each source its bytes of instructions and of data directives, by what shows them, whether the link takes it and else why not; and the names that the search for code gave to numbers in the bytes |
-| `link/`, `link.json` | the objects, TLINK's response file and map, and the EXE; whether it is the original, the bytes that differ, and in `sources` where the bytes of the image come from: C, assembler (instructions, data by reason), the library, and **the bytes that are copied from the original** |
+| `link/`, `link.json` | the objects, TLINK's response file and map, and the EXE; whether it is the original, the bytes that differ, and in `sources` where the bytes of the image come from: C (`C_in_other_files`: of functions in files that are not right as a whole), assembler (instructions, data by reason), the library, and **the bytes that are copied from the original** |
 | `doubtful.tsv` | the constants of matching functions that nothing shows to be a number or an address |
 | `control.json`, `faults.tsv`, `control/` | the controls: their results, and the objects they build, which are never those of the results |
 | `report.md` | all of it in tables |
@@ -128,6 +128,8 @@ The step `assembler`, between `files` and `link`, writes TASM 2.0 source for wha
 
 **The source** (`tools/objasm.py`, on `asmgen.py`'s generator) has an address by its name wherever the object has a fixup. The copies lack those that the EXE does not relocate and no function of the compiler has, such as a near call from one piece to another: the search finds them, and gives them to the object first. A number that could be an address and that nothing shows to be one stays a number. An instruction that TASM writes with other bytes is written as bytes, with its text beside it, and counted as `encoding`.
 
+**Functions that are right in a file that is not.** Their C is used all the same. The source leaves room for each, under its name, and says so; `objasm.py` puts what the compiler makes of `files/M<start>.C` there, in the assembled object, with every address it names written as the program's. It does so only where the object then says the same as the copy, so in the large models a function that calls one that is not in the C stays assembler: the compiler calls that far. The file's data stay the assembler's, with the strings of these functions, which have to be the same in the C. TLINK alone can not do this, since two objects can not share a file's segment in turns.
+
 **What proves it.** The source is assembled, and its object compared with the one it was written from in everything the linker sees: segments, bytes, publics, and each fixup's place, kind, frame and target. Only an object that says the same is linked. If the link then differs from the EXE where the link with copies does not, the object is left out. A source that fails either way is kept, the reason is in `assembler.json`, and its bytes are copied. TASM orders the fixups of a record by their place and the compiler the other way round, and that is the order of the EXE's relocations: where the EXE's table shows another order than the assembler's, and for overlaid files, the object is laid out again with the same content, and the step says how many were.
 
 Without `TASM.EXE`, in `[toolchain] stage` or in the directory that `EXHUME_TASM` names, the step writes nothing and the bytes are copied. `rebuild.py` with `asmgen.py --plan` remains the way to assembler for a project that has an IDA listing.
@@ -148,7 +150,7 @@ What else TLINK puts in an EXE, and the link has to give it (`tools/linkparts.py
 
 A copied file has its relocations in the EXE's order. So the order does not show any more that a copied file is really two: the link says which copied files have an order that the compiler gives no one file.
 
-Its control changes a constant, exchanges two variables and changes an initial value, one at a time, in the C of a file that is right, links again, and must see each: the image is compared with the one linked without the change. A program without a file that has one of the three says so. In the assembler it changes the number of one instruction and one datum: the EXE has to differ in that byte and in no other.
+Its control changes a constant, exchanges two variables and changes an initial value, one at a time, in the C of a file that is right, links again, and must see each: the image is compared with the one linked without the change. A program without a file that has one of the three says so. In the assembler it changes the number of one instruction and one datum, and in the C of a function that the assembler leaves room for a constant: the EXE has to differ in that byte and in no other.
 
 ## The large model
 

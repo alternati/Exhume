@@ -81,13 +81,33 @@ def hand(model):
 CHECKED = dict(files={'MAIN': ('-N', 'extern int more(int); int main(void) { return more(2); }\n'), 'MORE': ('-N', 'int kept = 4; int more(int n) { char room[40]; room[n] = kept; return room[n]; }\n')})
 
 
-def written(d, model, p, right=False):
-    """(program, {object: what it came to}, the comparison) of the program p, all of it from assembler"""
+# a file of which the second function is not right: its C is without it, so that the strings, and the functions behind, have other places there. {{0}} a function's name, {{a}} a variable's
+SPLIT = '''int {a} = 4; int {b}[3] = {{ 5, 6, 7 }};
+int {2}(int n);
+static int own(int n) {{ return n * 77; }}
+int {0}(int n) {{ {b}[1] = n; return {2}(n) + {b}[n] + own(n); }}
+%sint {2}(int n) {{ switch (n) {{ case 0: return {0}(3); case 1: puts("another"); return 9; case 2: return {a}; case 3: return 2; case 4: return 8; }} return {b}[2]; }}
+'''
+SECOND = 'int {1}(int n) {{ puts("one string"); return {a} += n * 1234; }}\n'
+NAMES = {'0': 'first', '1': 'second', '2': 'third', 'a': 'kept', 'b': 'three'}
+
+
+def split(P, model, change=lambda t: t, m=None):
+    """{module: (object, object without `static`, the functions)} of the C of SPLIT's file without the second function, in the names of the program P"""
+    import tcc101
+    m = next(m for m in P.mods if len(m.fns) == 4); f = sorted(m.fns, key=lambda f: f.start); v = sorted({int(a[3:], 16): n for n, a in P.given.items() if a[:3] == 'DS:' and m.data[0] <= int(a[3:], 16) < m.data[1]}.items())
+    names = {'0': f[1].name[1:], '1': f[2].name[1:], '2': f[3].name[1:], 'a': v[0][1][1:], 'b': v[1][1][1:]}; t = change((SPLIT % '').format(*[names[k] for k in '012'], **names).replace('own', f[0].name[1:]))
+    comp = lambda t: tcc101.Compiler().compile(['-c', '-w-', '-m' + model, '-G', '-O', 'T.C'], files={'T.C': t.encode()}, root=test_link.TC).outputs['T.OBJ']
+    return {m.name: (comp(t), comp(t.replace('static ', '')), [f[0], f[1], f[3]])}
+
+
+def written(d, model, p, right=False, C=lambda P: {}):
+    """(program, {object: what it came to}, the comparison) of the program p, all of it from assembler but the functions of C"""
     import exeobj, objasm, relink
     test_link.make(d, model, p); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write()
     files = [dict(name=m.name, exe='differs', wrong={}) for m in P.mods]; os.environ.setdefault('EXHUME_TASM', os.path.dirname(test_link.TASM)); cfg = objasm.assembler(P.r.cfg)
     if not cfg: raise unittest.SkipTest('no TASM in ' + test_link.TASM)
-    cfg.asm_jobs = 1; res, errs = objasm.program(P, files, os.path.join(d, 'asm'), {}, {f.start for f in P.fns} if right else set(), lambda where, jobs: objasm.assemble(cfg, where, jobs))
+    cfg.asm_jobs = 1; res, errs = objasm.program(P, files, os.path.join(d, 'asm'), {}, {f.start for f in P.fns} if right else set(), lambda where, jobs: objasm.assemble(cfg, where, jobs), C(P))
     if res is None: raise AssertionError(errs)
     return P, res, relink.link(P, files, os.path.join(d, 'link'))[:2], cfg, files
 
@@ -147,6 +167,20 @@ class Written(unittest.TestCase):
             with self.subTest(model):
                 d = self.temp(); P, res, (c, rows), _, _ = written(d, model, CHECKED, True); self.assertEqual((c['differ'], c['relocations'], {n: r['why'] for n, r in res.items() if not r['linked']}), ({}, 'the same', {}))
                 t = '\n'.join(source(d, n) for n in res); self.assertRegex(t, r'cmp     (word ptr )?.*(___brklvl|__stklen)'); self.assertIn('; (the C of this function is right, in files/', t)
+
+    def test_split(self):
+        """in a file with one function that is not right the others come from their C, whose strings and functions lie elsewhere; a function
+        whose C says something else than the EXE does not; and what is changed in the C is changed in the EXE"""
+        import objasm, relink, fixups
+        p = dict(files={'MAIN': ('-G -O', 'extern int first(int), second(int); int seen[2] = { 8, 9 }; int main(void) { puts("the first file"); return first(seen[1]) + second(2); }\n'), 'MORE': ('-G -O', (SPLIT % SECOND).format(*[NAMES[k] for k in '012'], **NAMES))})
+        for model in 'smclh':
+            with self.subTest(model):
+                d = self.temp(); P, res, (c, rows), cfg, files = written(d, model, p, C=lambda P: split(P, model)); (st, (_, _, fns)), = split(P, model).items(); t = source(d, st); own, first, second, third = sorted(next(m for m in P.mods if m.name == st).fns, key=lambda f: f.start)
+                self.assertEqual((c['differ'], c['relocations'], {n: r['why'] for n, r in res.items() if not r['linked']}), ({}, 'the same', {})); self.assertEqual([x[3] for x in res[st]['C']], [f.name for f in fns])
+                self.assertEqual(t.count('; from its C, in files/'), 3); self.assertIn('4D2h', t); self.assertNotIn('4Dh', t); self.assertEqual(sum(res[st]['instructions'].values()) + res[st]['data'].get('encoding', 0), second.end - second.start)
+                m = next(m for m in P.mods if m.name == st); was = P.source.objs[st]; other = split(P, model, lambda t: t.replace('return 9', 'return 11'))[st]
+                self.assertEqual([x[3] for x in objasm.compiled(P, m, P.source.copies[st], *other)[1]], [own.name, first.name]); b = objasm.compiled(P, m, was, *other, False)[0]; (g, x), = objasm.moved(was, b)
+                P.source.objs[st] = b; self.assertIsNotNone(relink.link(P, files, os.path.join(d, 'k'))[0]); self.assertEqual(relink.places(os.path.join(d, 'link'), os.path.join(d, 'k')), [m.start + x]); self.assertTrue(third.start <= m.start + x < third.end)
 
     def test_same_twice(self):
         got = []

@@ -195,6 +195,7 @@ def parse_ida(seg, rng, segbase, lo, hi):
 
 
 class Gen:
+    returns = {}                              # run(): the distance of a procedure whose instructions are not here
     settles = False                           # compare(): the displacement of a merged `push cs; call` settles too once every length agrees
 
     def __init__(s, seg, keep_db=False, no_near_names=False):
@@ -406,8 +407,8 @@ class Gen:
         starts = sorted(procs)
         for k, st in enumerate(starts):
             end = starts[k + 1] if k + 1 < len(starts) else s.hi
-            d = None
-            for o in sorted(x for x in s.ins if st <= x < end):
+            d = s.returns.get(st)
+            for o in sorted(x for x in s.ins if st <= x < end) if d is None else ():
                 m = s.ins[o].mnemonic
                 if m == Mnemonic.RETF: d = 'far'; break
                 if m == Mnemonic.RET: d = 'near'; break
@@ -875,6 +876,7 @@ def compare(g, obj, mask):
     for kind, o, n, _ in g.items:
         if p >= len(obj): bad[o] = 'short-obj'; break
         want = g.b(o, n)
+        if kind == 'room': p += n; continue             # (objasm.py: what comes from the C)
         if kind in ('data', 'multi'):
             got = obj[p:p + n]
             if any(not mask[p + k] and got[k] != want[k] for k in range(min(n, len(got)))):

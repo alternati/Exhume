@@ -501,7 +501,9 @@ class Stage:
             if r['text']:
                 open(os.path.join(d, m.name + '.C'), 'w', encoding='latin1').write(r['text'])
                 a, b = comp(m.name, m.sw, r['text']), comp(m.name, m.sw, re.sub(r'(?m)^static ', '', r['text']))
-                if a and b: open(os.path.join(d, m.name + '.OBJ'), 'wb').write(a); v = wholefile.judge(P, m, a, b)
+                if a and b:
+                    open(os.path.join(d, m.name + '.OBJ'), 'wb').write(a); v = wholefile.judge(P, m, a, b)
+                    if v.file != 'equal': os.makedirs(os.path.join(d, 'named'), exist_ok=True); open(os.path.join(d, 'named', m.name + '.OBJ'), 'wb').write(b)          # for the step `assembler`
                 else: v = v._replace(why=['it does not compile'])
             e.update(exe=v.file, right=sum(x is None for x in v.functions.values()), wrong={n: x for n, x in v.functions.items() if x}, exe_data=v.data, exe_bss=v.bss, exe_why=v.why); s.files.append(e)
             # the same functions by both ways: the file cannot take a match away, but it can show one to be wrong
@@ -525,10 +527,14 @@ class Stage:
         cfg = objasm.assembler(s.r.cfg)
         if not cfg: print('assembler: no TASM.EXE in [toolchain] stage or EXHUME_TASM: what has no right C is copied'); return
         cfg.asm_jobs = s.workers; exact = {P.fn_named[f.name] for m in P.mods for e in files if e['name'] == m.name for f in m.fns if f.name not in e['wrong']}
-        res, errs = objasm.program(P, files, d, s.overlaid(files), exact, lambda where, jobs: s.assemble(cfg, where, jobs))
+        obj = lambda *n: open(os.path.join(s.out, 'files', *n), 'rb').read(); part = {}
+        for m in P.mods:
+            fns = [f for f in m.fns if P.fn_named[f.name] in exact]
+            if fns and any(e['name'] == m.name and e['exe'] != 'equal' for e in files) and os.path.exists(os.path.join(s.out, 'files', 'named', m.name + '.OBJ')): part[m.name] = obj(m.name + '.OBJ'), obj('named', m.name + '.OBJ'), fns
+        res, errs = objasm.program(P, files, d, s.overlaid(files), exact, lambda where, jobs: s.assemble(cfg, where, jobs), part)
         if res is None: print('assembler: nothing to put it in, the link with copies fails: ' + ' / '.join(errs[:3])); return
         n = lambda k: sum(sum(r[k].values()) for r in res.values() if r['linked'])
-        print(f"assembler: {len(P.source.objs)} of {len(res)} sources give what the copies say, {n('instructions')} bytes as instructions and {n('data')} in data directives; {sum(r['rounds'] for r in res.values())} assemblies, {time.time() - t0:.0f} s")
+        print(f"assembler: {len(P.source.objs)} of {len(res)} sources give what the copies say, {n('instructions')} bytes as instructions and {n('data')} in data directives, with room for {sum(hi - lo for r in res.values() if r['linked'] for _, lo, hi, _ in r['C'])} from the C of {sum(len(r['C']) for r in res.values() if r['linked'])} functions; {sum(r['rounds'] for r in res.values())} assemblies, {time.time() - t0:.0f} s")
         if P.source.laid: print(f'assembler: {len(P.source.laid)} of the objects are laid out again, for the order of the relocations' + (' and what the linker needs to know of overlaid files' if P.flat else ''))
         for k, r in res.items():
             if not r['linked']: print(f"assembler: {k} is copied: {r['why']}")
@@ -537,33 +543,41 @@ class Stage:
         """the bytes of the image by where they come from: {'C', 'library', 'copied', 'instructions': {'shown', 'likely'}, 'data': {why: bytes}, 'alignment': zeros that no
         object has, behind the data of an assembled file},
         and those of the functions whose C is right in a file that is not, so that they are assembler all the same"""
-        p = os.path.join(s.out, 'asm', 'assembler.json'); A = json.load(open(p)) if os.path.exists(p) else {}; code = {}; data = {}; P = s.P
+        p = os.path.join(s.out, 'asm', 'assembler.json'); A = json.load(open(p)) if os.path.exists(p) else {}; code = {}; data = {}; P = s.P; part = {n for r in rows if r[1] == 'assembled' for _, _, _, n in A[r[0]]['C']}
         for r in rows:
             if r[1] != 'assembled': continue
             for k, v in A[r[0]]['instructions'].items(): code[k] = code.get(k, 0) + v
             for k, v in A[r[0]]['data'].items(): data[k] = data.get(k, 0) + v
-        fn = {f.name: f.end - f.start for f in P.fns}; by = {m.name: m for m in P.mods}
-        return dict(C=sum(n['C'][:2]), instructions=code, data=dict(sorted(data.items(), key=lambda x: -x[1])), library=library, alignment=sum(n['assembled'][:2]) - sum(code.values()) - sum(data.values()), copied=sum(sum(n[k][:2]) for k in ('copied', 'between')),
-                    right_in_no_right_file=sum(fn[f.name] for e in files if e['exe'] != 'equal' for f in by[e['name']].fns if f.name not in e['wrong']))
+        fn = {f.name: f.end - f.start for f in P.fns}; by = {m.name: m for m in P.mods}; mixed = sum(fn[n] for n in part)
+        return dict(C=sum(n['C'][:2]) + mixed, C_in_other_files=mixed, instructions=code, data=dict(sorted(data.items(), key=lambda x: -x[1])), library=library, alignment=sum(n['assembled'][:2]) - sum(code.values()) - sum(data.values()) - mixed, copied=sum(sum(n[k][:2]) for k in ('copied', 'between')),
+                    right_in_no_right_file=sum(fn[f.name] for e in files if e['exe'] != 'equal' for f in by[e['name']].fns if f.name not in e['wrong'] and f.name not in part))
 
     def assembler_controls(s, files, rows, yo, all):
         """[[what, object, bytes that differ, whether they are the ones that were changed]]: one instruction and one datum changed in the
-        assembler, assembled and linked. The linked EXE has to differ from the one without the change in that byte, and in no other"""
-        P = s.P; cfg = objasm.assembler(s.r.cfg); out = []; done = {}; on = [r[0] for r in sorted(rows, key=lambda r: (-r[2], r[0])) if r[1] == 'assembled']; w = os.path.join(s.out, 'link', 'assembler')
+        assembler, and one constant in the C of a function that the assembler leaves room for; made again and linked. The linked EXE has to differ from the one without the change in that byte, and in no other"""
+        P = s.P; cfg = objasm.assembler(s.r.cfg); out = []; done = {}; on = [r[0] for r in sorted(rows, key=lambda r: (-r[2], r[0])) if r[1] == 'assembled']; w = os.path.join(s.out, 'link', 'assembler'); A = json.load(open(os.path.join(s.out, 'asm', 'assembler.json'))) if on else {}; comp = s.compiler(); mods = {m.name: m for m in P.mods}
+        def changes(st, was):
+            """(what, how the changed object is made)"""
+            room = [c[:3] for c in A[st]['C']]; fns = [P.at[P.fn_named[c[3]]] for c in A[st]['C']]
+            def assembled(text): b = s.assemble(cfg, w, {st: text})[st][1]; return objasm.fill(b, was, room) if b and room else b
+            def compiled(text): a, b = (comp(st, mods[st].sw, x) for x in (text, re.sub(r'(?m)^static ', '', text))); return a and b and objasm.compiled(P, mods[st], was, a, b, fns, False)[0]
+            for k, text in objasm.faults(open(os.path.join(s.out, 'asm', st + '.ASM'), encoding='latin1', newline='').read().replace('\r\n', '\n')): yield k, lambda: assembled(text)
+            for k, _, text in relink.faults(P, [dict(name=st, exe='equal')]) if fns else ():
+                if k == 'constant': yield 'constant of its C', lambda: compiled(text)
         for st in on if cfg else ():
-            cfg.asm_jobs = 1; t = open(os.path.join(s.out, 'asm', st + '.ASM'), encoding='latin1', newline='').read().replace('\r\n', '\n'); was = P.source.objs[st]
-            for tries, (k, text) in enumerate(x for x in objasm.faults(t) if x[0] not in done):
-                if k in done: continue
-                if tries > 8: break
-                b = s.assemble(cfg, w, {st: text})[st][1]; at = objasm.moved(was, b) if b else None
+            cfg.asm_jobs = 1; was = P.source.objs[st]; tries = {}
+            for k, make in changes(st, was):
+                tries[k] = tries.get(k, 0) + 1
+                if k in done or tries[k] > 8: continue
+                b = make(); at = objasm.moved(was, b) if b else None
                 if not at or len(at) != 1: continue
                 if st in P.source.laid: b = objasm.lay(b, was)
-                o = objasm.omffix.fixups(was); code, data = objasm.layout(P, st, o); g, x = at[0]; place = code[g][0] + x if g in code else P.dg + data[g] + x if g in data else None
-                keep = P.source.objs; P.source.objs = {**keep, st: b}; c = relink.link(P, files, os.path.join(s.out, 'link', k), yo)[0]; P.source.objs = keep
-                seen = relink.places(all, os.path.join(s.out, 'link', k)) if c else []; right = seen == [place] if place is not None and not P.flat else len(seen) == 1
+                o = objasm.omffix.fixups(was); code, data = objasm.layout(P, st, o); g, x = at[0]; place = code[g][0] + x if g in code else P.dg + data[g] + x if g in data else None; to = os.path.join(s.out, 'link', k.split()[0] + '_asm')
+                keep = P.source.objs; P.source.objs = {**keep, st: b}; c = relink.link(P, files, to, yo)[0]; P.source.objs = keep
+                seen = relink.places(all, to) if c else []; right = seen == [place] if place is not None and not P.flat else len(seen) == 1
                 done[k] = True; out.append([k, st, len(seen), right])
-                print(f"link: control, a changed {k} in the assembler of {st}: " + (f"seen, {len(seen)} bytes differ" + (', the one changed' if right else ', NOT the one changed') if seen else 'NOT SEEN' if c else 'it does not link'))
-            if len(done) == 2: break
+                print(f"link: control, a changed {k} in the assembler of {st}: ".replace(' of its C in the assembler of ', ' in the C of functions of ') + (f"seen, {len(seen)} bytes differ" + (', the one changed' if right else ', NOT the one changed') if seen else 'NOT SEEN' if c else 'it does not link'))
+            if len(done) == 3 or len(done) == 2 and not any(A[x]['C'] for x in on): break
         shutil.rmtree(w, ignore_errors=True); return out
 
     # ---------------------------------------------------------------- link
@@ -586,10 +600,11 @@ class Stage:
         s.need(); P = s.P; P.rename(s.renamed()); files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'link'); shutil.rmtree(d, ignore_errors=True)
         P.source = objasm.Assembly.load(P, os.path.join(s.out, 'asm')); yo = s.overlaid(files); c, rows, left, errs = relink.link(P, files, os.path.join(d, 'all'), yo); n = {k: (sum(r[2] for r in rows if r[1] == k), sum(r[3] for r in rows if r[1] == k), sum(r[1] == k for r in rows)) for k in ('C', 'assembled', 'copied', 'between')}
         own = sum(a + b for a, b, _ in n.values()); asm = sum(n['assembled'][:2]); left_over = own - sum(n['C'][:2]) - asm; res = dict(compare=c, errors=errs, bytes=n, names=left, waiting=[e['name'] for e in files if e['exe'] == 'order'], controls=[])
-        print(f"link: {n['C'][2]} files from their C, {n['C'][0] + n['C'][1]} bytes ({n['C'][0]} of code); from the assembler: {n['assembled'][2]} files and pieces, {asm} bytes; copied from the EXE: {n['copied'][2]} files and {n['between'][2]} pieces between, {left_over} bytes; {len(left)} names of the library given as numbers")
+        src = s.told_apart(files, rows, n, 0); part = src['C_in_other_files']
+        print(f"link: {n['C'][2]} files from their C, {n['C'][0] + n['C'][1]} bytes ({n['C'][0]} of code); from the assembler: {n['assembled'][2]} files and pieces, {asm - part} bytes, and {part} from the C of functions in them; copied from the EXE: {n['copied'][2]} files and {n['between'][2]} pieces between, {left_over} bytes; {len(left)} names of the library given as numbers")
         if c is None: print('link: FAILED: ' + ' / '.join(errs[:6]))
         else:
-            res['library'] = c['image'] - own; res['sources'] = s.told_apart(files, rows, n, res['library']); res['mixed'] = P.mixed
+            res['library'] = c['image'] - own; res['sources'] = {**src, 'library': res['library']}; res['mixed'] = P.mixed
             if P.mixed: print(f"link: {len(P.mixed)} copied files have relocations in an order that no one file has, so their limits can be wrong (the copy takes the EXE's order): {' '.join(P.mixed)}")
             print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE{', with its header laid out again (' + '; '.join(c['restyled']) + ')' if c.get('restyled') else ''}, with {left_over} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}" + (f"; behind the image the original has {c['behind']} bytes that are not linked again" if c['behind'] else ''))
             # with overlays the link was compared as the whole EXE, block included: that is what EQUAL says there
@@ -690,9 +705,9 @@ class Stage:
         c = os.path.join(s.out, 'link.json'); c = json.load(open(c)) if os.path.exists(c) else {}
         if c.get('sources'):
             b = c['sources']; whole = c['compare']['image']; row = lambda n, v: f'| {n} | {v} | {100 * v / whole:.1f}% |'
-            L += ['', f"The program linked again is {'equal to' if c['compare']['equal'] else 'NOT equal to'} the EXE. Where the bytes of its image come from:", '', '| from | bytes | share |', '|---|---|---|', row('C', b['C'])]
+            L += ['', f"The program linked again is {'equal to' if c['compare']['equal'] else 'NOT equal to'} the EXE. Where the bytes of its image come from:", '', '| from | bytes | share |', '|---|---|---|', row('C, files that are right as a whole', b['C'] - b['C_in_other_files']), row('C, functions that are right in a file that is not', b['C_in_other_files'])]
             L += [row('assembler, instructions: ' + ('something shows that the processor comes there' if k == 'shown' else objasm.WHY[k]), v) for k, v in b['instructions'].items()] + [row('assembler, data: ' + objasm.WHY.get(k, k), v) for k, v in b['data'].items()] + [row("the compiler's library", b['library']), *([row('the alignment of the segment behind', b['alignment'])] if b['alignment'] else []), row('copied from the EXE', b['copied'])]
-            if b['right_in_no_right_file']: L += ['', f"{b['right_in_no_right_file']} bytes of the assembler are functions whose C is right, in files that are not right as a whole."]
+            if b['right_in_no_right_file']: L += ['', f"{b['right_in_no_right_file']} bytes of the assembler are functions whose C is right by itself, and not in the place it has in its file."]
         c = os.path.join(s.out, 'control.json')
         if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."] + ([f"A number written for a floating variable: {c['numbers']} sources, {c['numbers_doubtful']} doubtful, {c['numbers_clean']} accepted as clean, the others refused."] if c.get('numbers') else [])
         if D: L += ['', 'Matching functions with a constant that could be an address or a number. The bytes are the same either way:', '', '| function | where | value | taken for | why it is in doubt |', '|---|---|---|---|---|'] + [f"| {f['name']} | {'' if a is None else f'{a:04X}'} | {v:04X} | {t} | {w} |" for f in D for a, v, t, w in f['doubtful']]
