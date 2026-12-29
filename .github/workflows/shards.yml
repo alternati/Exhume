@@ -1,0 +1,64 @@
+# Exhume's program list, in shards, from encrypted packages kept in a private repository (the pattern of
+# docs/ci-bundle.md). It runs only when round.txt changes on this branch. The log has counts and exit codes only;
+# the results are an artifact encrypted for the owner, whose key is not here.
+name: shards
+on:
+  push:
+    branches: [ci]
+    paths: [round.txt]
+permissions: {}
+concurrency:
+  group: shards
+  cancel-in-progress: false
+jobs:
+  shard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        n: ${{ fromJSON(vars.SHARDS) }}
+    name: s${{ matrix.n }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Tools
+        run: |
+          sudo apt-get install -y -qq age > /dev/null
+          pip install -q iced-x86==1.21.0
+      - name: Open
+        env:
+          DEPLOY_KEY: ${{ secrets.CI_ASSETS_DEPLOY_KEY }}
+          CI_KEY: ${{ secrets.CI_ASSETS_AGE_KEY }}
+        run: |
+          umask 077
+          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/k"
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$RUNNER_TEMP/hosts"
+          GIT_SSH_COMMAND="ssh -i $RUNNER_TEMP/k -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/hosts" \
+            git clone -q --depth 1 git@github.com:alternati/exhume-ci-assets.git "$RUNNER_TEMP/a" 2> /dev/null || { echo "no packages"; exit 1; }
+          rm -f "$RUNNER_TEMP/k"; unset DEPLOY_KEY
+          bash ci.sh open "$RUNNER_TEMP/a/base.age" "$RUNNER_TEMP/a/candidate.age"
+      - name: Run
+        run: bash ci.sh run ${{ matrix.n }}
+      - name: Close
+        if: always()
+        run: bash ci.sh close "$(cat recipient.txt)" "$RUNNER_TEMP/r${{ matrix.n }}.age"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: r${{ matrix.n }}
+          path: ${{ runner.temp }}/r${{ matrix.n }}.age
+          retention-days: 1
+          if-no-files-found: ignore
+      - name: Wipe
+        if: always()
+        run: |
+          bash ci.sh wipe
+          rm -rf "$RUNNER_TEMP/a" "$RUNNER_TEMP/k"
