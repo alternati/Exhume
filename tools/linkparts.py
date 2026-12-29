@@ -143,6 +143,7 @@ def segments(P, wanted, unnamed=0):
     behind = any(e < S[0] * 16 for e in emulator); cls = 'FAR_DATA' if behind or P.far_code else 'CODE'
     # the first may begin in the paragraph where the library's code ends
     at0 = max([S[0] * 16] + [b for _, b in P.libspans if S[0] * 16 < b < S[0] * 16 + 16])
+    P.far_spans = {f'S{p:04X}': (at0 if p == S[0] else p * 16, p) for p in S}
     num = {0: 1, **{p: k + 2 for k, p in enumerate(S)}}; ends = [*S[1:], hi]; segs = [(1, '_TEXT', 'CODE', b'')]; fx = {k + 1: {} for k in range(len(S) + 2)}; pubs = []; ext = []
     for p, e in zip(S, ends):
         o = at0 if p == S[0] else p * 16; body = bytearray(P.image[o:min(e * 16, P.flat['ends'].get(p, e * 16) if getattr(P, 'flat', None) else e * 16)]); k = num[p]

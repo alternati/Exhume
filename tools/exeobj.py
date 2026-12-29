@@ -137,7 +137,7 @@ class Program(FarCode, HugeData):
         # an EXE with overlays is read as the program it is without them (ovlflat). The configuration is one for its path: it
         # keeps the EXE as it was, and every tool gets the other
         if not hasattr(s.cfg, 'whole'): s.cfg.whole = s.cfg.exe; s.cfg.whole_path = s.cfg.exe_path
-        fl = ovlflat.flat(s.cfg.whole, before, library_code(s.r, s.cfg.whole)) if 'overlays' in rules and 'overlaid' in rules else None; s.flat = fl[1] if fl else None
+        fl = ovlflat.flat(s.cfg.whole, before, library_code(s.r, s.cfg.whole)) if 'overlays' in rules and 'overlaid' in rules else None; s.flat = fl[1] if fl else None; s.source = None      # objasm.Assembly: the assembler of what the link would copy
         s.out = os.path.abspath(out) if out else os.path.join(s.r.root, s.cfg.build, 'objects')
         if fl:
             p = os.path.join(s.out, 'FLAT.EXE')           # (load() writes it)

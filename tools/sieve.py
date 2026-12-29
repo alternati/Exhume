@@ -27,7 +27,7 @@ here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here); sys
 import answers, config, exe2c, exeobj, rebuild, relink, rulebook, typeflow
 from answers import digest
 
-STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'link', 'report')
+STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'report')
 CACHE = []                                                      # the one of this process
 
 
@@ -138,6 +138,13 @@ class Stage(exe2c.Stage):
             t = time.time(); r = super(Stage, s).judge(left, where); t = (time.time() - t) / len(left); return {p: (answers.cleared(v, where or s.out), t) for p, v in r.items()}
         return s.ask('judge', L, new)
 
+    def assemble(s, *a):
+        """(TASM's answers are not kept: they cost less than a file's compiles, and a kind of their own would be another key for every answer there is)"""
+        s.main.give()
+        try:
+            with Turn(): return super().assemble(*a)
+        finally: s.main.take()
+
     def linked(s, objs, outdir, name, libs, opts, overlaid=()):
         q = answers.link(s.cache, s.who, [(os.path.basename(o), s.cache.blob(answers.untimed(open(o, 'rb').read()))) for o in objs], name, [(x, answers.content(s.r.lib_file(x))) for x in libs], opts, overlaid)
         def new(left):
@@ -189,7 +196,7 @@ def staged(o):
     out = o['out']; conf = placed(o['config'], out)
     keep = set_up(o); rules = tuple(r for r in exeobj.RULES if r not in o['without']); cache = CACHE[0]
     S = Stage(conf, True, rules, cache=cache); S.main.take()
-    if not o.get('controls'): relink.faults = lambda P, files: ()
+    if not o.get('controls'): relink.faults = lambda P, files: (); S.assembler_controls = lambda *a: []
     res = dict(without=sorted(o['without']), set=o['set'], steps={}, failed=None); t0 = time.time()
     for x in o['steps'] or STEPS:
         S.step = x; t = time.time()
@@ -206,13 +213,13 @@ def staged(o):
     W = J('files.json')
     if W: res['files'] = {e['name']: [e['whole'], e['exe'], e['bytes'] + e['data']] for e in W}; res['equal'] = sum(e['exe'] == 'equal' for e in W)
     L = J('link.json')
-    if L: c = L['compare']; res['link'] = dict(equal=bool(c and c['equal']), differ=sum(c['differ'].values()) if c else None, errors=L['errors'][:3], C=sum(L['bytes']['C'][:2]), copied=sum(L['bytes'][k][0] + L['bytes'][k][1] for k in ('copied', 'between')), relocations=c and c['relocations'], header=c and c['header'], controls=L['controls'], **({'whole': c['whole'], 'stamp': c.get('stamp')} if c and c.get('whole') else {}))
+    if L: c = L['compare']; res['link'] = dict(equal=bool(c and c['equal']), differ=sum(c['differ'].values()) if c else None, errors=L['errors'][:3], C=sum(L['bytes']['C'][:2]), copied=sum(L['bytes'][k][0] + L['bytes'][k][1] for k in ('copied', 'between')), assembled=sum(L['bytes'].get('assembled', (0, 0))[:2]), sources=L.get('sources'), relocations=c and c['relocations'], header=c and c['header'], controls=L['controls'], **({'whole': c['whole'], 'stamp': c.get('stamp')} if c and c.get('whole') else {}))
     if o['truth'] and os.path.exists(os.path.join(S.out, 'data.tsv')): import objtruth; res['truth'] = dict(objtruth.compare(S.out, o['truth'])[0])
-    text = lambda d: [(f, open(os.path.join(S.out, d, f), 'rb').read()) for f in sorted(os.listdir(os.path.join(S.out, d))) if f.endswith('.C')] if os.path.isdir(os.path.join(S.out, d)) else []
-    res['texts'] = {d: digest(*(x for f in text(d) for x in f)) if text(d) else None for d in ('src', 'files')}
+    text = lambda d: [(f, open(os.path.join(S.out, d, f), 'rb').read()) for f in sorted(os.listdir(os.path.join(S.out, d))) if f.endswith(('.C', '.ASM'))] if os.path.isdir(os.path.join(S.out, d)) else []
+    res['texts'] = {d: digest(*(x for f in text(d) for x in f)) if text(d) else None for d in ('src', 'files', 'asm')}
     json.dump(S.asked, open(os.path.join(out, 'asked.json'), 'w')); json.dump(res, open(os.path.join(out, 'result.json'), 'w'), indent=1)
     if not o.get('keep'):                                      # what a comparison does not need
-        for d in ('obj', 'link', 'control', 'files', 'headers', 'map', 'targets', 'src'): shutil.rmtree(os.path.join(S.out, d), ignore_errors=True)
+        for d in ('obj', 'link', 'control', 'files', 'asm', 'headers', 'map', 'targets', 'src'): shutil.rmtree(os.path.join(S.out, d), ignore_errors=True)
     print(line(res))
 
 

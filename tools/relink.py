@@ -4,10 +4,10 @@ What goes to TLINK, in the EXE's order:
 
 - the start-up module, and what the linker takes out of the toolchain's libraries by itself
 - each file that is right as a whole (wholefile.py): its C, compiled
-- for each other file an object with the EXE's own bytes: *copied*. An equal EXE made of them proves
-  nothing, so their bytes are counted, and the count is given with every comparison
-- the code between two files that is no C file's (`G`...), and that in segments of its own behind the
-  library's (SEGMENTS): copied too
+- for each other file, the code between two files that is no C file's (`G`...), and that in segments of its
+  own behind the library's (SEGMENTS): its assembler, assembled (objasm.py; P.source). Where there is none,
+  an object with the EXE's own bytes: *copied*. An equal EXE made of them proves nothing, so their bytes
+  are counted, and the count is given with every comparison
 - NAMES.OBJ, no bytes: the addresses of the library's variables and functions that something of the program
   uses and no public of the library names. They are numbers from the EXE, said as such
 
@@ -108,7 +108,7 @@ def plan(P, files, out, replace={}, unnamed=0):
     for n, a in P.given.items(): p, o = a.split(':'); addr[n] = ('DS' if p == 'DS' else int(p, 16), int(o, 16))
     rec = {m.name: open(os.path.join(P.out, 'objects', m.name + '.OBJ'), 'rb').read() for m in P.mods if m.name not in right}
     used = {P.new.get(n, n) for b in [*objs.values(), *rec.values()] for o in [omffix.fixups(b)] for n in {o['ext'][f['target'][1]] for f in o['fixups'] if f['target'][0] == 2}}
-    wanted = {n: addr[n] for n in sorted(used) if n in addr} | ({} if P.far_code else {seg(v): (v, 0) for a, v in sorted(P.rel.items()) if P.mods[0].start <= a < P.mods[-1].end and v not in (0, P.r.dgroup)}); rows = []; have = set(); linkparts.start_rows(P, wanted)
+    wanted = {n: addr[n] for n in sorted(used) if n in addr} | ({} if P.far_code else {seg(v): (v, 0) for a, v in sorted(P.rel.items()) if P.mods[0].start <= a < P.mods[-1].end and v not in (0, P.r.dgroup)}); wanted |= P.source.wanted() if P.source else {}; rows = []; have = set(); linkparts.start_rows(P, wanted)
     P.mixed = [m.name for m in P.mods if m.name in rec and linkparts.mixed(P, m, rec[m.name])]
     def gap(lo, hi):
         if hi <= lo: return
@@ -158,6 +158,7 @@ def plan(P, files, out, replace={}, unnamed=0):
     elif ahead == len(P.mods): gap(P.libspans[0][1], first)
     for st, b in ('SEGMENTS', linkparts.segments(P, wanted, unnamed)), ('TAIL', linkparts.tail(P, wanted)):
         if b: open(os.path.join(out, st + '.OBJ'), 'wb').write(b[0]); have |= set(omffix.fixups(b[0])['pubs']); rows.append((st, 'between', b[1], 0))
+    if P.source: P.source.place(out, rows)
     # what neither they nor the library's publics name
     import omf
     lib = set()
@@ -220,6 +221,11 @@ def changed(was, now):
     a, b = image(was), image(now); return sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
 
 
+def places(was, now):
+    """where they differ"""
+    a, b = image(was), image(now); return [k for k, (x, y) in enumerate(zip(a, b)) if x != y] + list(range(min(len(a), len(b)), max(len(a), len(b))))
+
+
 def link(P, files, where, replace={}, unnamed=0):
     """(the comparison, the plan) of one link in directory `where`; the comparison None, with the errors, if it failed"""
     # the overlaid files are not in the image: with only the root's the link can not give the EXE, and none is claimed
@@ -231,7 +237,7 @@ def link(P, files, where, replace={}, unnamed=0):
     name = os.path.splitext(ovlflat.stamp(P.cfg.whole)[1])[0].upper() if P.flat else 'PROG'
     rc, errs = P.r.tlink(objs, os.path.join(where, 'run'), name, libraries(P), linkparts.options(P), over); exe = os.path.join(where, 'run', name + '.EXE')
     if errs or not os.path.exists(exe): return None, rows, left, errs or [f'TLINK gave no EXE (exit {rc})']
-    more = 0 if unnamed or P.flat else linkparts.lost(P, exe[:-3] + 'MAP')
+    P.unnamed = unnamed; more = 0 if unnamed or P.flat else linkparts.lost(P, exe[:-3] + 'MAP')
     if more: return link(P, files, where, replace, more)
     if P.flat:
         # the EXE as it is, block and all, is what the link has to give; where they differ is read in the two laid out alike

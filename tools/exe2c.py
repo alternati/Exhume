@@ -19,10 +19,15 @@ Steps, in order (all when none is named):
                 (`whole`), compiled whole and compared with the EXE byte by byte (wholefile.py): files.tsv
                 has the decompiler's verdict, against the object, and the EXE's. A file that is not
                 right takes no match away from its functions
+    assembler   TASM source for all the rest (objasm.py): the files that are not right, the code between files and
+                the segments behind the library's. What is an instruction there and what is data, and how
+                that is known, codemap.py says. A source is taken when the assembler makes of it what the
+                EXE has. Without a TASM.EXE there is none, and the link copies the bytes
     link        the program linked again (relink.py): the files that are right from their C, the others
-                from the EXE's own bytes, the library by TLINK; compared with the EXE, with the bytes
-                of each kind counted; then a changed constant, two exchanged variables and a changed
-                initial value, which must each be seen
+                from their assembler, or where there is none from the EXE's own bytes, the library by TLINK;
+                compared with the EXE, with the bytes of each kind counted; then a changed constant, two
+                exchanged variables and a changed initial value in the C, and a changed instruction and
+                datum in the assembler, which must each be seen
     control     what sees a mistake: in each matching source two globals of one type change places; a
                 floating variable that it only reads is written as the number it begins with; and each
                 matching function is done again from an object with a planted fault (a fixup missing,
@@ -45,10 +50,10 @@ The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.m
 import inspect, json, os, pickle, re, shutil, struct, sys, time
 import concurrent.futures as cf, multiprocessing as mp
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import config, exeobj, fixups, fpu, includes, objwrite, typeflow, relink, wholefile
+import config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile
 from rulebook import N
 
-STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'link', 'control', 'report')
+STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'control', 'report')
 
 
 # ---------------------------------------------------------------- in a worker process
@@ -510,6 +515,57 @@ class Stage:
         print(f'files: {len(s.names)} variables with another name, for the order of _BSS; {len(wrong)} in doubt')
         print(f"files: against the EXE: {n('exe', 'equal')} equal ({sum(e['bytes'] for e in s.files if e['exe'] == 'equal')} bytes of code), {n('exe', 'order')} but for the order of _BSS, {n('exe', 'differs')} differ; {sum(e['right'] for e in s.files)} of {len(fns)} functions right in their file")
 
+    # ---------------------------------------------------------------- the assembler of what has no right C
+    def assemble(s, cfg, where, jobs):
+        """{stem: (TASM's log, its object or None)} of sources {stem: text}"""
+        return objasm.assemble(cfg, where, jobs)
+
+    def step_assembler(s):
+        s.need(); P = s.P; P.rename(s.renamed()); P.source = None; files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'asm'); shutil.rmtree(d, ignore_errors=True); t0 = time.time()
+        cfg = objasm.assembler(s.r.cfg)
+        if not cfg: print('assembler: no TASM.EXE in [toolchain] stage or EXHUME_TASM: what has no right C is copied'); return
+        cfg.asm_jobs = s.workers; exact = {P.fn_named[f.name] for m in P.mods for e in files if e['name'] == m.name for f in m.fns if f.name not in e['wrong']}
+        res, errs = objasm.program(P, files, d, s.overlaid(files), exact, lambda where, jobs: s.assemble(cfg, where, jobs))
+        if res is None: print('assembler: nothing to put it in, the link with copies fails: ' + ' / '.join(errs[:3])); return
+        n = lambda k: sum(sum(r[k].values()) for r in res.values() if r['linked'])
+        print(f"assembler: {len(P.source.objs)} of {len(res)} sources give what the copies say, {n('instructions')} bytes as instructions and {n('data')} in data directives; {sum(r['rounds'] for r in res.values())} assemblies, {time.time() - t0:.0f} s")
+        if P.source.laid: print(f'assembler: {len(P.source.laid)} of the objects are laid out again, for the order of the relocations' + (' and what the linker needs to know of overlaid files' if P.flat else ''))
+        for k, r in res.items():
+            if not r['linked']: print(f"assembler: {k} is copied: {r['why']}")
+
+    def told_apart(s, files, rows, n, library):
+        """the bytes of the image by where they come from: {'C', 'library', 'copied', 'instructions': {'shown', 'likely'}, 'data': {why: bytes}, 'alignment': zeros that no
+        object has, behind the data of an assembled file},
+        and those of the functions whose C is right in a file that is not, so that they are assembler all the same"""
+        p = os.path.join(s.out, 'asm', 'assembler.json'); A = json.load(open(p)) if os.path.exists(p) else {}; code = {}; data = {}; P = s.P
+        for r in rows:
+            if r[1] != 'assembled': continue
+            for k, v in A[r[0]]['instructions'].items(): code[k] = code.get(k, 0) + v
+            for k, v in A[r[0]]['data'].items(): data[k] = data.get(k, 0) + v
+        fn = {f.name: f.end - f.start for f in P.fns}; by = {m.name: m for m in P.mods}
+        return dict(C=sum(n['C'][:2]), instructions=code, data=dict(sorted(data.items(), key=lambda x: -x[1])), library=library, alignment=sum(n['assembled'][:2]) - sum(code.values()) - sum(data.values()), copied=sum(sum(n[k][:2]) for k in ('copied', 'between')),
+                    right_in_no_right_file=sum(fn[f.name] for e in files if e['exe'] != 'equal' for f in by[e['name']].fns if f.name not in e['wrong']))
+
+    def assembler_controls(s, files, rows, yo, all):
+        """[[what, object, bytes that differ, whether they are the ones that were changed]]: one instruction and one datum changed in the
+        assembler, assembled and linked. The linked EXE has to differ from the one without the change in that byte, and in no other"""
+        P = s.P; cfg = objasm.assembler(s.r.cfg); out = []; done = {}; on = [r[0] for r in sorted(rows, key=lambda r: (-r[2], r[0])) if r[1] == 'assembled']; w = os.path.join(s.out, 'link', 'assembler')
+        for st in on if cfg else ():
+            cfg.asm_jobs = 1; t = open(os.path.join(s.out, 'asm', st + '.ASM'), encoding='latin1', newline='').read().replace('\r\n', '\n'); was = P.source.objs[st]
+            for tries, (k, text) in enumerate(x for x in objasm.faults(t) if x[0] not in done):
+                if k in done: continue
+                if tries > 8: break
+                b = s.assemble(cfg, w, {st: text})[st][1]; at = objasm.moved(was, b) if b else None
+                if not at or len(at) != 1: continue
+                if st in P.source.laid: b = objasm.lay(b, was)
+                o = objasm.omffix.fixups(was); code, data = objasm.layout(P, st, o); g, x = at[0]; place = code[g][0] + x if g in code else P.dg + data[g] + x if g in data else None
+                keep = P.source.objs; P.source.objs = {**keep, st: b}; c = relink.link(P, files, os.path.join(s.out, 'link', k), yo)[0]; P.source.objs = keep
+                seen = relink.places(all, os.path.join(s.out, 'link', k)) if c else []; right = seen == [place] if place is not None and not P.flat else len(seen) == 1
+                done[k] = True; out.append([k, st, len(seen), right])
+                print(f"link: control, a changed {k} in the assembler of {st}: " + (f"seen, {len(seen)} bytes differ" + (', the one changed' if right else ', NOT the one changed') if seen else 'NOT SEEN' if c else 'it does not link'))
+            if len(done) == 2: break
+        shutil.rmtree(w, ignore_errors=True); return out
+
     # ---------------------------------------------------------------- link
     def overlaid(s, files):
         """{overlaid file: its object, compiled from its C once more with -Yo}, for the link. The compiler writes there what the linker
@@ -528,14 +584,14 @@ class Stage:
 
     def step_link(s):
         s.need(); P = s.P; P.rename(s.renamed()); files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'link'); shutil.rmtree(d, ignore_errors=True)
-        yo = s.overlaid(files); c, rows, left, errs = relink.link(P, files, os.path.join(d, 'all'), yo); n = {k: (sum(r[2] for r in rows if r[1] == k), sum(r[3] for r in rows if r[1] == k), sum(r[1] == k for r in rows)) for k in ('C', 'copied', 'between')}
-        own = sum(a + b for a, b, _ in n.values()); res = dict(compare=c, errors=errs, bytes=n, names=left, waiting=[e['name'] for e in files if e['exe'] == 'order'], controls=[])
-        print(f"link: {n['C'][2]} files from their C, {n['C'][0] + n['C'][1]} bytes ({n['C'][0]} of code); copied from the EXE: {n['copied'][2]} files and {n['between'][2]} pieces between, {own - n['C'][0] - n['C'][1]} bytes; {len(left)} names of the library given as numbers")
+        P.source = objasm.Assembly.load(P, os.path.join(s.out, 'asm')); yo = s.overlaid(files); c, rows, left, errs = relink.link(P, files, os.path.join(d, 'all'), yo); n = {k: (sum(r[2] for r in rows if r[1] == k), sum(r[3] for r in rows if r[1] == k), sum(r[1] == k for r in rows)) for k in ('C', 'assembled', 'copied', 'between')}
+        own = sum(a + b for a, b, _ in n.values()); asm = sum(n['assembled'][:2]); left_over = own - sum(n['C'][:2]) - asm; res = dict(compare=c, errors=errs, bytes=n, names=left, waiting=[e['name'] for e in files if e['exe'] == 'order'], controls=[])
+        print(f"link: {n['C'][2]} files from their C, {n['C'][0] + n['C'][1]} bytes ({n['C'][0]} of code); from the assembler: {n['assembled'][2]} files and pieces, {asm} bytes; copied from the EXE: {n['copied'][2]} files and {n['between'][2]} pieces between, {left_over} bytes; {len(left)} names of the library given as numbers")
         if c is None: print('link: FAILED: ' + ' / '.join(errs[:6]))
         else:
-            res['library'] = c['image'] - own; res['mixed'] = P.mixed
+            res['library'] = c['image'] - own; res['sources'] = s.told_apart(files, rows, n, res['library']); res['mixed'] = P.mixed
             if P.mixed: print(f"link: {len(P.mixed)} copied files have relocations in an order that no one file has, so their limits can be wrong (the copy takes the EXE's order): {' '.join(P.mixed)}")
-            print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE{', with its header laid out again (' + '; '.join(c['restyled']) + ')' if c.get('restyled') else ''}, with {own - n['C'][0] - n['C'][1]} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}" + (f"; behind the image the original has {c['behind']} bytes that are not linked again" if c['behind'] else ''))
+            print(f"link: {'EQUAL to' if c['equal'] else 'NOT equal to'} the EXE{', with its header laid out again (' + '; '.join(c['restyled']) + ')' if c.get('restyled') else ''}, with {left_over} of its {c['image']} bytes copied: {sum(c['differ'].values())} bytes of the image differ {c['differ'] or ''}, header fields that differ {c['header']}, relocations {c['relocations']}" + (f"; behind the image the original has {c['behind']} bytes that are not linked again" if c['behind'] else ''))
             # with overlays the link was compared as the whole EXE, block included: that is what EQUAL says there
             if c.get('whole'): print(f"link: the EXE has overlays: the whole file, {c['whole'][0]} bytes with the overlays' block, against the link's {c['whole'][1]}: {c['whole'][2]} bytes differ" + (f"; {c['stamp']}, which is set aside" if c.get('stamp') else ''))
             if getattr(P, 'reordered', None): print(f"link: {len(P.reordered)} overlaid files from their C have their publics in the order of their stub's entries, which the compiler takes from the names and the EXE does not have; {P.unlisted} of their publics have no entry there (a static function's, in the original) and are left out: {' '.join(P.reordered)}")
@@ -551,6 +607,7 @@ class Stage:
                 print(f'link: control, {what[k]} in {name}: ' + (f'seen, {seen} bytes differ from the EXE linked without it' if seen else 'NOT SEEN' if x else 'it does not link'))
             for k in what:
                 if k not in done: print(f'link: control, {what[k]}: no file that is right has one')
+            res['controls'] += s.assembler_controls(files, rows, yo, os.path.join(d, 'all'))
         json.dump(res, open(os.path.join(s.out, 'link.json'), 'w'), indent=1)
 
     # ---------------------------------------------------------------- control
@@ -630,6 +687,12 @@ class Stage:
         L += [f'- {k}: {n}' for k, n in sm['doubts'].items()] + ['', '| module | first | last | functions | switches | not settled by the code |', '|---|---|---|---|---|---|']
         for l in open(os.path.join(s.out, 'switches.tsv')):
             if l[0] != '#': m, a, b, n, o, u = l.rstrip('\n').split('\t'); L.append(f'| {m} | {a} | {b} | {n} | {" ".join(s.base_opts() + o.split())} | {u} |')
+        c = os.path.join(s.out, 'link.json'); c = json.load(open(c)) if os.path.exists(c) else {}
+        if c.get('sources'):
+            b = c['sources']; whole = c['compare']['image']; row = lambda n, v: f'| {n} | {v} | {100 * v / whole:.1f}% |'
+            L += ['', f"The program linked again is {'equal to' if c['compare']['equal'] else 'NOT equal to'} the EXE. Where the bytes of its image come from:", '', '| from | bytes | share |', '|---|---|---|', row('C', b['C'])]
+            L += [row('assembler, instructions: ' + ('something shows that the processor comes there' if k == 'shown' else objasm.WHY[k]), v) for k, v in b['instructions'].items()] + [row('assembler, data: ' + objasm.WHY.get(k, k), v) for k, v in b['data'].items()] + [row("the compiler's library", b['library']), *([row('the alignment of the segment behind', b['alignment'])] if b['alignment'] else []), row('copied from the EXE', b['copied'])]
+            if b['right_in_no_right_file']: L += ['', f"{b['right_in_no_right_file']} bytes of the assembler are functions whose C is right, in files that are not right as a whole."]
         c = os.path.join(s.out, 'control.json')
         if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."] + ([f"A number written for a floating variable: {c['numbers']} sources, {c['numbers_doubtful']} doubtful, {c['numbers_clean']} accepted as clean, the others refused."] if c.get('numbers') else [])
         if D: L += ['', 'Matching functions with a constant that could be an address or a number. The bytes are the same either way:', '', '| function | where | value | taken for | why it is in doubt |', '|---|---|---|---|---|'] + [f"| {f['name']} | {'' if a is None else f'{a:04X}'} | {v:04X} | {t} | {w} |" for f in D for a, v, t, w in f['doubtful']]
