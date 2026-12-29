@@ -78,13 +78,16 @@ def hand(model):
     return dict(files={'MAIN': ('-G -O', C.format(f='far' if far else 'near')), 'HAND': ('asm', HAND.format(seg=seg, near='far' if far else 'near', arg=4 if far else 2, text=TEXT, push='push    cs' if far else 'nop', ret='retf' if far else 'ret'))})
 
 
-def written(d, model, p):
+CHECKED = dict(files={'MAIN': ('-N', 'extern int more(int); int main(void) { return more(2); }\n'), 'MORE': ('-N', 'int kept = 4; int more(int n) { char room[40]; room[n] = kept; return room[n]; }\n')})
+
+
+def written(d, model, p, right=False):
     """(program, {object: what it came to}, the comparison) of the program p, all of it from assembler"""
     import exeobj, objasm, relink
     test_link.make(d, model, p); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write()
     files = [dict(name=m.name, exe='differs', wrong={}) for m in P.mods]; os.environ.setdefault('EXHUME_TASM', os.path.dirname(test_link.TASM)); cfg = objasm.assembler(P.r.cfg)
     if not cfg: raise unittest.SkipTest('no TASM in ' + test_link.TASM)
-    cfg.asm_jobs = 1; res, errs = objasm.program(P, files, os.path.join(d, 'asm'), {}, set(), lambda where, jobs: objasm.assemble(cfg, where, jobs))
+    cfg.asm_jobs = 1; res, errs = objasm.program(P, files, os.path.join(d, 'asm'), {}, {f.start for f in P.fns} if right else set(), lambda where, jobs: objasm.assemble(cfg, where, jobs))
     if res is None: raise AssertionError(errs)
     return P, res, relink.link(P, files, os.path.join(d, 'link'))[:2], cfg, files
 
@@ -137,6 +140,13 @@ class Written(unittest.TestCase):
         d = self.temp(); P, res, _, cfg, files = written(d, 's', hand('s')); st = next(n for n in res if TEXT[:20] in source(d, n)); b = P.source.objs[st]; e = objasm.effect(b); t = source(d, st); self.assertEqual(objasm.unlike(e, e), '')
         for a, z in (("'PQRS", "'PQRT"), ('jmp     word ptr cs:', 'jmp     word ptr cs:2+'), ('public  _said', 'public  say'), ("segment word public 'DATA'", "segment para public 'DATA'")):
             if a in t: x = objasm.assemble(cfg, os.path.join(d, 'j'), {st: t.replace(a, z)})[st][1]; self.assertTrue(x is None or objasm.unlike(e, objasm.effect(x)), a)
+
+    def test_checked(self):
+        """the word that a stack check compares SP with is the library's, and is counted from DGROUP though its fixup names no frame"""
+        for model in 'smclh':
+            with self.subTest(model):
+                d = self.temp(); P, res, (c, rows), _, _ = written(d, model, CHECKED, True); self.assertEqual((c['differ'], c['relocations'], {n: r['why'] for n, r in res.items() if not r['linked']}), ({}, 'the same', {}))
+                t = '\n'.join(source(d, n) for n in res); self.assertRegex(t, r'cmp     (word ptr )?.*(___brklvl|__stklen)'); self.assertIn('; (the C of this function is right, in files/', t)
 
     def test_same_twice(self):
         got = []

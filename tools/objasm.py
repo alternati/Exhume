@@ -67,15 +67,17 @@ def single(F):
     return F
 
 
-def effect(b):
-    """what an object says to the linker, in one form whoever wrote it"""
+def effect(b, near=()):
+    """what an object says to the linker, in one form whoever wrote it. near: external names that lie in DGROUP, which the linker
+    counts from there when the fixup names no other frame"""
     o = omffix.fixups(b); data = {k: bytearray(v) for k, v in o['data'].items()}; out = set(); size = {2: 2, 3: 4, 1: 2, 5: 2}; end = extent(b)
     own(o)
     for (k, a), f in single(o['fixups']).items():
         m, i = f['target']; t = {0: lambda: ('segment', i), 1: lambda: ('group', o['groups'][i][0]), 2: lambda: ('name', o['ext'][i])}[m](); fm, fi = f['frame']
         fr = {0: lambda: ('segment', fi), 1: lambda: ('group', o['groups'][fi][0])}.get(fm, lambda: t)()
+        if m == 2 and o['ext'][i] in near and f['loc'] != 2: fr = ('group', 'DGROUP') if fr == t else fr
         # (the segment that the place itself is in, as the frame of a name of the same segment)
-        if m == 2 and fr == ('segment', k): fr = t
+        elif m == 2 and fr == ('segment', k): fr = t
         if not f['rel'] or m == 2 and o['ext'][i][:1] == 'F' and o['ext'][i][-2:] in ('RQ', 'QQ'): fr = None
         n = size.get(f['loc'])
         if n is None: raise Unwritten(f'a fixup of kind {f["loc"]}')
@@ -245,6 +247,7 @@ class Segment(asmgen.Gen):
         i = s.ins[o]; n = s.size_of[o]; s.cur = o
         for x in s.also.get(o, ()): body.append(f'{x}:')
         a = o + s.segbase; how = s.cm.how.get(a)
+        if a in s.cm.matched: body.append(f'; (the C of this function is right, in files/{s.src.stem}.C; that of its file as a whole is not)')
         if how != s.last_how:
             if how == 'likely': body.append('; code, likely: ' + WHY['likely'])
             elif s.last_how == 'likely': body.append('; code')
@@ -317,6 +320,7 @@ class Source:
     def __init__(s, P, cm, stem, b, place, data={}):
         s.P = P; s.cm = cm; s.stem = stem; s.b = b; s.o = omffix.fixups(b); s.end = extent(b); s.wanted = {}; s.data_at = data
         own(s.o)
+        s.near = set() if P.huge or not any(g and g[0] == 'DGROUP' for g in s.o['groups']) else {n for n, a in P.given.items() if a[:3] == 'DS:'} | set(P.libdata.values())
         s.fx = {(f['seg'], f['off']): f for f in s.o['fixups']}; s.kind = {}; s.publics = defaultdict(lambda: defaultdict(list))
         for n, (k, a) in s.o['pubs'].items(): s.publics[k][a].append(n)
         s.group = {k: g[0] for g in s.o['groups'] if g for k in g[1]}; s.data_segment = s.o['groups'][1][0] if len(s.o['groups']) > 1 else next((g[0] for g in s.o['segs'] if g and g[1] == 'DATA'), None)
@@ -357,6 +361,7 @@ class Source:
             n = s.o['groups'][i][0]
         v = v - 0x10000 if v >= 0x8000 else v; g = None
         if fm == 1: g = s.o['groups'][fi][0]
+        elif m == 2 and n in s.near and f['loc'] != 2 and fm == 5: g = 'DGROUP'
         # (without a group, as in huge, the assembler counts from the segment it assumes, not from the variable's own, unless told)
         elif m == 0 and not s.group and i not in s.gens and (fm == 5 or fi == i): g = s.o['segs'][i][0]
         elif fm == 0 and (0, fi) != f['target'] and not (m == 2 and fi == f['seg'] and fi in s.gens): g = s.o['segs'][fi][0]
@@ -502,7 +507,7 @@ class Source:
             for o, why in bad.items():
                 if g.fix.get(o) == 'db' or o not in g.ins: return f'{g.seg} at {o:X}: {why}, and it can not be written otherwise: {g.evidence.get(o)}'
                 asmgen.mend(g, o, why); did = True
-        return None if did else unlike(effect(s.b), effect(b))
+        return None if did else unlike(effect(s.b, s.near), effect(b, s.near))
 
 
 def assembler(cfg):
