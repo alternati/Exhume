@@ -104,10 +104,12 @@ class FarCode:
     def find_segments(s):
         """s.segments [(first byte, paragraph)] of the code, _TEXT first; s.text_end, where it ends"""
         if not s.far_code: return
-        paras = sorted({v for v in s.rel.values() if 0 < v < s.r.dgroup}); called = {}
+        emulator = s.emulator(); s.holder = s.holders(emulator); paras = sorted({v for v in [*s.rel.values(), *s.holder.values()] if 0 < v < s.r.dgroup}); called = {}
         for _, p, o in s.sites(): called.setdefault(p, set()).add(p * 16 + o)
         frames = lambda p: [a for a in range(p * 16, p * 16 + 16) if s.frame(a)]
-        code = [p for p in paras if p in called or frames(p)]; end = min([p * 16 for p in paras if p not in code] + [s.dg] + s.emulator())
+        code = [p for p in paras if p in called or frames(p)]
+        if 'handmade' in s.rules: code = s.code_segments(paras, code, called, emulator)
+        end = min([p * 16 for p in paras if p not in code] + [s.dg] + emulator)
         s.segments = [(0, 0)]; code = [p for p in code if p * 16 < end]; s.unseen = set(); s.shown = {}              # the segments whose first function nothing shows; what shows the others'
         for p in code:
             # its first byte is in its first paragraph, and so can be the last bytes of the file before
@@ -116,7 +118,9 @@ class FarCode:
             if not shown: s.unseen.add(p)
         s.text_end = end; s.called = {a for q in called.values() for a in q}
         s.pointed = {v * 16 + struct.unpack_from('<H', s.image, a - 2)[0] for a, v in s.rel.items() if a > 1}              # what a relocated far pointer names
-        s.others_of = {p: {a for q in called for a in called[q] if q < p} for p in code}
+        # {paragraph: the places that something reaches by it}
+        s.reached_by = {p: set(called.get(p, ())) | ({p * 16 + struct.unpack_from('<H', s.image, a - 2)[0] for a, v in s.rel.items() if v == p and a > 1 and a - 2 not in s.rel} if 'handmade' in s.rules else set()) for p in code}
+        s.others_of = {p: {a for q, L in s.reached_by.items() for a in L if q < p} for p in code}
 
     def begins_behind(s, k, end):
         """the k-th segment begins at end or behind it, in its first paragraph: what lies before is of the module in front, and

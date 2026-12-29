@@ -192,7 +192,10 @@ class CodeMap:
         if fc in (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH, FC.CALL) and i.op_count:
             far = i.op0_kind == OpKind.FAR_BRANCH16
             if far: t = i.far_branch_selector * 16 + i.far_branch16 if a + 3 in P.rel else None; q = t is not None and s.piece(t); t = t if q and q.para == i.far_branch_selector else None
-            else: t = s.at(p.para, i.near_branch_target)
+            else:
+                t = s.at(p.para, i.near_branch_target)
+                # (a near call to a routine of another segment, as an assembler makes of an `extrn X:far` inside a segment: the distance is right, CS is not)
+                if t is None and s.P.far_code and s.piece(p.org + i.near_branch_target): t = p.org + i.near_branch_target
             if not far and i.near_branch_target != a + n - p.org: names(a + n - 2, 'near', p.org + i.near_branch_target) if n > 2 else None
             if t is not None:
                 go.append(t)
@@ -487,6 +490,9 @@ class CodeMap:
             for r in P.rel:
                 t = P.rel[r] * 16 + W(s.img, r - 2) if r >= 2 and P.c0_data <= r - P.dg < P.lib_data and r - 2 not in P.rel else None
                 if t is not None and inside(t) and s.piece(t).para == P.rel[r]: named.setdefault(t, (t, None, None))
+            for r in s.relocated if P.far_code else ():
+                # a far address among the data of a segment of code
+                if s.address(r): t = P.rel[r] * 16 + W(s.img, r - 2); s.piece(t) and s.piece(t).para == P.rel[r] and named.setdefault(t, (t, None, None))
             named.update({a: (a, None, None) for a in s.by_relocation()})
             left = [t for t in sorted(named) if t not in tried and t not in s.inside_of() and t not in s.used and t not in s.table_of]
             if not left: break
@@ -497,6 +503,10 @@ class CodeMap:
         for k, (t, at, a) in s.kept.items():
             if at is not None and at not in P.rel and a in s.ins: s.names.setdefault(at, ('code', t, a))
         s.names = {k: v for k, v in s.names.items() if v[2] is None or v[2] in s.ins}
+
+    def address(s, r):
+        """can the word that the EXE relocates at r be the segment half of a far address in the data of a segment of code?"""
+        p = s.piece(r); return p is not None and p.lo <= r - 2 and r - 2 not in s.P.rel and not any(x in s.inside_of() for x in range(r - 2, r + 2)) and s.img[r - 3] not in (0x9A, 0xEA)
 
     def by_relocation(s):
         """the instructions that a relocation shows: the paragraph that a register is loaded with and a segment register from it, or
@@ -556,7 +566,7 @@ class CodeMap:
             for x in range(t, stop): why.setdefault(x, 'used')
         for r in s.relocated:
             if a <= r < e:
-                for x in (r, r + 1): why[x] = 'pointer'
+                for x in range(r - 2 if r - 2 >= a and s.address(r) else r, r + 2): why[x] = 'pointer'
         last = next((x for x in range(a - 1, max(p.lo, a - 15) - 1, -1) if x in s.ins and x + s.ins[x] == a), None)
         if e - a == 1 and a not in why and s.img[a] in (0x90, 0) and (a + 1 - p.org) % 2 == 0: why[a] = 'padding'
         x = a

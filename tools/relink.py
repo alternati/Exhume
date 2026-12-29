@@ -49,10 +49,15 @@ def named(P, m, b, wanted):
     """the object b of module m with those names among `wanted` too that lie in it and that it does not have: one
     more name for a place, no byte"""
     o = omffix.fixups(b); more = {}; at = {n: next((k for k, g in enumerate(o['segs']) if g and (g[0] == n or n == 'CODE' and P.cfg.is_code_class(g[1]) or P.huge and n == '_DATA' and g[1] == 'DATA')), None) for n in ('CODE', '_DATA', '_BSS')}
+    # (in huge two files' data can begin in one paragraph: its name is the first's)
+    data = lambda x: getattr(x, 'para', None) or P.dpara.get(P.para(x.start)); mine = {seg(data(m))} if P.huge and data(m) and m is next(x for x in [*P.mods, *P.bare.values()] if data(x) == data(m)) else ()
     for n, a in wanted.items():
         if n in o['pubs']: continue
         if a[0] == 'DS' and m.data[0] <= a[1] < m.data[1]: more.setdefault(at['_DATA'], []).append((n, a[1] - m.data[0]))
         elif a[0] == 'DS' and m.bss[0] <= a[1] < m.bss[1]: more.setdefault(at['_BSS'], []).append((n, a[1] - m.bss[0]))
+        elif P.huge and n in mine: more.setdefault(at['_DATA'], []).append((n, 0))
+        elif P.far_code and n.startswith('_seg_'):
+            if m.start >= 0 and n == seg(P.para(m.start)): more.setdefault(at['CODE'], []).append((n, 0))             # (the paragraph is all that it is for)
         elif a[0] != 'DS' and m.start <= a[0] * 16 + a[1] < m.end: more.setdefault(at['CODE'], []).append((n, a[0] * 16 + a[1] - m.start))
     end = make_record(0x8A, b'\0'); extra = b''.join(make_record(0x90, bytes([k != at['CODE'] and not P.huge, k]) + b''.join(nm(n) + struct.pack('<HB', a, 0) for n, a in L[q:q + 20])) for k, L in more.items() if k for q in range(0, len(L), 20))
     if not b.endswith(end): return b
@@ -85,11 +90,27 @@ def stub_order(P, m, b):
     return b''.join(recs[:first] + new + recs[first:])
 
 
-def between(P, lo, hi, wanted):
-    """the code [lo, hi) that is no file's, as it is"""
+def a_piece(P, name, own):
+    """whether a gap may give the name of a segment: its own, or one that no file and no other piece begins"""
+    if own is not None and name == seg(own): return True
+    return name not in {seg(P.para(m.start)) for m in P.mods if m.start >= 0} | {seg(p) for _, _, p, *_ in P.pieces()}
+
+
+def between(P, lo, hi, wanted, own=None, name='_TEXT', align=1):
+    """the code [lo, hi) that is no file's, as it is. own: the paragraph of its segment, when that is not the start-up's, and its name and alignment
+    (handcode.pieces)"""
     body = bytearray(P.image[lo:hi]); pubs = [(n, a[0] * 16 + a[1] - lo) for n, a in wanted.items() if a[0] != 'DS' and lo <= a[0] * 16 + a[1] < hi]
-    ext = []; fx = {}
+    ext = []; fx = {}; far = [] if own is None else [(1, '_TEXT', 'CODE', b'')]
+    # (the name of a segment is for its paragraph alone: any place of the segment will do)
+    if P.far_code: pubs = [x for x in pubs if not x[0].startswith('_seg_') or a_piece(P, x[0], own)]
+    if own is not None and seg(own) in wanted and next(a for a, _, p, *_ in P.pieces() if p == own) == lo: pubs = [x for x in pubs if x[0] != seg(own)] + [(seg(own), 0)]
     for at, v in unrelocated(P, lo, hi):
+        if own is not None and v != P.r.dgroup:
+            call = P.image[at - 3] in (0x9A, 0xEA) and at - 3 >= lo and at - 2 not in P.rel; to = v * 16 + W(P.image, at - 2); n = P.func(to) if call and v != own and (v or to in P.lib) else seg(v)
+            if v == own or v == 0 and not call: fx[at - lo] = (2, True, (5, None), (0, 1 if v else 3)); body[at - lo:at - lo + 2] = b'\0\0'; continue
+            if call and n == seg(v): fx[at - lo] = (2, True, (5, None), (0, 3)); body[at - lo:at - lo + 2] = b'\0\0'; continue          # (a place of the start-up's segment with no name)
+            if n not in ext: ext.append(n)
+            fx[at - lo - 2 * call] = (3 if call else 2, True, (5, None), (2, ext.index(n) + 1)); body[at - lo - 2 * call:at - lo + 2] = bytes(4 if call else 2); continue
         if P.far_code and v not in (0, P.r.dgroup):
             # a file's segment has no name in large: the function called, or the first of the file
             to = v * 16 + W(P.image, at - 2); call = P.image[at - 3] == 0x9A and at - 3 >= lo and to in P.at; n = P.at[to].name if call else next((m.fns[0].name for m in P.mods if P.para(m.start) == v), seg(v))
@@ -97,7 +118,19 @@ def between(P, lo, hi, wanted):
             fx[at - lo - 2 * call] = (3 if call else 2, True, (5, None), (2, ext.index(n) + 1)); body[at - lo - 2 * call:at - lo + 2] = bytes(4 if call else 2); continue
         if v not in (0, P.r.dgroup) and seg(v) not in ext: ext.append(seg(v))
         fx[at - lo] = (2, True, (1, 1), (1, 1)) if v == P.r.dgroup else (2, True, (5, None), (2, ext.index(seg(v)) + 1) if v else (0, 1)); body[at - lo:at - lo + 2] = b'\0\0'
-    return objwrite.write('GAP', [(1, '_TEXT', 'CODE', bytes(body)), (2, '_DATA', 'DATA', b'')], [('DGROUP', [2])], ext, [(0, 1, pubs)], {1: fx, 2: {}}, linkparts.placed(P, [(1, lo, hi)]))
+    return objwrite.write('GAP', [(align, name, 'CODE', bytes(body)), (2, '_DATA', 'DATA', b''), *far], [('DGROUP', [2])], ext, [(0, 1, pubs)], {1: fx, 2: {}, **({3: {}} if far else {})}, linkparts.placed(P, [(1, lo, hi)]))
+
+
+def hand_names(P, hand, wanted, rec):
+    """the names that the hand-written pieces of the segments use of one another, of the files and of the library, into wanted;
+    and those of the segments that only a relocated word in the copy of a file names (rec: {module: its object})"""
+    for lo, hi, own, *_ in hand:
+        for at, v in unrelocated(P, lo, hi):
+            if v in (own, P.r.dgroup): continue
+            to = v * 16 + W(P.image, at - 2)
+            if at - 3 >= lo and P.image[at - 3] in (0x9A, 0xEA) and at - 2 not in P.rel and (v or to in P.lib): wanted[P.func(to)] = v, to - v * 16
+            elif v: wanted[seg(v)] = v, 0
+    if P.far_code and 'handmade' in P.rules: wanted.update({seg(v): (v, 0) for m in P.mods if m.name in rec for at, v in unrelocated(P, m.start, m.end, omffix.fixups(rec[m.name])) if v and v != P.r.dgroup})
 
 
 def plan(P, files, out, replace={}, unnamed=0):
@@ -108,11 +141,14 @@ def plan(P, files, out, replace={}, unnamed=0):
     for n, a in P.given.items(): p, o = a.split(':'); addr[n] = ('DS' if p == 'DS' else int(p, 16), int(o, 16))
     rec = {m.name: open(os.path.join(P.out, 'objects', m.name + '.OBJ'), 'rb').read() for m in P.mods if m.name not in right}
     used = {P.new.get(n, n) for b in [*objs.values(), *rec.values()] for o in [omffix.fixups(b)] for n in {o['ext'][f['target'][1]] for f in o['fixups'] if f['target'][0] == 2}}
-    wanted = {n: addr[n] for n in sorted(used) if n in addr} | ({} if P.far_code else {seg(v): (v, 0) for a, v in sorted(P.rel.items()) if P.mods[0].start <= a < P.mods[-1].end and v not in (0, P.r.dgroup)}); wanted |= P.source.wanted() if P.source else {}; rows = []; have = set(); linkparts.start_rows(P, wanted)
+    wanted = {n: addr[n] for n in sorted(used) if n in addr} | ({} if P.far_code else {seg(v): (v, 0) for a, v in sorted(P.rel.items()) if P.mods[0].start <= a < P.mods[-1].end and v not in (0, P.r.dgroup)}); wanted |= P.source.wanted() if P.source else {}; rows = []; have = set(); linkparts.start_rows(P, wanted); hand = P.pieces(); hand_names(P, hand, wanted, rec)
     P.mixed = [m.name for m in P.mods if m.name in rec and linkparts.mixed(P, m, rec[m.name])]
     def gap(lo, hi):
         if hi <= lo: return
         b = between(P, lo, hi, wanted); st = f'G{lo:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', hi - lo, 0)); have.update(omffix.fixups(b)['pubs'])
+    def handmade(upto):
+        while hand and (upto is None or hand[0][0] < upto):
+            lo, hi, own, name, align = hand.pop(0); b = between(P, lo, hi, wanted, own, name, align); st = f'G{lo:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', hi - lo, 0)); have.update(omffix.fixups(b)['pubs'])
     # the linker puts the files' code behind the start-up's and before the library's: in large, that is only what is in
     # _TEXT, no C file's
     c = linkparts.common(P, wanted)
@@ -145,6 +181,7 @@ def plan(P, files, out, replace={}, unnamed=0):
         if m.start >> 4 in paras and not m.start & 15: hollow(paras.index(m.start >> 4))
         if not P.far_code: gap(prev, m.start)
         elif k == ahead: gap(prev, first)
+        handmade(m.start)
         b = named(P, m, objs[m.name], wanted) if m.name in objs else copied(P, m, wanted)
         if m.name in objs and getattr(P, 'flat', None) and 'stuborder' in P.rules:
             x = stub_order(P, m, b)
@@ -153,7 +190,7 @@ def plan(P, files, out, replace={}, unnamed=0):
         rows.append((m.name, 'C' if m.name in right else 'copied', m.end - m.start, m.data[1] - m.data[0])); prev = prev if P.far_code else m.end
         if m.name in P.rows and m.name in right: b, n = linkparts.rows_object(P, m); st = f'I{m.start:04X}'; open(os.path.join(out, st + '.OBJ'), 'wb').write(b); rows.append((st, 'between', n, 0))
         elif m.name in P.rows: rows[-1] = (*rows[-1][:2], rows[-1][2] + 6 * sum(len(L) for _, L in P.rows[m.name]), rows[-1][3])
-    bare(); empty(None); hollow(None)
+    bare(); empty(None); hollow(None); handmade(None)
     if not P.far_code: gap(prev, first)
     elif ahead == len(P.mods): gap(P.libspans[0][1], first)
     for st, b in ('SEGMENTS', linkparts.segments(P, wanted, unnamed)), ('TAIL', linkparts.tail(P, wanted)):

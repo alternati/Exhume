@@ -276,7 +276,7 @@ def remembered(cache, settle):
 # at what it does read. (based, dpara, stack_at: huge changes the instructions themselves, by these)
 FLOW_READS = ('model', 'doubts', 'ranges', 'dg', 'c0_data', 'lib_data', 'bss_start', 'lib_bss', 'bss_end', 'text_end', 'segments', 'stack_at', 'held_data', 'huge', 'far_code', 'far_data', 'args')
 FLOW_SORTED = ('lib', 'libdata', 'proto', 'gives', 'rel', 'dpara')
-FLOW_IF_ANY = ('near_of',)                      # what few programs have: nothing in the key of the others
+FLOW_IF_ANY = ('near_of', 'other_ds')                      # what few programs have: nothing in the key of the others
 
 
 def flow_question(P):

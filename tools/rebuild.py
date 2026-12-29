@@ -124,10 +124,10 @@ class Rebuild:
         cblp, cp = w(2), w(4)
         s.end = (cp - 1) * 512 + cblp if cblp else cp * 512
         s.image = e[s.hdr:s.end]
-        s.rel = {}                                    # image offset of a relocated word -> its value
+        s.rel = {}; s.rel_frames = {}                 # image offset of a relocated word -> its value; -> the paragraph that the table gives it by
         for i in range(w(6)):
             o, sg = struct.unpack_from('<HH', e, w(0x18) + 4 * i)
-            a = sg * 16 + o; s.rel[a] = struct.unpack_from('<H', s.image, a)[0]
+            a = sg * 16 + o; s.rel[a] = struct.unpack_from('<H', s.image, a)[0]; s.rel_frames[a] = sg
         s.dgroup = s.cfg.dgroup_para
         # code segments: the paragraphs below DGROUP that relocations name, and the entry's
         s.paras = sorted({v for v in s.rel.values() if v < s.dgroup} | {w(0x16)})

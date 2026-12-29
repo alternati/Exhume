@@ -403,7 +403,7 @@ class Flow:
         b, x = i.memory_base, i.memory_index; seg = i.memory_segment; d = signed(s.P.written(f, i))
         if seg == R.CS: return None, None
         if b == R.BP or x == R.BP: return (s.cell(frame, d), None) if x == R.NONE else (None, None)
-        if b == R.NONE and x == R.NONE: return (s.cell(s.dgroup, i.memory_displacement), None) if seg == R.DS else (None, None)
+        if b == R.NONE and x == R.NONE: return (s.cell(s.dgroup, i.memory_displacement), None) if s.P.in_ds(i) else (None, None)
         at = i.ip + c.displacement_offset if c is not None and c.has_displacement and c.displacement_size == 2 else None
         if at in s.data:                              # an array and an index
             if x == R.NONE and isinstance(regs.get(b), Node): s.bases[at] = regs[b]

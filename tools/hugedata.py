@@ -31,7 +31,7 @@ class Bare:
 
 
 class HugeData:
-    huge = False; bare = {}; near_of = {}
+    huge = False; bare = {}; near_of = {}; other_ds = {}
 
     def data_segments(s):
         """s.dpara {the paragraph of a file's code: that of its data}, from the entries of its functions; s.data_paras: those, the other files' and DGROUP's.
@@ -175,7 +175,7 @@ class HugeData:
         p = s.dpara.get(s.para(f.start), s.r.dgroup)
         for i, c in f.code:
             s.based.discard(i.ip)
-            if i.memory_segment == R.DS and c.has_displacement and c.displacement_size == 2 and i.op_count and any(i.op_kind(k) == OpKind.MEMORY for k in range(i.op_count)) and i.mnemonic != M.LEA:
+            if i.memory_segment == R.DS and i.ip not in s.other_ds and c.has_displacement and c.displacement_size == 2 and i.op_count and any(i.op_kind(k) == OpKind.MEMORY for k in range(i.op_count)) and i.mnemonic != M.LEA:
                 i.memory_displacement = s.virtual(s.near_of.get(i.ip) or p, i.memory_displacement & 0xFFFF); s.based.add(i.ip)
 
     def through_segments(s, f):
@@ -265,6 +265,8 @@ class HugeData:
         file that something reaches"""
         rows = s.by_rows(); lo, hi = s.c0_data, s.lib_data; mods = s.mods; at = {f.start: k for k, m in enumerate(mods) for f in m.fns}; own = defaultdict(set)
         para = [s.dpara.get(s.para(m.start), s.r.dgroup) for m in mods]; begin = [(p - s.r.dgroup) * 16 for p in para]; have = defaultdict(list)
+        # (a file of which no function loads DS at its entry is not the compiler's, and has no segment of data that something shows)
+        none = {k for k, m in enumerate(mods) if s.para(m.start) not in s.dpara} if 'handmade' in s.rules and not rows else set()
         for k, p in enumerate(para): have[p].append(k)
         size = {**s.strings, **s.consts, **s.values}; things = []; through = []         # (address, its end, the first file that can have it, the last); (address, its end, the paragraph it is reached by)
         for r in s.refs + s.dref:
@@ -273,12 +275,15 @@ class HugeData:
             things.append((r.val, r.val + (size.get(r.val) or max(r.size, 1)), min(k), max(k))); through.append((*things[-1][:2], p))
         even = lambda v: v + (v & 1); pool = {e for d in (s.strings, s.consts) for e in (even(v + n) for v, n in d.items())}; parts = [filedata.Part(lo, lo, lo, 'shown')]
         for k in range(1, len(mods)):
+            if k in none: parts.append(parts[-1]); continue
             a = max([begin[k], parts[-1].lo] + [even(e) for v, e, x, y in things if y < k and v < begin[k] + 16]); b = max(a, min([begin[k] + 14, hi] + [v & ~1 for v, e, x, y in things if x >= k]))
             how = 'shown' if a == b or a in pool else 'likely' if b < begin[k] + 14 else 'range'; parts.append(filedata.Part(b if how == 'likely' else a, a, a if how == 'shown' else b, how))
         # the image ends with the last byte the linker was given, and the stack begins at the next paragraph: behind it is only what something reaches
         if rows: parts = [filedata.Part(m.data[0], *m.data, 'shown') for m in mods]
         elif s.held_data < hi == s.stack_at and hi - s.held_data < 16: hi = s.lib_data = s.data_end = min(hi, max([s.held_data] + [e for v, e, _, _ in things if v < hi])); s.bss_start = s.lib_bss = s.bss_end = hi; s.common = (hi, hi)
-        parts.append(filedata.Part(hi, hi, hi, 'shown')); s.parts = {'data': parts, 'bss': [filedata.Part(hi, hi, hi, 'shown')] * (len(mods) + 1)}
+        parts.append(filedata.Part(hi, hi, hi, 'shown'))
+        for k in sorted(none, reverse=True): parts[k] = parts[k + 1]
+        s.parts = {'data': parts, 'bss': [filedata.Part(hi, hi, hi, 'shown')] * (len(mods) + 1)}
         used = {r.val for r in s.refs if r.space == 'data' and r.form in ('direct', 'indexed')} | set(s.libdata)
         for k, m in enumerate(mods):
             m.bss = hi, hi

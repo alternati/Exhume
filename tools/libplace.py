@@ -195,8 +195,14 @@ def gaps(P):
             if m[0] not in used and at + len(m[1]) <= end and fits(at, m):
                 for r in rows(at + len(m[1]), end, used | {m[0]}): yield [(at, len(m[1]), m[0], m[3])] + r
     out = []
+    if 'handmade' in P.rules and P.far_code and len(P.segments) > 1 and P.segments[1][1] in P.unseen and len(spans) > 1:
+        # nothing shows where the first segment behind the library's begins, but that it is in these sixteen bytes: a row up to one of them counts
+        # when the library's own code calls each of its modules there
+        a = spans[-1][1]; called = lambda r: r and all(any(x[0] + o in P.libcode and n in P.libcode[x[0] + o] for n, (g, o) in omffix.fixups(x[3])['pubs'].items()) for x in r)
+        L = [r for b in range(max(a, end), end + 16) for r in rows(a, b, frozenset()) if called(r)] if a < end + 16 and end - a < N['gap_bytes'] else []
+        if L: out += max(L, key=lambda r: r[-1][0] + r[-1][1])
     for (_, a), (b, _) in zip(spans[1:], spans[2:] + [(end, end)]):
-        if not 0 < b - a < N['gap_bytes'] or b > end: continue
+        if out and b == end or not 0 < b - a < N['gap_bytes'] or b > end: continue
         L = []
         for r in rows(a, b, frozenset()):
             L.append(r)

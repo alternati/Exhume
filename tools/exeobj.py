@@ -60,6 +60,7 @@ import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libp
 from rulebook import N
 from farcode import FarCode
 from hugedata import HugeData
+from handcode import HandCode
 from cfunc import Fn, NotRead, WORD
 import objwrite
 from iced_x86 import Decoder, Code, FlowControl, Mnemonic as M, OpKind, Register as R
@@ -131,7 +132,7 @@ def library_code(r, e):
     return min(out, default=None)
 
 
-class Program(FarCode, HugeData):
+class Program(FarCode, HugeData, HandCode):
     def __init__(s, path, out=None, listing=True, rules=RULES, before=None):
         s.r = rebuild.Rebuild(path); s.cfg = s.r.cfg; s.rules = rules; s.init_args = (path, out, listing, rules)
         # an EXE with overlays is read as the program it is without them (ovlflat). The configuration is one for its path: it
@@ -245,7 +246,9 @@ class Program(FarCode, HugeData):
             elif 'uncalled' in s.rules and len(s.segments) > 1 and s.segments[1][1] in s.unseen and off + size < end + 16:
                 # nothing shows the first file's first function: the file begins where the library's last module ends
                 s.place(off, what, objb); end = off + size; s.segments[1] = end, s.segments[1][1]
-        for off, size, what, objb in libplace.gaps(s): s.place(off, what, objb)
+        for off, size, what, objb in libplace.gaps(s):
+            s.place(off, what, objb)
+            if s.far_code and len(s.segments) > 1 and off + size > s.segments[1][0]: s.segments[1] = off + size, s.segments[1][1]
         s.found_by = {'mapsmall': len(s.libmods)}
         # the variables every module of the C and mathematics libraries defines
         holds = {}; s.manager = set()
@@ -433,7 +436,7 @@ class Program(FarCode, HugeData):
                 bounds.remove(nxt); starts.remove(nxt)
         got = {}
         def add(a):
-            nxt = bounds[bisect.bisect_right(bounds, a)]; f, why = s.read(a, nxt)
+            nxt = s.before_next(a, bounds[bisect.bisect_right(bounds, a)]); f, why = s.read(a, nxt)
             out = compiled.behind_exit(s, f, nxt) if f and 'exitcode' in s.rules else None
             got[a] = Function(a, max(f.last(), out or 0) if f else nxt, f, why, s.frame(a)); return got[a], nxt
         def ours(f): return f.framed or not compiled.why_not(s, f.fn, known)
@@ -456,13 +459,15 @@ class Program(FarCode, HugeData):
         order = [got[a] for a in sorted(got)]; s.others = []
         # the compiler's: a frame, or code that shows nothing it does not write (compiled.py)
         keep = []
-        for f in order: (keep if f.framed or f.fn and ('frameless' not in s.rules or not compiled.why_not(s, f.fn, got)) else s.others).append(f)
+        # (what its paths reach has to be there read in order too: the compiler writes nothing but code in front of a function's tables)
+        broken = lambda f: 'handmade' in s.rules and f.fn and not f.fn.ins.keys() <= f.fn.whole()
+        for f in order: (keep if (f.framed or f.fn and ('frameless' not in s.rules or not compiled.why_not(s, f.fn, got))) and not broken(f) else s.others).append(f)
         if 'after' in s.rules and not s.far_code:
             # the linker lays the program's files first and what they need of the libraries behind them: a
             # function among the library's modules is a library's, though no module was found there
             b = s.library_start(keep); s.others += [f for f in keep if f.start >= b]; keep = [f for f in keep if f.start < b]
         s.fns = keep; s.at = {f.start: f for f in keep}
-        if s.far_code: s.first_bytes()
+        if s.far_code: s.first_bytes(); s.bounds()
         for f in keep: s.sweep(f)
         for f in keep:
             f.name = f'SUB_{s.base + f.start:X}' if f.pascal else f'_sub_{s.base + f.start:X}'
@@ -492,7 +497,7 @@ class Program(FarCode, HugeData):
             d = Decoder(16, s.image[p:min(p + 16, code)], ip=p); i = d.decode()
             if i.code == Code.INVALID: break
             dec.append((i, d.get_constant_offsets(i))); p += i.len
-        f.code = dec; s.rebase(f)
+        f.code = dec; s.ds_of(f); s.rebase(f)
         r = next((i for i, _ in reversed(dec) if i.flow_control == FC.RETURN), None)
         if r is not None and r.op_count and r.op0_kind == OpKind.IMMEDIATE16: f.pascal = r.immediate(0)
 
@@ -526,7 +531,7 @@ class Program(FarCode, HugeData):
         s.lonely()
 
     def in_ds(s, i):
-        return i.memory_segment == R.DS
+        return i.memory_segment == R.DS and i.ip not in s.other_ds
 
     def fn_refs(s, f):
         img = s.image; add = s.refs.append; prev = []
@@ -1622,7 +1627,7 @@ class Program(FarCode, HugeData):
                 fr, t, held = target(r); fx[1][at] = (3, True, fr, t); struct.pack_into('<HH', text, at, held, 0); continue
             if r.space == 'code' and r.form == 'call':
                 if m.start <= r.val < m.end: struct.pack_into('<H', text, at, (r.val - r.at - 2) & 0xFFFF); continue
-                fx[1][at] = (1, False, CS, (2, E(s.func(r.val)))); struct.pack_into('<H', text, at, 0); continue
+                fx[1][at] = (1, False, CS if not s.far_code or s.para(r.val) == s.para(m.start) else (0, 1), (2, E(s.func(r.val)))); struct.pack_into('<H', text, at, 0); continue
             if r.space == 'far':
                 fx[1][at] = (3, True, CS, (2, E(s.routine(r)))); struct.pack_into('<HH', text, at, 0, 0); continue
             if r.space == 'seg':
@@ -1734,7 +1739,7 @@ class Program(FarCode, HugeData):
 
     def analyse(s, fresh=True):
         def read(): s.load(fresh); s.find(); s.pending = []; s.decided = []; s.refs_of_code(); s.refs_of_data(); s.split_data(); s.signs(); s.modules(s.cfg.c_opts)
-        s.near_of = {}; s.near_open = []; s.gaps = []; read()
+        s.near_of = {}; s.other_ds = {}; s.near_open = []; s.gaps = []; read()
         # the overlaid files were read behind the root's: where the data says they were linked among them, read again so
         s.loose = set(); s.told = set(); s.gaps = []; b = s.linked_before() if s.flat and 'interleaved' in s.rules and not any(s.flat['before']) else None; loose, told, gaps = s.loose, s.told, s.gaps; s.gaps = []
         if b and any(b): s.__init__(*s.init_args, before=b); read()

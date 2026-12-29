@@ -267,6 +267,12 @@ class More:
             to = P.rel[a + 3] * 16 + W(P.image, a + 1); q = cm.piece(to)
             if q is p: rows[a + 1] = ['far', None, to]
             elif q and q.para == P.rel[a + 3] or to in P.lib: rows[a + 1] = ['far', routine(to) if P.far_code or P.rel[a + 3] == 0 else named(P.routine(exeobj.Ref(to, to, 'far', 'call', True, '', add=P.rel[a + 3]))), 0]
+        for r in cm.relocated if P.far_code else ():
+            # a far address among the data in the code
+            if r < 2 or not cm.address(r): continue
+            to = P.rel[r] * 16 + W(P.image, r - 2); p, q = cm.piece(r), cm.piece(to)
+            if not p or p.c or to not in cm.ins or q.para != P.rel[r]: continue
+            rows[r - 2] = ['far', None, to] if q is p else ['far', routine(to), 0]
         return cls(P, rows, names)
 
     def give(s, b, place, data={}):
@@ -286,11 +292,14 @@ class More:
                 g = next((q for q, m in enumerate(o['groups']) if m and m[0] == 'DGROUP'), None)
                 if kind == 'ds' and g is None: continue
                 for y in have: del F[y]
-                F[x] = ({'far': 3}.get(kind, 1), kind != 'near', (1, g) if kind == 'ds' else (5, None), t); struct.pack_into('<H', body[k], x, v & 0xFFFF)
+                F[x] = ({'far': 3}.get(kind, 1), kind != 'near', (1, g) if kind == 'ds' else (0, k) if kind == 'near' and s.P.far_code and n in s.names and s.names[n][0] != s.para_of(place, k) else (5, None), t); struct.pack_into('<H', body[k], x, v & 0xFFFF)
                 if size == 4: body[k][x + 2:x + 4] = b'\0\0'
                 done += 1
         if not done: return b
         return write(o, b, full(segs, body), fx, ext, order(o))
+
+    @staticmethod
+    def para_of(place, k): return place[k][1] if k in place else None
 
     def keys(s, lo, hi):
         if not hasattr(s, '_k'): s._k = sorted(s.rows)
@@ -362,7 +371,7 @@ class Segment(asmgen.Gen):
             s.items.append(('ins', o, n, s.line0)); body.append(f'        {s.fmt.format_mnemonic(i):<7} {"near ptr " if i.mnemonic != Mnemonic.CALL else ""}{s.src.name(f)[0]}'); return n
         if s.b(o)[0] == 0x0E and any(x in s.F for x in range(o + 2, o + 4)) and s.fix.get(o) is None: s.fix[o] = 'plain'
         s.assume = False; k = super().emit_ins(o, body)
-        if s.assume and s.fix.get(o) != 'db': body[-1] = f'        assume  ds:{s.seg}\n{body[-1]}\n        assume  ds:{s.src.data_segment or "nothing"}'
+        if s.assume and s.fix.get(o) != 'db': body[-1] = f'        assume  ds:{s.assume}\n{body[-1]}\n        assume  ds:{s.src.data_segment or "nothing"}'
         if s.dbwhy.get(o) == 'assembly error': s.dbwhy[o] = 'encoding'
         return k
 
@@ -391,7 +400,7 @@ class Segment(asmgen.Gen):
         t, group = s.src.name(f); size = size + ' ptr ' if size else ''; mine = s.src.data_segment
         if i.memory_segment == Register.DS and i.segment_prefix == Register.NONE:
             if group == mine: return f'{size}{group}:{t}' + (f'[{"+".join(regs)}]' if regs else '')
-            if group is None: s.assume = True                     # DS is this segment here
+            if group is None: s.assume = s.seg if f['target'][0] == 0 else 'nothing'        # DS is this segment here, or the one of a name of another object
         if seg == 'cs' and group is None: return f'{size}cs:{t}' + (f'[{"+".join(regs)}]' if regs else '')
         return f'{size}{seg or ("ss" if i.memory_segment == Register.SS else "ds")}:[{"+".join([*regs, s.src.value(f)])}]'
 
@@ -569,7 +578,7 @@ class Source:
         body = {k: g.text() for k, g in s.gens.items()}
         # (the data come first: the assembler goes over the source once, and wants to know a variable when an instruction names it)
         for k, n, c, ln in sorted(G, key=lambda g: g[0] in s.gens):
-            if not ln: continue
+            if not ln and not s.publics[k]: continue
             L += [head(k, n, c)]; g = s.gens.get(k)
             if g:
                 cpu = g.cpu(); base = f'        assume  cs:{n},ds:{s.data_segment or "nothing"}'; L += [base, *([f'        {cpu}'] if cpu else []), '        ' + ('.387' if cpu == '.386' else '.8087')] + (['        ' + ('jumps' if g.jumps else 'nojumps')] if any(x.jumps for x in s.gens.values()) else []) + [f'        extrn   {x}:near' for x, (q, w) in sorted(s.kind.items()) if q == 'near' and w == k]
