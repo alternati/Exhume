@@ -168,7 +168,7 @@ def compiled(P, m, ref, objb, named, right, proved=True):
     anything else than the EXE there is left out, but for a control (proved=False), which wants to see what a change makes"""
     x = wholefile.Placed(P, m, objb, named); y = wholefile.Placed(P, m, ref); o = omffix.fixups(ref); near = in_dgroup(P, o)
     if x.code is None or y.code is None: return ref, []
-    code = x.calls(x.o['data'][x.code]); at = {n: a for a, n in x.pubs.get(x.code, ())}; seg = {x.code: y.code, x.data: y.data, x.bss: y.bss}; own(o); pubs = o['pubs']
+    code = x.calls(x.o['data'][x.code]); at = {n: a for a, n in x.pubs.get(x.code, ())}; seg = {x.code: y.code, x.data: y.data, x.bss: y.bss}; pubs = o['pubs']
     def place(v):
         """(the segment of the module, how far in it) of an address from DGROUP"""
         for k, (lo, hi) in ((y.data, m.data), (y.bss, m.bss), (y.code, (m.start - P.dg, m.end - P.dg))):

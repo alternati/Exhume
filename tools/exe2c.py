@@ -578,6 +578,8 @@ class Stage:
                 done[k] = True; out.append([k, st, len(seen), right])
                 print(f"link: control, a changed {k} in the assembler of {st}: ".replace(' of its C in the assembler of ', ' in the C of functions of ') + (f"seen, {len(seen)} bytes differ" + (', the one changed' if right else ', NOT the one changed') if seen else 'NOT SEEN' if c else 'it does not link'))
             if len(done) == 3 or len(done) == 2 and not any(A[x]['C'] for x in on): break
+        for k, where in ('instruction', 'the assembler'), ('datum', 'the assembler'), ('constant of its C', 'the C of a function that the assembler leaves room for'):
+            if on and cfg and k not in done: print(f'link: control, a changed {k.split()[0]}: {where} has none that can be changed alone')
         shutil.rmtree(w, ignore_errors=True); return out
 
     # ---------------------------------------------------------------- link

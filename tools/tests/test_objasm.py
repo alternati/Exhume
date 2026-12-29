@@ -88,7 +88,7 @@ static int own(int n) {{ return n * 77; }}
 int {0}(int n) {{ {b}[1] = n; return {2}(n) + {b}[n] + own(n); }}
 %sint {2}(int n) {{ switch (n) {{ case 0: return {0}(3); case 1: puts("another"); return 9; case 2: return {a}; case 3: return 2; case 4: return 8; }} return {b}[2]; }}
 '''
-SECOND = 'int {1}(int n) {{ puts("one string"); return {a} += n * 1234; }}\n'
+SECOND = 'int {1}(int n) {{ puts("one string"); return {a} += n * 1234 + *{b}; }}\n'
 NAMES = {'0': 'first', '1': 'second', '2': 'third', 'a': 'kept', 'b': 'three'}
 
 
@@ -180,6 +180,11 @@ class Written(unittest.TestCase):
                 self.assertEqual(t.count('; from its C, in files/'), 3); self.assertIn('4D2h', t); self.assertNotIn('4Dh', t); self.assertEqual(sum(res[st]['instructions'].values()) + res[st]['data'].get('encoding', 0), second.end - second.start)
                 m = next(m for m in P.mods if m.name == st); was = P.source.objs[st]; other = split(P, model, lambda t: t.replace('return 9', 'return 11'))[st]
                 self.assertEqual([x[3] for x in objasm.compiled(P, m, P.source.copies[st], *other)[1]], [own.name, first.name]); b = objasm.compiled(P, m, was, *other, False)[0]; (g, x), = objasm.moved(was, b)
+                # an object can have a name of its own as an external one too: it is the same place
+                ref = P.source.copies[st]; o = fixups.fixups(ref); segs, body, fx = objasm.parts(o, ref); name = next(n for n, (_, z) in o['pubs'].items() if n.startswith('_g_') and z); k, z = o['pubs'][name]; n = 0
+                for f in o['fixups']:
+                    if f['loc'] == 1 and f['rel'] and (f['target'] == (0, k) or f['target'][0] == 2 and o['ext'][f['target'][1]] == name) and objasm.held(o, f) == z: fx[f['seg']][f['off']] = f['loc'], f['rel'], f['frame'], (2, len(o['ext'])); body[f['seg']][f['off']:f['off'] + 2] = b'\0\0'; n += 1
+                self.assertTrue(n); again = objasm.write(o, ref, objasm.full(segs, body), fx, o['ext'][1:] + [name], objasm.order(o)); self.assertEqual(objasm.effect(again), objasm.effect(ref)); self.assertEqual(len(objasm.compiled(P, m, again, *split(P, model)[st])[1]), 3)
                 P.source.objs[st] = b; self.assertIsNotNone(relink.link(P, files, os.path.join(d, 'k'))[0]); self.assertEqual(relink.places(os.path.join(d, 'link'), os.path.join(d, 'k')), [m.start + x]); self.assertTrue(third.start <= m.start + x < third.end)
 
     def test_same_twice(self):
