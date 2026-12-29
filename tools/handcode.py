@@ -135,6 +135,18 @@ class HandCode:
             if at < b and (any(img[at:b]) or not s.flat and (not L or file or b - at > 15)): out.append((at, b, p, name, align))
         return out
 
+    def mixed_paras(s):
+        """the paragraphs of the segments with a byte, not zero, that is in none of the compiler's functions: no file of the compiler's has one"""
+        if not s.far_code or 'handmade' not in s.rules: return set()
+        img = s.image; out = {p for a, b, p, *_ in s.pieces() if any(img[a:b])}
+        for m in s.mods:
+            at = m.start
+            for f in sorted(m.fns, key=lambda f: f.start):
+                if any(img[at:f.start]): out.add(s.para(m.start))
+                at = max(at, f.end)
+            if any(img[at:m.end]): out.add(s.para(m.start))
+        return out
+
     def ds_of(s, f):
         """what a function that sets DS itself reaches through it. The compiler does that at the entry alone, for the file's own data: a function that
         does it elsewhere is hand-written, and an operand through DS behind it is of the segment it has loaded. s.other_ds {instruction: paragraph, or

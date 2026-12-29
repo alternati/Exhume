@@ -103,6 +103,53 @@ def why_not(ctx, fn, own, start=None):
     return None
 
 
+def refused(ctx, fn, own):
+    """why_not, for a function with a frame too"""
+    o = fn.order
+    try: k = o.index(fn.entry); return why_not(ctx, fn, own, (k, {'SI', 'DI', 'BP', 'DS'} if fn.bp else {x.upper() for x in fn.saved}))
+    except (ValueError, StopIteration): return 'its entry'
+
+
+def foreign(ctx, fn, own):
+    """what shows in its own code that a function is not the compiler's, or None: what the compiler can not write from C (why_not), what it takes from the stack
+    and did not put there (takes), or an end that is none, since the compiler ends each with its return (frame.c). It is for one that has no right C:
+    C can have __emit__, _AX and geninterrupt() in it, and then says so by itself"""
+    w = refused(ctx, fn, own)
+    if w: return w
+    i = takes(fn)
+    if i is not None: return f'{i}: takes from the stack what it did not put there'
+    last = fn.ins[max(fn.ins)]
+    return None if last.flow_control in (FC.RETURN, FC.UNCONDITIONAL_BRANCH, FC.INDIRECT_BRANCH) else f'{last}: its last, and it runs on into what lies behind it'
+
+
+def takes(fn):
+    """the instruction that takes from the stack what the function has not put there, or None: a caller's register, an argument or the return
+    address by a POP. The compiler gives back what it has saved and no more (a routine that removes its own arguments does so by RET n). What a routine
+    it calls removes is not known here, so the depth is the most there can be"""
+    seen = {}; times = {}; todo = [(fn.order[0], 0, None)]; much = 0x8000          # much: it is not known how deep, or a loop makes it deeper each time
+    while todo:
+        p, d, bp = todo.pop()
+        while p in fn.ins and seen.get(p, -1) < d:
+            times[p] = times.get(p, 0) + 1; d = much if times[p] > 3 else d; seen[p] = d; i = fn.ins[p]; m = i.mnemonic; fc = i.flow_control; word = lambda k: i.immediate(k) & 0xFFFF
+            if m in (M.PUSH, M.PUSHF): d += 2
+            elif m in (M.POP, M.POPF):
+                d -= 2 if d < much else 0
+                if d < 0: return i
+            elif m == M.ENTER: bp = d + 2; d += 2 + word(0)
+            elif m == M.LEAVE: d = max(0, (bp or 2) - 2)
+            elif m == M.MOV and i.op_count == 2 and i.op1_kind == OpKind.REGISTER and is_reg(i, 0, R.BP) and i.op1_register == R.SP: bp = d
+            elif m == M.MOV and i.op_count == 2 and is_reg(i, 0, R.SP): d = bp if i.op1_kind == OpKind.REGISTER and i.op1_register == R.BP and bp is not None else much
+            elif m in (M.SUB, M.ADD, M.INC, M.DEC) and is_reg(i, 0, R.SP):
+                n = 1 if m in (M.INC, M.DEC) else word(1) if i.op1_kind != OpKind.REGISTER else None; n = n - 0x10000 if n is not None and n >= 0x8000 else n
+                d = much if n is None or d >= much else max(0, d + (n if m in (M.SUB, M.DEC) else -n))
+            d = min(d, much)
+            if fc in (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH) and i.op0_kind == OpKind.NEAR_BRANCH16: todo.append((fn.ctx.near(i), d, bp))
+            for t in fn.tables.get(p, ()): todo.append((t, d, bp))
+            if fc in (FC.UNCONDITIONAL_BRANCH, FC.INDIRECT_BRANCH, FC.RETURN): break
+            p = i.next_ip
+    return None
+
+
 def search(ctx, ins, i):
     """is the LOOP i the step of LOWER_SWITCH_TABLE_SCAN (switch.c:106): `add bx,2` before it, and back to what takes a value of CS:[BX]?"""
     t = ins.get(ctx.near(i)); b = next((x for x in ins.values() if x.next_ip == i.ip), None)

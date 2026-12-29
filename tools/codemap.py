@@ -537,9 +537,7 @@ class CodeMap:
 
     def not_compiled(s, f):
         """why_not of compiled.py, for a function with a frame too"""
-        fn = f.fn; o = fn.order
-        try: k = o.index(fn.entry); return compiled.why_not(s.P, fn, s.P.at, (k, {'SI', 'DI', 'BP', 'DS'} if fn.bp else {x.upper() for x in fn.saved}))
-        except (ValueError, StopIteration): return 'its entry'
+        return compiled.refused(s.P, f.fn, s.P.at)
 
     def rest(s):
         """what is no instruction, and why"""

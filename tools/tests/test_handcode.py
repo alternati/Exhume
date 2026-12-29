@@ -403,6 +403,18 @@ class Handcode(unittest.TestCase):
             except (Exception, SystemExit): got['handmade' in rules] = False
         self.assertEqual(got, {True: True, False: False})
 
+    def test_not_the_compilers(self):
+        """what its own code or its segment shows to be hand-written is; nothing of the C files is"""
+        import exeobj, compiled
+        for model, files, hand, unseen in ('l', KINDS, 4, 0), ('l', HARD, 7, 0):
+            d = self.temp(); test_link.make(d, model, dict(files=files)); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); C = {n.upper() for n, v in files.items() if v[0] != 'asm'}; true = {}; mixed = P.mixed_paras()
+            for m in re.finditer(r'^ (\w+):(\w+) (\w+) C=CODE   S=(\w+) +G=\S* +M=(\w+)', open(os.path.join(d, 'P.MAP')).read(), re.M):
+                if m[1] != '0000' and int(m[3], 16): a = int(m[1], 16) * 16 + int(m[2], 16); true[a, a + int(m[3], 16)] = m[5].upper() in C
+            got = {True: [0, 0], False: [0, 0]}
+            for f in P.fns:
+                c = next(c for (a, b), c in true.items() if a <= f.start < b); got[c][bool(compiled.foreign(P, f.fn, P.at) or P.para(f.start) in mixed)] += 1
+            self.assertEqual(got[True][1], 0); self.assertGreater(got[True][0], 3); self.assertEqual(got[False], [unseen, hand])
+
     def test_table(self):
         """the paragraph that the table of relocations gives a place by is that of its segment; a table that a packer has undone gives others, and is not believed"""
         import exeobj
