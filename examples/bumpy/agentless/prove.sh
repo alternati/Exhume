@@ -1,5 +1,5 @@
 #!/bin/sh
-# Get Bumpy's C from the executable alone and prove it: no agent, no listing, no source of the Bumpy
+# Get Bumpy's source, C and assembler, from the executable alone and prove it: no agent, no listing, no source of the Bumpy
 # project. Everything written goes to $OUT (default build/bumpy-agentless in this checkout).
 #
 #   examples/bumpy/agentless/prove.sh
@@ -17,7 +17,7 @@ OUT=${OUT:-$ex/build/bumpy-agentless}
 export EXHUME="$ex" EXHUME_BUILD="$OUT"
 PY=${PY:-$ex/.venv/bin/python}
 mkdir -p "$OUT/proof"
-$PY "$ex/tools/exe2c.py" --config "$here/exhume.toml" --no-listing objects switches decompile judge files link report > "$OUT/proof/exe2c.txt" 2>&1 || { tail -5 "$OUT/proof/exe2c.txt"; exit 1; }
-grep -E '^(judge|files: against|link: (EQUAL|DIFFERENT|NOT|[0-9]))' "$OUT/proof/exe2c.txt" || true
+$PY "$ex/tools/exe2c.py" --config "$here/exhume.toml" --no-listing objects switches decompile judge files assembler link report > "$OUT/proof/exe2c.txt" 2>&1 || { tail -5 "$OUT/proof/exe2c.txt"; exit 1; }
+grep -E '^(judge|files: against|assembler|link: (EQUAL|DIFFERENT|NOT|[0-9]|control))' "$OUT/proof/exe2c.txt" || true
 echo "the report: $OUT/exe2c/report.md"
 grep -q '^link: EQUAL' "$OUT/proof/exe2c.txt"
