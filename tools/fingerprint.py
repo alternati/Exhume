@@ -132,7 +132,9 @@ def main(path):
     elif d[0x1E] == 0xFB:
         v = d[0x1F]
         known = {0x20: 'Turbo C 2.x\'s TLINK (measured: Turbo C 2.01)',
-                 0x30: 'Borland C++ 2.0\'s TLINK 4.0 (measured: its HELLO.EXE and BCC.EXE)',
+                 # one mark for three: it does not say which. The runtime's copyright line does, below: 1990 is Turbo C++ 1.0x, 1991 Borland C++
+                 0x30: 'TLINK 3.0, 3.01 or 4.0, and the mark does not tell which (measured: Turbo Assembler 2.0\'s, Turbo C++ 1.01\'s, Borland C++ 2.0\'s). '
+                       'The copyright line of the compiler\'s start-up, below, tells the compiler',
                  0x50: 'TLINK 5.x of Borland C++ 3.0/3.1 (measured: Turbo Pascal 7\'s TEMC.EXE and MAKE.EXE)',
                  0x61: 'TLINK 6.1 of Borland C++ 4.x (measured: Scorched Earth 1.5)'}
         print(f'    linker marker FB {v:02X} at 1Eh: {known.get(v, "a Borland TLINK, version byte not yet measured")}')
