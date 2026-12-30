@@ -65,7 +65,7 @@ def named(P, m, b, wanted):
         elif a[0] == 'DS' and m.bss[0] <= a[1] < m.bss[1]: more.setdefault(at['_BSS'], []).append((n, a[1] - m.bss[0]))
         elif P.huge and n in mine: more.setdefault(at['_DATA'], []).append((n, 0))
         elif P.far_code and n.startswith('_seg_'):
-            if m.start >= 0 and n == seg(P.para(m.start)): more.setdefault(at['CODE'], []).append((n, 0))             # (the paragraph is all that it is for)
+            if m.start >= 0 and n == seg(P.para(m.start)) and first_of(P, n) == m.start: more.setdefault(at['CODE'], []).append((n, 0))             # (the paragraph is all that it is for)
         elif a[0] != 'DS' and m.start <= a[0] * 16 + a[1] < m.end: more.setdefault(at['CODE'], []).append((n, a[0] * 16 + a[1] - m.start))
     end = make_record(0x8A, b'\0'); extra = b''.join(make_record(0x90, bytes([k != at['CODE'] and not P.huge, k]) + b''.join(nm(n) + struct.pack('<HB', a, 0) for n, a in L[q:q + 20])) for k, L in more.items() if k for q in range(0, len(L), 20))
     if not b.endswith(end): return b
@@ -98,10 +98,10 @@ def stub_order(P, m, b):
     return b''.join(recs[:first] + new + recs[first:])
 
 
-def a_piece(P, name, own):
-    """whether a gap may give the name of a segment: its own, or one that no file and no other piece begins"""
-    if own is not None and name == seg(own): return True
-    return name not in {seg(P.para(m.start)) for m in P.mods if m.start >= 0} | {seg(p) for _, _, p, *_ in P.pieces()}
+def first_of(P, name):
+    """where the first of the objects begins that have a part of the segment of that name, a file's or a hand-written piece's: that one gives the name, and no
+    other does, since a segment can have both. None: no file and no piece is in it"""
+    return min([m.start for m in P.mods if m.start >= 0 and name == seg(P.para(m.start))] + [a for a, _, p, *_ in P.pieces() if name == seg(p)], default=None)
 
 
 def between(P, lo, hi, wanted, own=None, name='_TEXT', align=1):
@@ -110,8 +110,8 @@ def between(P, lo, hi, wanted, own=None, name='_TEXT', align=1):
     body = bytearray(P.image[lo:hi]); pubs = [(n, a[0] * 16 + a[1] - lo) for n, a in wanted.items() if a[0] != 'DS' and lo <= a[0] * 16 + a[1] < hi]
     ext = []; fx = {}; far = [] if own is None else [(1, '_TEXT', 'CODE', b'')]
     # (the name of a segment is for its paragraph alone: any place of the segment will do)
-    if P.far_code: pubs = [x for x in pubs if not x[0].startswith('_seg_') or a_piece(P, x[0], own)]
-    if own is not None and seg(own) in wanted and next(a for a, _, p, *_ in P.pieces() if p == own) == lo: pubs = [x for x in pubs if x[0] != seg(own)] + [(seg(own), 0)]
+    if P.far_code: pubs = [x for x in pubs if not x[0].startswith('_seg_') or first_of(P, x[0]) is None]
+    if own is not None and seg(own) in wanted and first_of(P, seg(own)) == lo: pubs.append((seg(own), 0))
     for at, v in unrelocated(P, lo, hi):
         if own is not None and v != P.r.dgroup:
             call = P.image[at - 3] in (0x9A, 0xEA) and at - 3 >= lo and at - 2 not in P.rel; to = v * 16 + W(P.image, at - 2); n = P.func(to) if call and v != own and (v or to in P.lib) else seg(v)

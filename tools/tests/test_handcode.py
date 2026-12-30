@@ -340,6 +340,53 @@ MEDIUM = {**HARD, 'SIMPLE': ('asm', SIMPLE.replace('large', 'medium')), 'WMORE':
 # more than 64 KB of code: a routine's address in another paragraph than its segment's, where the next one's begins
 BIG = "BIG{0}_TEXT segment word public 'CODE'\n assume cs:BIG{0}_TEXT\n public _big{0}\ntab label byte\n dw 1500 dup (9A3Ch,1234h,0E8h,55h,8BECh,5DC3h,0CBh,33C0h,7777h,0FFFFh)\n_big{0} proc far\n mov bx,sp\n mov bx,ss:[bx+4]\n mov al,cs:tab[bx]\n cbw\n ret\n_big{0} endp\nBIG{0}_TEXT ends\n end\n"
 LARGE = {'MAIN': ('-G -O', A + 'extern int far big1(int), far big2(int), far big3(int), far last(int); int main(void) { return big1(1) + big2(2) + big3(3) + last(4); }\n'), **{f'BIG{n}': ('asm', BIG.format(n)) for n in (1, 2, 3)}, 'LAST': ('-O', 'static int k = 4; int far last(int n) { puts("far away"); k += n; return k; }\n')}
+# one segment with hand-written code in front and, behind it, functions with a frame, which read as a C file's; another file names the segment and calls nothing there
+DRIVER = """DRV_TEXT segment word public 'CODE'
+        assume cs:DRV_TEXT
+        public _first,_draw,_wipe,state
+state   dw 7,9
+_first  proc far
+        mov ax,cs:state
+        xchg al,ah
+        out 42h,al
+        ret
+_first  endp
+_draw   proc far
+        push bp
+        mov bp,sp
+        mov ax,[bp+6]
+        add ax,[bp+8]
+        pop bp
+        ret
+_draw   endp
+_wipe   proc far
+        push bp
+        mov bp,sp
+        mov ax,[bp+6]
+        shl ax,1
+        pop bp
+        ret
+_wipe   endp
+DRV_TEXT ends
+        end
+"""
+PEEK = """        extrn state:word
+PEEK_TEXT segment word public 'CODE'
+        assume cs:PEEK_TEXT
+        public _look
+_look   proc far
+        push ds
+        mov ax,seg state
+        mov ds,ax
+        mov ax,ds:[2]
+        pop ds
+        ret
+_look   endp
+PEEK_TEXT ends
+        end
+"""
+SHARED = dict(MAIN=('-G -O', A + 'extern int far first(void), far draw(int, int), far wipe(int), far look(void), far more(int); int kept = 3;\nint main(void) { int k = first() + draw(1, 2) + wipe(3) + look(); printf("%d\\n", k); return more(k); }\n'),
+              DRV=('asm', DRIVER), PEEK=('asm', PEEK), MORE=('-O', 'extern int kept; int far more(int n) { return n * kept; }\n'))
 PROGRAMS = {('kinds', 'm'): KINDS, ('kinds', 'l'): KINDS, ('kinds', 'h'): KINDS, ('hard', 'm'): MEDIUM, ('hard', 'l'): HARD, ('big', 'l'): LARGE}
 
 
@@ -428,6 +475,17 @@ class Handcode(unittest.TestCase):
         for what, b in dict(cut=at[:-1], pop=at[:9] + b'\x59' + at[9:], zeros=at[:8] + b'\0\0' + at[8:], odd=at[:8] + b'\x27' + at[8:], outside=at.replace(b'\x75\xFB', b'\x75\x7B'), inside=at.replace(b'\x75\xFB', b'\x75\xF9'), float=at[:8] + b'\xD9\xE8' + at[8:], tiny=b'\xF8\xC3', ends=b'\xC3' * 5, low=bytes.fromhex('0A060605250A4B0AC3'), words=b'PQRS, WORDS THAT READ AS CODE\0\xB8\1\0\xC3', text=b'the title', ints=bytes(range(1, 9))).items():
             with self.subTest(what): self.assertEqual(ask(b), [])
         far = bytes.fromhex('50 9A34127856 C3'); self.assertEqual((ask(far), ask(far, {0x1234 + 0x56780}, {4})), ([], [0]))
+
+    def assembled(self, model, files):
+        """the program linked again, all of it from assembler: equal, nothing copied, and nothing mended"""
+        import test_objasm
+        P, res, (c, rows), _, _ = test_objasm.written(self.temp(), model, dict(files=files)); self.assertEqual({n: r['why'] for n, r in res.items() if not r['linked']}, {})
+        self.assertTrue(c and c['equal']); self.assertEqual([r for r in rows if r[1] in ('copied', 'between') and r[2] + r[3]], []); self.assertEqual(P.mends.say(), []); return P
+
+    def test_shared(self):
+        """a segment that has hand-written code and what reads as a C file has one name, which one of the two objects gives"""
+        for model in 'lh':
+            with self.subTest(model): P = self.assembled(model, SHARED); mine = {p for _, _, p, *_ in P.pieces()}; self.assertTrue(mine & {P.para(m.start) for m in P.mods})
 
     def test_table(self):
         """the paragraph that the table of relocations gives a place by is that of its segment; a table that a packer has undone gives others, and is not believed"""
