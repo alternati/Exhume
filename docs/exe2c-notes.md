@@ -1,4 +1,6 @@
-# C from a stripped EXE (Turbo C++ 1.01)
+# C from a stripped EXE: notes for who works on the stage
+
+How `tools/exe2c.py` finds what it finds, what each file of its output has, how a change of it is tested, and its limits in detail. To use it on a program, read [exe2c.md](exe2c.md).
 
 `tools/exe2c.py` takes a program whose object files are lost and gives C for each function the compiler made. Three things happen, and only the middle one is not Exhume's:
 
@@ -49,6 +51,7 @@ It can be stopped at any time, and the same command goes on where it was (below)
 | `files` | `decompile` | `files/`, `files.json` |
 | `assembler` | `files` | `asm/` |
 | `link` | `files`, and `assembler` where bytes are not to be copied | `link/`, `link.json` |
+| `source` | `files`, `assembler` and `link` | the user's directory, `[exe2c] source` |
 | `control` | `judge` | what the checks see |
 | `report` | `decompile`; it has of the others what there is | `report.md` |
 
@@ -253,7 +256,18 @@ What else TLINK puts in an EXE, and the link has to give it (`tools/linkparts.py
 
 A copied file has its relocations in the EXE's order. So the order does not show any more that a copied file is really two: the link says which copied files have an order that the compiler gives no one file.
 
+**A control's link is not mended** (`relink.as_it_is`): with the fault mended there is nothing left to see, and what was mended would stay in `mended.json` for the next link. A change that the linker refuses shows nothing of the comparison, and another is tried, up to six of a kind. Then the control is said not to have been tried, with the reason. One that is linked and not seen makes the step fail.
+
 Its control changes a constant, exchanges two variables and changes an initial value, one at a time, in the C of a file that is right, links again, and must see each: the image is compared with the one linked without the change. A program without a file that has one of the three says so. In the assembler it changes the number of one instruction and one datum, and in the C of a function that the assembler leaves room for a constant: the EXE has to differ in that byte and in no other.
+
+## The user's directory
+
+`source` writes it (`tools/srcdir.py`), and `tools/srcbuild.py` builds it; the head of each has the details.
+
+- **What a part is.** A file that is `equal` is its C and nothing else. A file with only some functions right is two: the C of those, with every variable `extern`, and the assembler of the rest, which has a line of room where one of them goes. The builder compiles the C, takes each function and its strings out of the object, and puts them in their room, so that nothing changed gives the same object. A function that the C defines wins over the assembler's of the same name; one that the assembler does not have goes behind the others. All else is assembler alone.
+- **What is not the program's own** is in `original/`: the facts that the build compares with, the names that the link gives as numbers, and the objects that have no byte.
+- **Nothing is given that was not built.** The step runs `build.sh` once, and gives the directory only if it builds what the step `link` had.
+- **Whose it is.** `original/facts.json` has the sum of every file as it was written. A directory where one differs, or with a file more, is the user's: the step leaves it. In the output, `written.json` has the same for `files/`, `src/` and `asm/`: no step but `report` runs when one of those was changed, since `link` takes the objects and not the sources, and the steps before it write them again. `--discard` goes on.
 
 ## The large model
 

@@ -37,10 +37,11 @@ Paths are relative to `[project] root` (and root to the config file) unless abso
 
 ## [exe2c]
 
-For `tools/exe2c.py`, C from a stripped Turbo C++ 1.01 EXE ([exe2c.md](exe2c.md)).
+For `tools/exe2c.py`, C from a stripped Turbo C++ 1.01 EXE ([exe2c.md](exe2c.md); its workings in [exe2c-notes.md](exe2c-notes.md)).
 
 - `decompiler`: the checkout of the decompiler, a path relative to the project's root. The environment's `EXHUME_DECOMPILER` wins over it. One of the two is required.
 - `out`: where everything goes (default `<build>/exe2c`). The `objects` step deletes it first.
+- `source`: the directory of sources to change and to build, a path relative to the project's root (default `source`). `--source DIR` wins over it. One that has been changed is never written over.
 - `budget`, `switches_budget`: compiles a function may take when it is decompiled (400) and while switches are tried (20).
 - `switches_budget_of`: the second for single functions, by address: `{ "2104" = 40 }`. For a function whose switches 20 compiles do not show.
 - `faults`: matching functions in which `control` plants faults, evenly spread (60; 0 is all).
