@@ -347,6 +347,40 @@ srcdir.write = write
         """a comparison that sees nothing proves nothing: the command fails"""
         rc, t = self.exe2c(self.d, 'link', 'report', before='relink.changed = lambda *a: 0'); self.assertNotEqual(rc, 0, t); self.assertIn('NOT SEEN', t)
 
+    # a wrong limit: the second file, which is not all C, begins one byte too early, and so the link is one byte longer there than the EXE
+    LIMIT = """import exeobj
+modules = exeobj.Program.modules
+def wrong(P, *a, **k): r = modules(P, *a, **k); P.mods[1].start -= 1; return r
+exeobj.Program.modules = wrong
+"""
+    def of_both(self):
+        """the finished run with a file that has C and assembler: its name"""
+        p = os.path.join(self.out, 'files.json'); L = json.loads(self.read('build', 'exe2c', 'files.json')); m = L[1]['name']; L[1].update(exe='differs', wrong={min(re.findall(r'/\* FUNCTION (\S+)', self.read('build', 'exe2c', 'files', m + '.C'))): 'said by the test'})
+        with open(p, 'w') as h: json.dump(L, h)
+        d = os.path.join(self.out, 'files', 'named'); os.makedirs(d, exist_ok=True); shutil.copy(os.path.join(self.out, 'files', m + '.OBJ'), d); shutil.rmtree(os.path.join(self.d, 'source')); return m
+
+    def linker(self, opts):
+        with open(os.path.join(self.d, 'exhume.toml'), 'a') as f: f.write(f'[rebuild]\nlink_opts = "{opts}"\n')
+
+    def test_link_not_equal(self):
+        """what lies before the changed byte has another length: it is looked for where this link has it. The directory is given, and says what it is not"""
+        self.of_both(); rc, t = self.exe2c(self.d, 'assembler', 'link', 'source', 'report', before=self.LIMIT); self.assertEqual(rc, 0, t); self.assertIn('link: NOT equal', t); L = [l for l in t.split('\n') if 'control, ' in l and ' of M' in l]; self.assertTrue(L, t)
+        for l in L: self.assertRegex(l, 'seen, 1 byte differs, the one changed$')
+        self.assertIn('NOT equal to', self.read('build', 'exe2c', 'report.md')); self.assertNotIn('**not', self.read('build', 'exe2c', 'report.md')); self.assertIn('is not the original', self.read('source', 'README.txt'))
+        rc, t = build(os.path.join(self.d, 'source')); self.assertEqual(rc, 0, t); self.assertIn('never gave the original', t); self.assertNotIn('byte for byte', t)
+
+    def test_control_seen_elsewhere(self):
+        """not seen, and seen in another place, are two things, and both make the step fail, in a link that is equal and in one that is not"""
+        self.of_both()
+        for limit in '', self.LIMIT:
+            rc, t = self.exe2c(self.d, 'assembler', before=limit); self.assertEqual(rc, 0, t)
+            for fault, yes, no in ('relink.places = lambda *a: []', 'did not see a fault that was put there: ', 'saw a difference'), ('was = relink.places\nrelink.places = lambda *a: [x + 1 for x in was(*a)]', 'saw a difference, and not the fault that was put there', 'did not see'):
+                with self.subTest((bool(limit), yes)): rc, t = self.exe2c(self.d, 'link', before=limit + fault); self.assertNotEqual(rc, 0, t); self.assertIn('link: NOT equal' if limit else 'link: EQUAL', t); self.assertIn(yes, t); self.assertNotIn(no, t)
+
+    def test_map_that_does_not_say(self):
+        """without the detailed map nothing says where the byte is in a link that is not equal: that is said, and is no fault"""
+        self.of_both(); self.linker('/c /m'); rc, t = self.exe2c(self.d, 'assembler', 'link', 'report', before=self.LIMIT); self.assertEqual(rc, 0, t); self.assertIn('link: NOT equal', t); self.assertIn('seen, 1 byte differs, and nothing says whether it is the one changed', t); self.assertIn('nothing says whether', self.read('build', 'exe2c', 'report.md'))
+
     def test_exchanged_variables(self):
         """two variables that the file itself defines, one of them behind a function: exchanged in the definitions too they would only have other names"""
         import relink
@@ -388,6 +422,13 @@ class Overlays(unittest.TestCase):
                 shutil.rmtree(src); rc, t = Visit.exe2c(d, 'assembler', 'link', 'source'); self.assertEqual(rc, 0, t); self.assertIn('1 in C and assembler', t); self.assertIn('byte for byte', t); self.assertEqual(ran(src), was)
                 if first[0] not in mine: changed()
         shutil.rmtree(src); rc, t = Visit.exe2c(d, 'source', before='import srcdir\nwas = srcdir.write; n = []\ndef write(*a, **k):\n    n.append(1)\n    if len(n) == 1: raise srcdir.Unmet("", {%r: "a fault of the test"})\n    return was(*a, **k)\nsrcdir.write = write\n' % m); self.assertEqual(rc, 0, t); self.assertIn(f'{m} is in assembler alone', t); self.assertIn('byte for byte', t); self.assertFalse(os.path.exists(os.path.join(src, m + '.C'))); self.assertEqual(ran(src), was)
+        # the byte that a control changed is asked for by its place in the overlay, also in a link that is not equal: here the file `last`, with its data one word too early
+        z = next(f[:-2] for f in os.listdir(files) if f.endswith('.C') and 'second overlay' in read(os.path.join(files, f))); e.update(exe='equal', wrong={}); next(x for x in L if x['name'] == z).update(exe='differs', wrong={x: 'said by the test' for x in re.findall(r'/\* FUNCTION (\S+)', read(os.path.join(files, z + '.C')))})
+        with open(q, 'w') as f: json.dump(L, f)
+        limit = f'import exeobj\nmodules = exeobj.Program.modules\ndef wrong(P, *a, **k): r = modules(P, *a, **k); x = next(x for x in P.mods if x.name == "{z}"); x.data = x.data[0] - 2, x.data[1]; return r\nexeobj.Program.modules = wrong\n'
+        for before, link in ('', 'EQUAL'), (limit, 'NOT equal'):
+            rc, t = Visit.exe2c(d, 'assembler', 'link', before=before); self.assertEqual(rc, 0, t); self.assertIn('link: ' + link, t); self.assertRegex(t, rf'in the assembler of {z}: seen, 1 bytes? differs?, the one changed')
+            rc, t = Visit.exe2c(d, 'link', before=before + 'was = relink.places\nrelink.places = lambda *a: [x + 1 for x in was(*a)]'); self.assertNotEqual(rc, 0, t); self.assertIn('NOT the one changed', t)
 
     def test_large(self): self.in_model('l')
     def test_medium(self): self.in_model('m')

@@ -704,9 +704,10 @@ class Stage:
         return dict(C=sum(n['C'][:2]) + mixed, C_in_other_files=mixed, instructions=code, data=dict(sorted(data.items(), key=lambda x: -x[1])), library=library, alignment=sum(n['assembled'][:2]) - sum(code.values()) - sum(data.values()) - mixed, copied=sum(sum(n[k][:2]) for k in ('copied', 'between')),
                     right_in_no_right_file=sum(fn[f.name] for e in files if e['exe'] != 'equal' for f in by[e['name']].fns if f.name not in e['wrong'] and f.name not in part))
 
-    def assembler_controls(s, files, rows, yo, all):
-        """[[what, object, bytes that differ, whether they are the ones that were changed]]: one instruction and one datum changed in the
-        assembler, and one constant in the C of a function that the assembler leaves room for; made again and linked. The linked EXE has to differ from the one without the change in that byte, and in no other"""
+    def assembler_controls(s, files, rows, yo, all, equal=True):
+        """[[what, object, bytes that differ, whether they are the ones that were changed (None: nothing says where that one is)]]: one instruction and one datum changed in the
+        assembler, and one constant in the C of a function that the assembler leaves room for; made again and linked. The linked EXE has to differ from the one without the change in that byte, and in no other. all: the link without the change. Where it is `equal` to the original, the byte is
+        where the original has it; where it is not, what lies before can have another length, and the linker's map says where the byte is"""
         P = s.P; cfg = objasm.assembler(s.r.cfg); out = []; done = {}; on = [r[0] for r in sorted(rows, key=lambda r: (-r[2], r[0])) if r[1] == 'assembled']; w = os.path.join(s.out, 'link', 'assembler'); lost = {}; A = json.load(open(os.path.join(s.out, 'asm', 'assembler.json'))) if on else {}; comp = s.compiler(); mods = {m.name: m for m in P.mods}
         def changes(st, was):
             """(what, how the changed object is made)"""
@@ -726,20 +727,27 @@ class Stage:
                 if b and st in P.source.laid: b = objasm.lay(b, was)
                 at = objasm.moved(was, b) if b else None
                 if not at or len(at) != 1: continue
-                o = objasm.omffix.fixups(was); code, data = objasm.layout(P, st, o); g, x = at[0]; place = code[g][0] + x if g in code else P.dg + data[g] + x if g in data else None; to = os.path.join(s.out, 'link', k.split()[0] + '_asm')
+                o = objasm.omffix.fixups(was); code, data = objasm.layout(P, st, o); g, x = at[0]; place = code[g][0] + x if g in code else P.dg + data[g] + x if g in data else None
+                if not equal: lo = relink.laid(P, all, st, o['segs'][g][:2]); place = None if lo is None else lo + x
+                to = os.path.join(s.out, 'link', k.split()[0] + '_asm')
                 keep = P.source.objs; P.source.objs = {**keep, st: b}
                 with relink.as_it_is(P): c, _, _, errs = relink.link(P, files, to, yo)
                 P.source.objs = keep
                 if not c: lost[k] = [k, st, None, ' / '.join(errs[:2]) or 'no EXE']; continue
-                seen = relink.places(all, to); right = seen == [place] if place is not None and not P.flat else len(seen) == 1
+                seen = relink.places(all, to, P); right = seen == [place] if place is not None else None if len(seen) == 1 else False
                 done[k] = True; out.append([k, st, len(seen), right])
-                print(f"link: control, a changed {k} in the assembler of {st}: ".replace(' of its C in the assembler of ', ' in the C of functions of ') + (f"seen, {len(seen)} bytes differ" + (', the one changed' if right else ', NOT the one changed') if seen else 'NOT SEEN'))
+                print(f"link: control, a changed {k} in the assembler of {st}: ".replace(' of its C in the assembler of ', ' in the C of functions of ') + Stage.sight(len(seen), right))
             if len(done) == 3 or len(done) == 2 and not any(A[x]['C'] for x in on): break
         for k, where in ('instruction', 'the assembler'), ('datum', 'the assembler'), ('constant of its C', 'the C of a function that the assembler leaves room for'):
             if k in lost and k not in done: out.append(lost[k]); print(f'link: control, a changed {k.split()[0]}: not tried: with it the program does not link: {lost[k][3]}')
             elif k == 'constant of its C' and not any(A[x]['C'] for x in on): continue                # (no file has functions of both kinds)
             elif on and cfg and k not in done: out.append([k, '', None, f'{where} has none that can be changed alone']); print(f'link: control, a changed {k.split()[0]}: not tried: {where} has none that can be changed alone')
         shutil.rmtree(w, ignore_errors=True); return out
+
+    @staticmethod
+    def sight(n, right):
+        """what a control of the assembler saw, in words"""
+        return 'NOT SEEN' if not n else f'seen, {n} byte{"s differ" if n > 1 else " differs"}, ' + ('the one changed' if right else 'and nothing says whether it is the one changed' if right is None else 'NOT the one changed' if n == 1 else 'and not only the one changed')
 
     # ---------------------------------------------------------------- link
     def overlaid(s, files):
@@ -788,11 +796,11 @@ class Stage:
                 print(f'link: control, {what[k]} in {name}: ' + (f'seen, {seen} bytes differ from the EXE linked without it' if seen else 'NOT SEEN'))
             for k in what:
                 if k not in done: res['controls'].append(lost.get(k) or [k, '', None, 'no file that is right has one']); print(f'link: control, {what[k]}: not tried: ' + (f'with it the program does not link: {lost[k][3]}' if k in lost else 'no file that is right has one'))
-            res['controls'] += s.assembler_controls(files, rows, yo, os.path.join(d, 'all'))
+            res['controls'] += s.assembler_controls(files, rows, yo, os.path.join(d, 'all'), c['equal'])
         json.dump(res, open(os.path.join(s.out, 'link.json'), 'w'), indent=1)
         s.planned = c, rows, files, yo
-        blind = [f'{s.CONTROLS[x[0]]} in {x[1]}' for x in res['controls'] if x[2] is not None and x[3] is not True]
-        if blind: sys.exit('link: what compares the programs did not see a fault that was put there: ' + ', '.join(blind))
+        said = lambda L: ', '.join(f'{s.CONTROLS[x[0]]} in {x[1]}' for x in L); blind = [x for x in res['controls'] if x[2] == 0]; astray = [x for x in res['controls'] if x[2] and x[3] is False]
+        if blind or astray: sys.exit('; '.join([*(['what compares the programs did not see a fault that was put there: ' + said(blind)] if blind else []), *(['what compares the programs saw a difference, and not the fault that was put there, or more than that: ' + said(astray)] if astray else [])]))
 
     CONTROLS = {'constant': 'a changed constant of the C', 'variables': 'two exchanged variables of the C', 'value': 'a changed initial value of the C', 'instruction': 'a changed instruction of the assembler', 'datum': 'a changed datum of the assembler', 'constant of its C': 'a changed constant in the C of a function that the assembler leaves room for'}
 
@@ -942,7 +950,7 @@ class Stage:
             if b['right_in_no_right_file']: L += ['', f"{b['right_in_no_right_file']} bytes of the assembler are functions whose C is right by itself, and not in the place it has in its file."]
         if c.get('controls'):
             L += ['', 'The controls of the link: a fault is put into the sources, the program is linked again, and the comparison has to see it.', '', '| fault | in | result |', '|---|---|---|']
-            L += [f"| {s.CONTROLS[x[0]]} | {x[1]} | " + ('not tried: ' + (x[3] if not x[1] else 'with it the program does not link: ' + x[3]) if x[2] is None else '**NOT SEEN**' if not x[2] else f"seen, {x[2]} bytes differ" + ('' if x[3] else ', **not the one that was changed**')) + ' |' for x in c['controls']]
+            L += [f"| {s.CONTROLS[x[0]]} | {x[1]} | " + ('not tried: ' + (x[3] if not x[1] else 'with it the program does not link: ' + x[3]) if x[2] is None else '**NOT SEEN**' if not x[2] else f"seen, {x[2]} byte{'s differ' if x[2] > 1 else ' differs'}" + ('' if x[3] else ', and nothing says whether it is the one that was changed' if x[3] is None else ', **not the one that was changed, or not that one alone**')) + ' |' for x in c['controls']]
         c = os.path.join(s.out, 'control.json')
         if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."] + ([f"A number written for a floating variable: {c['numbers']} sources, {c['numbers_doubtful']} doubtful, {c['numbers_clean']} accepted as clean, the others refused."] if c.get('numbers') else [])
         if D: L += ['', 'Matching functions with a constant that could be an address or a number. The bytes are the same either way:', '', '| function | where | value | taken for | why it is in doubt |', '|---|---|---|---|---|'] + [f"| {f['name']} | {'' if a is None else f'{a:04X}'} | {v:04X} | {t} | {w} |" for f in D for a, v, t, w in f['doubtful']]

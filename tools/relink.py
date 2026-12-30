@@ -361,9 +361,12 @@ def compare(P, exe, rows):
     return dict(equal=a == b, image=len(ia), linked=len(ib), behind=max(0, len(a) - pa['end']), differ=out, header=[k for k in range(14) if pa['h'][k] != pb['h'][k]], relocations='the same' if ra == rb else 'another order' if sorted(ra) == sorted(rb) else f'{len(set(ra) - set(rb))} missing, {len(set(rb) - set(ra))} more')
 
 
+def linked(where): f = glob.glob(os.path.join(where, 'run', '*.EXE')); return open(f[0] if len(f) == 1 else os.path.join(where, 'run', 'PROG.EXE'), 'rb').read()
+
+
 def image(where):
     # (a link with overlays has the EXE's own name, and the overlays' code behind the image)
-    f = glob.glob(os.path.join(where, 'run', '*.EXE')); e = open(f[0] if len(f) == 1 else os.path.join(where, 'run', 'PROG.EXE'), 'rb').read(); p = exediff.parse(e)
+    e = linked(where); p = exediff.parse(e)
     return e[p['hdr']:] if e[p['end']:p['end'] + 4] == b'FBOV' else e[p['hdr']:p['end']]
 
 
@@ -373,9 +376,26 @@ def changed(was, now):
     a, b = image(was), image(now); return sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
 
 
-def places(was, now):
-    """where they differ"""
-    a, b = image(was), image(now); return [k for k, (x, y) in enumerate(zip(a, b)) if x != y] + list(range(min(len(a), len(b)), max(len(a), len(b))))
+def places(was, now, P=None):
+    """where they differ. P: a program; one with overlays is compared as it is laid out for the stage (ovlflat.py), so that a place is one of its image"""
+    a, b = image(was), image(now)
+    if P and P.flat:
+        F = [ovlflat.flat(linked(w), P.flat['before'], P.flat['at']) for w in (was, now)]
+        # (where a difference is in what the laid out image does not have, the files are compared as they are)
+        if all(F) and F[0][0] != F[1][0]: a, b = (x[0][exediff.parse(x[0])['hdr']:] for x in F)
+    return [k for k, (x, y) in enumerate(zip(a, b)) if x != y] + list(range(min(len(a), len(b)), max(len(a), len(b))))
+
+
+def laid(P, where, st, seg):
+    """where the link in a directory has put a segment (name, class) of the object st, as a place of places(), from the linker's detailed map; None if that does not say it, or says it twice"""
+    F = ovlflat.flat(linked(where), P.flat['before'], P.flat['at']) if P.flat else None
+    if P.flat and not F: return None
+    # (an overlaid file's code is not in the image, and the map does not say where it is: its stub does, and the stubs are in the order of the files)
+    over = next((k for k, x in enumerate(P.flat['overlays']) for m in P.mods if m.name == st and x[1] * 16 == m.start), None) if P.flat and P.cfg.is_code_class(seg[1]) else None
+    if over is not None: return F[1]['overlays'][over][1] * 16 if len(F[1]['overlays']) == len(P.flat['overlays']) else None
+    f = glob.glob(os.path.join(where, 'run', '*.MAP')); t = open(f[0], encoding='latin1').read() if len(f) == 1 else ''
+    L = [int(p, 16) * 16 + int(o, 16) for p, o, n, c, s, m in re.findall(r'^ ([0-9A-F]{4}):([0-9A-F]{4}) ([0-9A-F]{4}) C=(\S*) +S=(\S*) +G=\S+ +M=(\S+)', t, re.M) if (s, c, m.upper()) == (*seg, st.upper()) and int(n, 16)]
+    return None if len(L) != 1 else ovlflat.to(F[1], L[0]) if F else L[0]
 
 
 def link(P, files, where, replace={}, unnamed=0):
