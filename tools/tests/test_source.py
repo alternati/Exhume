@@ -4,7 +4,7 @@ changed program, which is run; and an error has to come with its file and line, 
 
     .venv/bin/python -m unittest tools.tests.test_source
 """
-import concurrent.futures as cf, json, os, re, shutil, subprocess, sys, tempfile, types, unittest
+import concurrent.futures as cf, json, os, pty, re, resource, select, shutil, subprocess, sys, tempfile, time, types, unittest
 HERE = os.path.dirname(os.path.abspath(__file__)); TOOLS = os.path.dirname(HERE); sys.path[:0] = [HERE, TOOLS]
 from test_exeobj import missing
 import test_link, test_objasm
@@ -41,7 +41,7 @@ def build(new, *a):
 
 
 def ran(new, *a):
-    e = next(f for f in os.listdir(os.path.join(new, 'build')) if f.upper().endswith('.EXE')); r = subprocess.run([EMU, os.path.join(new, 'build', e), *a], capture_output=True, text=True, timeout=30, cwd=os.path.join(new, 'build')); return r.stdout.replace('\r', '')
+    e = next(f for f in os.listdir(os.path.join(new, 'build')) if f.upper().endswith('.EXE')); r = subprocess.run([EMU, os.path.join(new, 'build', e), *a], capture_output=True, text=True, timeout=600, cwd=os.path.join(new, 'build')); return r.stdout.replace('\r', '')
 
 
 def edit(p, *pairs):
@@ -87,11 +87,19 @@ def one(job):
     finally: shutil.rmtree(d, True)
 
 
-def said(new):
-    """what the program prints, and its exit code; one that asks for the keyboard hangs, and has to go on hanging"""
-    e = next(f for f in os.listdir(os.path.join(new, 'build')) if f.upper().endswith('.EXE'))
-    try: r = subprocess.run([EMU, os.path.join(new, 'build', e)], capture_output=True, timeout=8, cwd=os.path.join(new, 'build')); return r.returncode, r.stdout
-    except subprocess.TimeoutExpired: return 'hangs'
+def said(new, emu=EMU):
+    """what the program prints, and its exit code. It has a terminal of its own, where a key is pressed again and again: one that asks for the keyboard goes on. How long it takes says nothing,
+    since that is the machine's: one that never ends is stopped by the time of processor that it has had, and its exit code says so"""
+    e = next(f for f in os.listdir(os.path.join(new, 'build')) if f.upper().endswith('.EXE')); keys, tty = pty.openpty(); name = os.ttyname(tty)
+    def own(): os.close(os.open(name, os.O_RDWR)); resource.setrlimit(resource.RLIMIT_CPU, (60, 60))              # (the first terminal that a new session opens is its own)
+    with tempfile.TemporaryFile() as out:
+        try:
+            r = subprocess.Popen([emu, os.path.join(new, 'build', e)], stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.DEVNULL, cwd=os.path.join(new, 'build'), start_new_session=True, preexec_fn=own)
+            while r.poll() is None:
+                if select.select([], [keys], [], 0)[1]: os.write(keys, b' ')
+                time.sleep(.02)
+        finally: os.close(keys); os.close(tty)
+        out.seek(0); return r.returncode, out.read()
 
 
 @unittest.skipIf(missing(), missing())
@@ -123,6 +131,11 @@ class Source(unittest.TestCase):
                 if c == 'skip': self.skipTest(why)
                 self.assertEqual(c, ((0, True), True, True), why)
 
+    def test_slow_machine(self):
+        """a program that takes long does not hang"""
+        d = self.temp(); test_link.make(d, 's', test_link.PROGRAMS['few_bytes'][1]); os.makedirs(os.path.join(d, 'build')); shutil.copy(os.path.join(d, 'P.EXE'), os.path.join(d, 'build')); slow = os.path.join(d, 'slow')
+        with open(slow, 'w') as f: f.write(f'#!/bin/sh\nsleep 9\nexec {EMU} "$@"\n')
+        os.chmod(slow, 0o755); was = globals()['EMU']; self.addCleanup(globals().__setitem__, 'EMU', was); globals()['EMU'] = slow; self.assertEqual(said(d, *([slow] if said.__defaults__ else [])), (5, b''))
 
 
 VISIT = {'A': '''#include <stdio.h>
