@@ -387,6 +387,46 @@ PEEK_TEXT ends
 """
 SHARED = dict(MAIN=('-G -O', A + 'extern int far first(void), far draw(int, int), far wipe(int), far look(void), far more(int); int kept = 3;\nint main(void) { int k = first() + draw(1, 2) + wipe(3) + look(); printf("%d\\n", k); return more(k); }\n'),
               DRV=('asm', DRIVER), PEEK=('asm', PEEK), MORE=('-O', 'extern int kept; int far more(int n) { return n * kept; }\n'))
+# far pointers among the code, and instructions that name the second word of one, or one byte of a word; and the same in a C file's data
+POINTERS = """        extrn _more:far
+PTR_TEXT segment word public 'CODE'
+        assume cs:PTR_TEXT
+        public _jump,_where,_both,_high,_low,hold
+hold    dd _more
+other   dd _more
+third   dd _more
+fourth  dd _more
+_jump   proc far
+        mov bx,sp
+        push word ptr ss:[bx+4]
+        call cs:hold
+        pop cx
+        ret
+_jump   endp
+_where  proc far
+        mov ax,word ptr cs:hold+2
+        ret
+_where  endp
+_both   proc far
+        mov ax,word ptr cs:other
+        mov dx,word ptr cs:other+2
+        ret
+_both   endp
+_high   proc far
+        mov al,byte ptr cs:third+3
+        cbw
+        ret
+_high   endp
+_low    proc far
+        mov al,byte ptr cs:fourth+1
+        cbw
+        ret
+_low    endp
+PTR_TEXT ends
+        end
+"""
+INSIDE = dict(MAIN=('-G -O', A + 'extern int far jump(int), far where(void), far both(void), far high(void), far low(void), far more(int); int kept = 3; int far *at = &kept; int far *too = &kept;\nint main(void) { int k = jump(4) + where() + both() + high() + low() + ((char *)&at)[3] + ((unsigned *)&too)[1] + *at; printf("%d\\n", k); return more(k); }\n'),
+              PTR=('asm', POINTERS), MORE=('-O', 'extern int kept; int far more(int n) { return n * kept; }\n'))
 PROGRAMS = {('kinds', 'm'): KINDS, ('kinds', 'l'): KINDS, ('kinds', 'h'): KINDS, ('hard', 'm'): MEDIUM, ('hard', 'l'): HARD, ('big', 'l'): LARGE}
 
 
@@ -486,6 +526,11 @@ class Handcode(unittest.TestCase):
         """a segment that has hand-written code and what reads as a C file has one name, which one of the two objects gives"""
         for model in 'lh':
             with self.subTest(model): P = self.assembled(model, SHARED); mine = {p for _, _, p, *_ in P.pieces()}; self.assertTrue(mine & {P.para(m.start) for m in P.mods})
+
+    def test_inside(self):
+        """an address of which the code names the second word, or a byte inside a word, is written with its fixups all the same"""
+        for model in 'ml':
+            with self.subTest(model): self.assembled(model, INSIDE)
 
     def test_table(self):
         """the paragraph that the table of relocations gives a place by is that of its segment; a table that a packer has undone gives others, and is not believed"""

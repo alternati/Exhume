@@ -414,7 +414,13 @@ class Segment(asmgen.Gen):
             n = s.room[o] - o; body += [f'; from its C, in files/{s.src.stem}.C', f'        db      {hx(n)} dup (?)']; s.last_why = None; s.items.append(('room', o, n, s.line0)); return n
         j = bisect.bisect_right(s._w, o) - 1; e, why = s.why[j][1:]; end = o + 1
         for x in s.also.get(o, ()): body.append(f'{x} label byte')
-        while end < min(e, s.hi) and end not in s.labels: end += 1
+        f = s.F.get(o)
+        if f and f['loc'] == 3 and o + 2 in s.labels: f, s.F[o + 2] = s.src.halves(f); s.F[o] = f
+        # an address is written whole: a name inside a word of it is said by its distance from here, and a reason that ends there ends behind it
+        inner = {y for x in range(o, min(e, s.hi)) if x in s.F for y in range(x + 1, x + objwrite.SIZE[s.F[x]['loc']])}
+        while end < s.hi and (end in inner or end < e and end not in s.labels): end += 1
+        for x in range(o + 1, end):
+            for n in [*([s.labels[x]] if x in s.labels else ()), *s.also.get(x, ())]: body.append(f'{n} equ $+{x - o}')
         t = s.src.reason(why); L = s.src.fields(s.k, o - s.lo, s.b(o, end - o), {x - o: s.F[x] for x in range(o, end) if x in s.F})
         if why != s.last_why or s.last_end != o: body.append(f'; data: {t}')
         s.last_why, s.last_end = why, end; body += ['        ' + x for x in L]; s.items.append(('data', o, end - o, s.line0)); s.reasons[o] = why, end - o; return end - o
@@ -491,6 +497,11 @@ class Source:
 
     def reason(s, why): return WHY.get(why, why)
 
+    @staticmethod
+    def halves(f):
+        """the two fixups that a far address is, for one whose second word has a name"""
+        return {**f, 'loc': 1}, {**f, 'loc': 2, 'held': 0, 'target': f['frame'] if f['frame'][0] == 1 else f['target']}
+
     def fields(s, k, a, b, F, plain=False):
         """the directives of the bytes b at a of segment k: F: {byte in b: its fixup}"""
         out = []; row = []; x = 0
@@ -548,14 +559,17 @@ class Source:
         n = s.end.get(k, 0); ln = s.o['segs'][k][2]; F = {a: f for (q, a), f in s.fx.items() if q == k}; marks = sorted({*s.publics[k], *s.wanted.get(k, {})}); out = []; b = s.o['data'][k]; x = 0; R = s.why_data(k)
         for a, f in list(F.items()):
             # (a name for the second half of a far address: the halves are written one by one)
-            if f['loc'] == 3 and a + 2 in marks: F[a] = {**f, 'loc': 1}; F[a + 2] = {**f, 'loc': 2, 'held': 0, 'target': f['frame'] if f['frame'][0] == 1 else f['target']}
+            if f['loc'] == 3 and a + 2 in marks: F[a], F[a + 2] = s.halves(f)
+        inner = {x for a, f in F.items() for x in range(a + 1, a + objwrite.SIZE[f['loc']])}; marks = [x for x in marks if x not in inner]
         cuts = sorted({*marks, *(r[0] for r in R), n, ln}); j = 0; last = None
         while x < ln or x in marks:
             for m in s.publics[k].get(x) or ([s.wanted[k][x]] if x in s.wanted.get(k, {}) else []): out.append(f'{m} label byte')
             if x >= ln: break
             e = next(c for c in cuts if c > x)
-            # (a pointer can go over the next mark)
-            while e < n and any(a < e < a + objwrite.SIZE[f['loc']] for a, f in F.items() if e - 4 < a < e): raise Unwritten(f'a name inside the address at {e:X}')
+            # (a name inside a word of an address is said by its distance from what is in front)
+            while e in inner: e = next(c for c in cuts if c > e)
+            for y in range(x + 1, e):
+                for m in s.publics[k].get(y) or ([s.wanted[k][y]] if y in s.wanted.get(k, {}) else []): out.append(f'{m} equ $+{y - x}')
             if x >= n:
                 out.append(f'        db      {hx(e - x)} dup (?)'); x = e
                 if s.o['segs'][k][1] != 'BSS': s.count['room'] += e - cuts[cuts.index(e) - 1]
