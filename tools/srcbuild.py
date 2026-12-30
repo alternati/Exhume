@@ -18,7 +18,7 @@ the original's image and relocations gets its header."""
 import base64, difflib, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, tomllib, traceback
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import fixups as omffix, objasm, objwrite, ovlflat, wholefile
+import ctext, fixups as omffix, objasm, objwrite, ovlflat, wholefile
 from context_omf import make_record
 
 W = lambda b, a: struct.unpack_from('<H', b, a)[0]
@@ -182,11 +182,11 @@ class Build:
         return key, f, b, f'TCC -c {w}{switches} -IC:\\;C:\\INCLUDE {n}'
 
     # ------------------------------------------------------------ a file with functions from both
-    def functions(s, objb, text):
+    def functions(s, f, objb, text):
         """{public function: (its bytes, its fixups [(place, loc, rel, frame, target, held)])} of an object of the C, but for the empty ones that stand for another, and the object's parts"""
-        stand = set(re.findall(r'(\w+)\s*\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\)[^\n]*' + re.escape(MARK), text)); o = omffix.fixups(objb); code = [k for k, g in enumerate(o['segs']) if g and g[1] == 'CODE' and g[2]]; out = {}
+        stand = stands(f, text); o = omffix.fixups(objb); code = [k for k, g in enumerate(o['segs']) if g and g[1] == 'CODE' and g[2]]; out = {}
         for n, (k, a) in sorted(o['pubs'].items(), key=lambda x: x[1]):
-            if k not in code or n.lstrip('_') in {x.lstrip('_') for x in stand}: continue
+            if k not in code or n.lstrip('_').lower() in stand: continue
             b = objwrite.alone(objb, n); q = omffix.fixups(b); c = next(i for i, g in enumerate(q['segs']) if g and g[1] == 'CODE')
             out[n] = bytes(q['data'][c]), [(f['off'], f['loc'], f['rel'], f['frame'], f['target'], objasm.held(q, f)) for f in q['fixups'] if f['seg'] == c], q, c
         return out, o
@@ -280,11 +280,21 @@ class Build:
 MARK = '/* ' + wholefile.STANDS + ' */'
 
 
+def stands(f, text):
+    """the functions, in small letters and with no underscore in front, that a C has only to say how they are called: each is a line with MARK"""
+    out = set()
+    for l in text.split('\n'):
+        if MARK not in l: continue
+        try: out |= {i.name.lstrip('_').lower() for i in ctext.items(l[:l.index(MARK)]) if i.kind == 'function'}
+        except ctext.Unread as x: raise Bad(f'{f}: the line of a function that only stands for another can not be read: {x}')
+    return out
+
+
 def joined(s, p, objs):
     """the assembler of a part as TASM gets it, and what merge() does with what TASM makes of it: (text, plan). objs: the objects of its C files, in their order"""
     raw = s.source(p['asm']).decode('latin1').replace('\r', ''); L = raw.split('\n'); plan = dict(fns={}, chunks=[], rooms={}, asked=set(), own=[], new=[]); where = {}
     for f, b in zip(p['c'], objs):
-        try: fns, o = s.functions(b, s.source(f).decode('latin1'))
+        try: fns, o = s.functions(f, b, s.source(f).decode('latin1'))
         except ValueError as x: raise Bad(f'{f}: {x} (a function in the C beside an assembler can not be static)')
         for n, x in fns.items():
             if n in where: raise Bad(f'{f}: {n.lstrip("_")} is in {where[n]} too')

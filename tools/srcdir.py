@@ -13,7 +13,7 @@
 The C of a file with functions from both is written again here (reduced()): the file's own has definitions of the variables that the
 assembler defines too. Which string of the assembler's is which of the C's is read from the EXE, where the two meet."""
 import base64, hashlib, json, os, re, shutil, struct
-import exediff, fixups as omffix, objasm, objwrite, ovlflat, relink, wholefile
+import ctext, exediff, fixups as omffix, objasm, objwrite, ovlflat, relink, wholefile
 
 W = lambda b, a: struct.unpack_from('<H', b, a)[0]
 sha = lambda b: hashlib.sha1(b).hexdigest()
@@ -22,77 +22,37 @@ OURS = 'README.txt', 'build.sh', 'parts.toml'
 
 
 # ---------------------------------------------------------------- C
-def items(t):
-    """the text of a C file at its top level: [(kind, text)], kind `code` for what ends with a `;` or a function's `}`, `line` for a
-    preprocessor's line, a comment or space, `out` for what stands in an `#if 0`"""
-    out = []; p = 0; n = len(t)
-    while p < n:
-        m = re.compile(r'\s+|/\*.*?\*/', re.S).match(t, p)
-        if m: out.append(('line', m[0])); p = m.end(); continue
-        if t[p] == '#':
-            m = re.compile(r'#if 0\b.*?^#endif[^\n]*\n?', re.S | re.M).match(t, p)
-            if m: out.append(('out', m[0])); p = m.end(); continue
-            m = re.compile(r'#(?:[^\n]*\\\n)*[^\n]*\n?').match(t, p); out.append(('line', m[0])); p = m.end(); continue
-        q = p; depth = 0; paren = False; body = False
-        while q < n:
-            m = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/', re.S).match(t, q)
-            if m: q = m.end(); continue
-            c = t[q]; q += 1
-            if c == '{':
-                # (a body stands behind the parameters, or behind their old declarations)
-                if not depth and not re.search(r'(=\s*|\b(struct|union|enum)\s*\w*\s*)$', t[p:q - 1]): body = True
-                depth += 1
-            elif c == '}':
-                depth -= 1
-                if not depth and body: break
-            elif c == ';' and not depth and not (paren and re.compile(r'[^;{}]*;?[^;{}()=]*\{').match(t, q) and re.search(r'\)\s*[\w\s*,\[\]]*;$', t[p:q]) and not re.search(r'\)\s*;$', t[p:q])): break
-            elif c == ')' and not depth: paren = True
-        out.append(('code', t[p:q])); p = q
-    return out
-
-
-def external(d, seen=(), near=False):
-    """a definition of variables as a declaration: `extern`, without values. What defines none stays. near: for the huge model, where a file reaches its own by DS;
-    seen: the names that an `extern` of the file has declared already, and those it reaches as another file's"""
-    s = d.lstrip()
-    if re.match(r'extern\b|typedef\b', s) or re.match(r'(struct|union|enum)\s*\w*\s*\{[^{}]*(\{[^{}]*\}[^{}]*)*\}\s*;$', s): return d
-    out = []; depth = 0; skip = False; p = 0
-    while p < len(d):
-        m = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/', re.S).match(d, p); c = m[0] if m else d[p]; p += len(c)
-        if c == '=' and not depth: skip = True; out[:] = list(''.join(out).rstrip()); continue
-        if c in ',;' and not depth: skip = False
-        if c in '([{': depth += 1
-        elif c in ')]}': depth -= 1
-        if not skip: out.append(c)
-    t = re.sub(r'^\s*static\s+', '', ''.join(out))
-    if re.search(r'(?<![(*\w])\s*\w+\s*\([^()*]*(\([^()]*\)[^()]*)*\)\s*;$', t) and '(*' not in t: return t                      # a function's
-    m = re.search(r'(\w+)\s*(\[[^\]]*\]\s*)*;$', t)
-    if m and m[1] in seen: return ''
-    if near and m: t = t[:m.start(1)] + 'near ' + t[m.start(1):]
-    return 'extern ' + t
+cname = lambda n: n[1:] if n[:1] == '_' else n                    # (a pascal function's symbol has no underscore)
+same = lambda a, b: a.lower() == b.lower()                       # (and is in capitals)
 
 
 def reduced(P, m, text, take, where):
     """the C of the functions `take` alone, of the text of the file m: what the assembler has is declared, and in a model where the call of
     a function of the file is another than that of any, an empty one stands for each that is not taken. where: {function: the file of its C, or ''}"""
-    k = re.search(r'^/\* FUNCTION ', text, re.M).start(); head = text[:k]; out = []
-    head = re.sub(r'(?m)^/\* (FILE|DATA|WHY) [^\n]*\n', '', head); I = items(head)
-    seen = {x[1] for kind, d in I if kind == 'code' and d.startswith('extern') for x in [re.search(r'(\w+)\s*(\[[^\]]*\]\s*)*;$', d)] if x}
-    for kind, d in I: out.append(external(d, seen, P.huge) if kind == 'code' else d)
+    k = re.search(r'^/\* FUNCTION ', text, re.M).start(); I = ctext.items(re.sub(r'(?m)^/\* (FILE|DATA|WHY) [^\n]*\n', '', text[:k])); out = []
+    seen = {x.name for i in I if i.kind == 'declaration' and 'extern' in i.storage for x in i.names if x.kind != 'function'}
+    told = lambda i: ctext.external(i, seen, P.huge) if i.kind == 'declaration' else i.without('static') if i.kind == 'function' else i.text
+    out += [told(i) for i in I]
     for b in re.findall(r'(?ms)^/\* FUNCTION .*?(?=^/\* FUNCTION |\Z)', text[k:]):
-        name = re.match(r'/\* FUNCTION (\S+)', b)[1]; rest = b.split('\n', 1)[1]
-        if name in take:
-            out.append(''.join(re.sub(r'^static\s+', '', d) if '{' in d and re.search(rf'\b{re.escape(name[1:])}\s*\(', d.split('{')[0]) else external(d, seen, P.huge) if kind == 'code' else d for kind, d in items(rest) if kind != 'out')); continue
-        out.append(f"/* {name[1:]}: in {m.name}.ASM" + (f"; its C, which is not the same, in {where[name]}" if where.get(name) else '') + ' */\n')
-        if P.far_code:
-            at = next((l for l in rest.split('\n') if MARK in l), None); live = next((d for kind, d in items(rest) if kind == 'code' and '{' in d and re.search(rf'\b{re.escape(name[1:])}\s*\(', d.split('{')[0])), None)
-            if at: out.append(re.sub(r'^static\s+', '', at) + '\n')
-            elif live: out.append(re.sub(r'^static\s+', '', live.split('{')[0].rstrip()) + f' {{ }}      {MARK}\n')
+        name = re.match(r'/\* FUNCTION (\S+)', b)[1]; I = [i for i in ctext.items(b.split('\n', 1)[1]) if i.kind != 'out']
+        if name in take: out += [told(i) for i in I]; continue
+        out.append(f"/* {cname(name)}: in {m.name}.ASM" + (f"; its C, which is not the same, in {where[name]}" if where.get(name) else '') + ' */\n')
+        if P.far_code: out += [' '.join(i.without('static')[:i.body - len(i.text)].split()) + f' {{ }}      {MARK}\n' for i in I if i.kind == 'function' and same(i.name, cname(name))][:1]
         out.append('\n')
     return re.sub(r'\n{3,}', '\n\n', ''.join(out)).strip() + '\n'
 
 
-class Unmet(Exception): pass
+def strange(b, c, take):
+    """what the object b of the C c has and should not, or has not and should, in words: a function or a variable that the assembler defines too makes a program of neither. It asks the
+    compiler, and so it sees what a wrong reading of the C lets through. take: the functions that the C is for"""
+    o = omffix.fixups(b); stand = [x.name for l in c.split('\n') if MARK in l for x in ctext.items(l[:l.index(MARK)]) if x.kind == 'function']; have = {cname(n).lower(): cname(n) for n in o['pubs']}; want = {cname(n).lower(): cname(n) for n in [*take, *stand]}
+    more, less = ([a[n] for n in a if n not in b] for a, b in ((have, want), (want, have))); room = sum(g[2] for g in o['segs'] if g and g[1] not in ('CODE', 'DATA'))
+    return ' and '.join(filter(None, [more and f'its C defines {", ".join(more[:4])}, which the assembler has', less and f'its C does not give {", ".join(less[:4])}', not more and room and f'its C has {room} bytes of variables without a name']))
+
+
+class Unmet(Exception):
+    """why something can not be written. pieces: {piece: why}, where it is about whole pieces"""
+    def __init__(s, why='', pieces={}): super().__init__(why); s.pieces = dict(pieces)
 
 
 class Open:
@@ -105,6 +65,8 @@ def mixed(P, m, u, text, comp, where):
     """(the C, the assembler) of a file with functions from both, for the user. u: its objasm.Source; comp: exe2c.Stage.compiler's"""
     take = [c[3] for c in u.C]; c = reduced(P, m, text, take, where); b = comp(m.name, m.sw, c)
     if not b: raise Unmet('the C of its functions does not compile alone')
+    no = strange(b, c, take)
+    if no: raise Unmet(no)
     kind = lambda o, w: next((k for k, g in enumerate(o['segs']) if g and (P.cfg.is_code_class(g[1]) if w == 'CODE' else g[1] == w)), None)
     data, bss = kind(u.o, 'DATA'), kind(u.o, 'BSS'); names = {}; met = {}; pool = b''; fns = {f.name: f for f in m.fns}; para = P.dpara.get(P.para(m.start), P.r.dgroup)
     for n in take:
@@ -145,7 +107,7 @@ def own(s, P, out):
         if not u.C: continue
         left = {f.name: f'other/F{f.start:04X}.C' for f in mods[n].fns if f.name not in {c[3] for c in u.C} and os.path.exists(os.path.join(s.out, 'src', f'F{f.start:04X}.C'))}
         try: c, a, strings = mixed(P, mods[n], u, open(os.path.join(s.out, 'files', n + '.C'), encoding='latin1').read(), comp, left)
-        except Exception as x: bad[n] = str(x) if isinstance(x, Unmet) else f'{type(x).__name__}: {x}'; continue
+        except Exception as x: bad[n] = str(x) if isinstance(x, (Unmet, ctext.Unread)) else f'{type(x).__name__}: {x}'; continue
         json.dump(strings, open(os.path.join(d, n + '.json'), 'w')); open(os.path.join(d, n + '.C'), 'w', encoding='latin1').write(c); open(os.path.join(d, n + '.ASM'), 'w', encoding='latin1', newline='').write(a.replace('\n', '\r\n'))
     json.dump(bad, open(os.path.join(d, 'not.json'), 'w'), indent=1); return bad
 

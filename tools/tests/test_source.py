@@ -138,6 +138,82 @@ class Source(unittest.TestCase):
         os.chmod(slow, 0o755); was = globals()['EMU']; self.addCleanup(globals().__setitem__, 'EMU', was); globals()['EMU'] = slow; self.assertEqual(said(d, *([slow] if said.__defaults__ else [])), (5, b''))
 
 
+# every form of a definition that the decompiler writes (whole.py, cgen.py), and some that only a person does: what stands before the first function, and what between
+TOP = '''struct s1 { int a; struct s1 *next; char pad_4[2]; };
+struct s2 { char *name; int n[2]; struct s1 in; };
+union u1 { int i; char c[2]; };
+enum e1 { ONE, TWO };
+typedef int (*handler)(int);
+extern int first(int); extern int far other(int); extern int outside, far away; extern char far_off[];
+extern int ahead_of;
+static int hidden(int);
+struct s1 one = { 1, 0, { 0 } };
+struct s1 *a = (struct s1 *)&one;
+unsigned char c[2] = {0};
+char *text = "a } and a ; and a \\" { in it", brace = '{', quote = '\\'', semi = ';';
+struct s2 two = { "x;y}", { 3, 4 }, { 5, (struct s1 *)&one, { 0 } } };      /* a note; with { signs */
+static struct s2 list[2] = { { "1", { 1 } }, { "2" } };
+int (*call)(int) = first, (*table[2])(int) = { first, (int (*)(int))other };
+int near_one = sizeof(struct s1), *p = (int *)c, grid[2][3] = { { 1, 2, 3 }, { 4, 5, 6 } }, last;
+char far *far sky = (char far *)0x00400017L; int huge *big; static long count = -2L;
+handler h1 = (handler)first, hs[2];
+union u1 both; enum e1 which = TWO;
+double pi = 3.25, *at_pi = &pi;
+int (*(*deep)(int))[3];
+int (*pick(int n))(int);
+int ahead_of = 7;      /* type unknown */
+'''
+BETWEEN = '''struct s1 *b = (struct s1 *)c;
+unsigned char d[2] = {0};
+static struct s1 *more[2] = { (struct s1 *)c };
+'''
+FUNCTIONS = {'first': 'int first(int n)\n{\n    static_call();\n    return hidden(n) + d[1] + c[0] + (b != a) + (int)more[0];\n}\n', 'old': 'long old(x, f)\n    int x;\n    int (*f)(int);\n{\n    struct { int k; } s;\n    s.k = x; { return f(s.k); }\n}\n',
+             'hidden': 'static int hidden(int n)\n{\n    return n + list[0].n[1] + (int)count;\n}\n', 'pick': 'int (*pick(int n))(int)\n{\n    puts("}{;"); /* } */\n    return n ? first : table[1];\n}\n', 'other': 'int far other(int n)\n{\n    return near_one + *p + grid[1][2] + hs[0](n) + big[2] + (*sky) + brace + last;\n}\n'}
+VARS = 'one a c text brace quote semi two list call table near_one p grid last sky big count h1 hs both which pi at_pi deep ahead_of b d more'.split()
+
+
+def whole(order=FUNCTIONS):
+    return '/* FILE T PARTIAL 5 of 5 functions */\n/* DATA _DATA 9 SAME */\nint static_call(void); int puts(char *);\nextern struct s1 *b; extern unsigned char d[]; static struct s1 *more[2]; long old(int, int (*)(int));\n'.replace('extern struct s1 *b;', 'struct s1; extern struct s1 *b;') + TOP + ''.join((BETWEEN if k == 1 else '') + f'/* FUNCTION _{n} 9 EXACT */\n{FUNCTIONS[n]}\n' for k, n in enumerate(order))
+
+
+class Reading(unittest.TestCase):
+    """the C of a file with functions from both: each definition is a declaration there, whatever it looks like"""
+    def test_two_definitions(self):
+        """the second was taken for the body of the first, and defined in the C and in the assembler"""
+        import srcdir
+        for far in False, True:
+            t = 'struct s;\nstruct s *a = (struct s *)0;\nunsigned char c[2] = {0};\n/* FUNCTION _f 9 EXACT */\nint f(void)\n{\n    return c[0];\n}\n'; got = srcdir.reduced(types.SimpleNamespace(huge=False, far_code=far), types.SimpleNamespace(name='M'), t, ['_f'], {}); self.assertRegex(got, r'(?m)^extern struct s \*a;'); self.assertRegex(got, r'(?m)^extern unsigned char c\[2\];'); self.assertNotIn('{0}', got)
+
+    def test_pascal(self):
+        """a pascal function's symbol has no underscore in front, and is in capitals"""
+        import srcdir
+        t = 'int k = 3;\n/* FUNCTION SUB_12 9 EXACT */\nstatic int pascal sub_12(int n)\n{\n    return n;\n}\n/* FUNCTION SUB_34 9 EXACT */\nint pascal SUB_34(int n)\n{\n    return k;\n}\n'; got = srcdir.reduced(types.SimpleNamespace(huge=False, far_code=True), types.SimpleNamespace(name='M'), t, ['SUB_12'], {})
+        self.assertRegex(got, r'(?m)^int pascal sub_12\(int n\)\n\{'); self.assertRegex(got, r'(?m)^int pascal SUB_34\(int n\) \{ \}      /\*')
+
+    def test_all_of_it_is_there(self):
+        import ctext
+        t = whole(); L = ctext.items(t); self.assertEqual(''.join(i.text for i in L), t); f, v = ctext.defined(L); self.assertEqual(f, list(FUNCTIONS)); self.assertEqual([x for x in v if x != 'more'], [x for x in VARS if x != 'more'])
+        for bad in 'int x( {', 'int a = 3 } ;', '#if 0\nint a;\n', 'int f(void) { return 1;', 'int = 3;':
+            with self.subTest(bad): self.assertRaises(ctext.Unread, ctext.items, bad)
+
+    @unittest.skipIf(missing(), missing())
+    def test_against_the_compiler(self):
+        """the compiler says what each of them defines: with one function taken, and with several, the object has these and the empty ones that stand for the others"""
+        import fixups, srcdir, tcc101
+        for model in 'smclh':
+            comp = lambda t: tcc101.Compiler().compile(['-c', '-w-', '-m' + model, 'T.C'], files={'T.C': t.encode()}, root=test_link.TC); r = comp(whole()); b = r.outputs.get('T.OBJ'); self.assertTrue(b, r.console); have = set(fixups.fixups(b)['pubs']); self.assertEqual(have, {'_' + x for x in [*VARS, *FUNCTIONS] if x not in ('list', 'count', 'more', 'hidden')})
+            for take in [[n] for n in FUNCTIONS] + [['first', 'pick'], list(FUNCTIONS)]:
+                with self.subTest((model, take)):
+                    P = types.SimpleNamespace(huge=model == 'h', far_code=model in 'mlh'); take = ['_' + n for n in take]; t = srcdir.reduced(P, types.SimpleNamespace(name='T'), whole(), take, {}); r = comp(t); b = r.outputs.get('T.OBJ'); self.assertTrue(b, r.console + t); self.assertEqual(srcdir.strange(b, t, take), ''); self.assertEqual({n for n in fixups.fixups(b)['pubs']}, {'_' + n for n in FUNCTIONS} if P.far_code else set(take))
+
+    @unittest.skipIf(missing(), missing())
+    def test_strange(self):
+        """what a wrong reading would let through is seen in the object"""
+        import srcdir, tcc101
+        b = tcc101.Compiler().compile(['-c', '-w-', '-ms', 'T.C'], files={'T.C': b'int c = 3; int f(void) { return c; }'}, root=test_link.TC).outputs['T.OBJ']; self.assertIn('defines c', srcdir.strange(b, '', ['_f'])); self.assertIn('does not give g', srcdir.strange(b, '', ['_f', '_c', '_g']))
+        b = tcc101.Compiler().compile(['-c', '-w-', '-ms', 'T.C'], files={'T.C': b'static int c; int f(void) { return c; }'}, root=test_link.TC).outputs['T.OBJ']; self.assertIn('2 bytes of variables', srcdir.strange(b, '', ['_f']))
+
+
 VISIT = {'A': '''#include <stdio.h>
 int count = 7, other = 3; int table[4] = { 3, 5, 7, 11 }; extern int sum(int *, int); extern void say(char *, int); extern long total;
 int twice(int n) { other = n; return n * 2 + count; }
