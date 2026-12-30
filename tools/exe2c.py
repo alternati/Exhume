@@ -2,10 +2,11 @@
 (tools/exeobj.py), each file's switches, a decompiler that works from objects, and the project's own
 verdict on every function (match.py and verify.py).
 
-    python3 tools/exe2c.py [--config PATH] [--no-listing] [--limit S] [--trial-limit S] [--file-limit S] [--fresh] [STEP ...]
+    python3 tools/exe2c.py [--config PATH] [--no-listing] [--limit S] [--trial-limit S] [--file-limit S] [--fresh] [--source DIR] [--discard] [STEP ...]
 
 --limit, --trial-limit and --file-limit are the keys below of the same names, in seconds, and win over them; 0: no limit. What the decompiler
 answered is kept beside the output, in <out>.answers, as it comes, so a step that was stopped goes on where it was; --fresh forgets it first.
+--source: where the step `source` writes. --discard: go on, though sources in the output were changed by hand, and write over them.
 
 Steps, in order (all when none is named):
     objects     the EXE's functions, modules, data, fixups and names (exeobj.py)
@@ -31,6 +32,8 @@ Steps, in order (all when none is named):
                 compared with the EXE, with the bytes of each kind counted; then a changed constant, two
                 exchanged variables and a changed initial value in the C, and a changed instruction and
                 datum in the assembler, which must each be seen
+    source      a directory of the program's sources that is the user's, to change and to build with one command (srcdir.py,
+                srcbuild.py): [exe2c] source, or --source DIR. One that has changes in it is never written over
     control     what sees a mistake: in each matching source two globals of one type change places; a
                 floating variable that it only reads is written as the number it begins with; and each
                 matching function is done again from an object with a planted fault (a fixup missing,
@@ -46,6 +49,7 @@ project's own (C sources, target tables, symbols.tsv). Everything goes to [exe2c
     decompiler = "PATH"     the decompiler's checkout (tools/decompile.py and tools/objview.py in it);
                             the environment's EXHUME_DECOMPILER wins. It is not part of Exhume
     out = "build/exe2c"
+    source = "source"       the user's directory
     budget = 400            compiles a function may take; switches_budget = 20 while trying switches
     switches_budget_of = { "1A2B" = 40 }    the same for one function, by the address it has in files/ and functions.tsv
     limit = 600             seconds of the processor's time that a function may take, and a whole file with file_limit = 600 or a trial of
@@ -55,16 +59,16 @@ The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.m
 import functools, inspect, json, os, pickle, re, shutil, struct, sys, time
 import concurrent.futures as cf
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import compiled, config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile, workers, reltable, ovlflat
+import compiled, config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile, workers, reltable, ovlflat, srcdir
 from rulebook import N
 from exeobj import setting, switched
 
-STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'control', 'report')
+STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'source', 'control', 'report')
 
 
 # what a step reads that another one writes: [(file of the output, that step)]
 NEEDS = dict(switches=[('summary.json', 'objects')], decompile=[('summary.json', 'objects')], judge=[('exe2c.json', 'decompile')], files=[('exe2c.json', 'decompile')], assembler=[('files.json', 'files')],
-             link=[('files.json', 'files')], control=[('exe2c.json', 'decompile'), ('doubtful.tsv', 'judge')], report=[('exe2c.json', 'decompile')])
+             link=[('files.json', 'files')], source=[('link.json', 'link')], control=[('exe2c.json', 'decompile'), ('doubtful.tsv', 'judge')], report=[('exe2c.json', 'decompile')])
 
 
 def lacks(out, step):
@@ -193,7 +197,7 @@ def _left_out(job):
 class Stage:
     def __init__(s, path, listing=True, rules=exeobj.RULES):
         import tcc101
-        s.path = path; s.cfg = config.load(path); o = s.cfg.raw.get('exe2c', {}); s.opt = dict(budget=N['budget'], switches_budget=N['trial'], faults=60, limit=N['limit'], trial_limit=N['trial_limit'], file_limit=N['file_limit']); s.opt.update(o); s.step = ''; s.late = {}
+        s.path = path; s.cfg = config.load(path); o = s.cfg.raw.get('exe2c', {}); s.opt = dict(budget=N['budget'], switches_budget=N['trial'], faults=60, limit=N['limit'], trial_limit=N['trial_limit'], file_limit=N['file_limit']); s.opt.update(o); s.step = ''; s.late = {}; s.refused = ''
         root = s.cfg.root
         d = os.environ.get('EXHUME_DECOMPILER') or o.get('decompiler')
         if not d: sys.exit('exe2c: no decompiler: [exe2c] decompiler, or EXHUME_DECOMPILER')
@@ -671,6 +675,7 @@ class Stage:
         if s.unseen(): print('assembler: ' + s.unseen())
         for k, r in res.items():
             if not r['linked']: print(f"assembler: {k} is copied: {r['why']}")
+        for k, x in srcdir.own(s, P, d).items(): print(f'assembler: {k}: no source for the user: {x}')
 
     def unseen(s):
         """what the class `unseen` of codemap.py rests on in this program, in words, or ''"""
@@ -693,7 +698,7 @@ class Stage:
     def assembler_controls(s, files, rows, yo, all):
         """[[what, object, bytes that differ, whether they are the ones that were changed]]: one instruction and one datum changed in the
         assembler, and one constant in the C of a function that the assembler leaves room for; made again and linked. The linked EXE has to differ from the one without the change in that byte, and in no other"""
-        P = s.P; cfg = objasm.assembler(s.r.cfg); out = []; done = {}; on = [r[0] for r in sorted(rows, key=lambda r: (-r[2], r[0])) if r[1] == 'assembled']; w = os.path.join(s.out, 'link', 'assembler'); A = json.load(open(os.path.join(s.out, 'asm', 'assembler.json'))) if on else {}; comp = s.compiler(); mods = {m.name: m for m in P.mods}
+        P = s.P; cfg = objasm.assembler(s.r.cfg); out = []; done = {}; on = [r[0] for r in sorted(rows, key=lambda r: (-r[2], r[0])) if r[1] == 'assembled']; w = os.path.join(s.out, 'link', 'assembler'); lost = {}; A = json.load(open(os.path.join(s.out, 'asm', 'assembler.json'))) if on else {}; comp = s.compiler(); mods = {m.name: m for m in P.mods}
         def changes(st, was):
             """(what, how the changed object is made)"""
             room = [c[:3] for c in A[st]['C']]; fns = [P.at[P.fn_named[c[3]]] for c in A[st]['C']]
@@ -711,13 +716,17 @@ class Stage:
                 if not at or len(at) != 1: continue
                 if st in P.source.laid: b = objasm.lay(b, was)
                 o = objasm.omffix.fixups(was); code, data = objasm.layout(P, st, o); g, x = at[0]; place = code[g][0] + x if g in code else P.dg + data[g] + x if g in data else None; to = os.path.join(s.out, 'link', k.split()[0] + '_asm')
-                keep = P.source.objs; P.source.objs = {**keep, st: b}; c = relink.link(P, files, to, yo)[0]; P.source.objs = keep
-                seen = relink.places(all, to) if c else []; right = seen == [place] if place is not None and not P.flat else len(seen) == 1
+                keep = P.source.objs; P.source.objs = {**keep, st: b}
+                with relink.as_it_is(P): c, _, _, errs = relink.link(P, files, to, yo)
+                P.source.objs = keep
+                if not c: lost[k] = [k, st, None, ' / '.join(errs[:2]) or 'no EXE']; continue
+                seen = relink.places(all, to); right = seen == [place] if place is not None and not P.flat else len(seen) == 1
                 done[k] = True; out.append([k, st, len(seen), right])
-                print(f"link: control, a changed {k} in the assembler of {st}: ".replace(' of its C in the assembler of ', ' in the C of functions of ') + (f"seen, {len(seen)} bytes differ" + (', the one changed' if right else ', NOT the one changed') if seen else 'NOT SEEN' if c else 'it does not link'))
+                print(f"link: control, a changed {k} in the assembler of {st}: ".replace(' of its C in the assembler of ', ' in the C of functions of ') + (f"seen, {len(seen)} bytes differ" + (', the one changed' if right else ', NOT the one changed') if seen else 'NOT SEEN'))
             if len(done) == 3 or len(done) == 2 and not any(A[x]['C'] for x in on): break
         for k, where in ('instruction', 'the assembler'), ('datum', 'the assembler'), ('constant of its C', 'the C of a function that the assembler leaves room for'):
-            if on and cfg and k not in done: print(f'link: control, a changed {k.split()[0]}: {where} has none that can be changed alone')
+            if k in lost and k not in done: out.append(lost[k]); print(f'link: control, a changed {k.split()[0]}: not tried: with it the program does not link: {lost[k][3]}')
+            elif on and cfg and k not in done: out.append([k, '', None, f'{where} has none that can be changed alone']); print(f'link: control, a changed {k.split()[0]}: not tried: {where} has none that can be changed alone')
         shutil.rmtree(w, ignore_errors=True); return out
 
     # ---------------------------------------------------------------- link
@@ -753,18 +762,49 @@ class Stage:
             if getattr(P, 'reordered', None): print(f"link: {len(P.reordered)} overlaid files from their C have their publics in the order of their stub's entries, which the compiler takes from the names and the EXE does not have; {P.unlisted} of their publics have no entry there (a static function's, in the original) and are left out: {' '.join(P.reordered)}")
             for x in P.order_open: print('link: ' + x)
             comp = s.compiler(); by = {m.name: m for m in P.mods}
-            what = dict(constant='a changed constant', variables='two exchanged variables', value='a changed initial value'); done = set()
+            what = dict(constant='a changed constant', variables='two exchanged variables', value='a changed initial value'); done = set(); lost = {}; tries = {}
             for k, name, text in relink.faults(P, files):
-                if k in done: continue
+                if k in done or tries.get(k, 0) == 6: continue
                 b = comp(name, {**by[name].sw, 'Yo': name in yo}, text)
                 was, now = (relink.content(x) if x else None for x in (open(os.path.join(s.out, 'files', name + '.OBJ'), 'rb').read(), b))
                 if now is None or now == was or now[0] != was[0]: continue        # not C, the same program, or one of another length
-                done.add(k); x = relink.link(P, files, os.path.join(d, k), {**yo, name: b})[0]; seen = relink.changed(os.path.join(d, 'all'), os.path.join(d, k)) if x else 0; res['controls'].append([k, name, seen])
-                print(f'link: control, {what[k]} in {name}: ' + (f'seen, {seen} bytes differ from the EXE linked without it' if seen else 'NOT SEEN' if x else 'it does not link'))
+                tries[k] = tries.get(k, 0) + 1
+                with relink.as_it_is(P): x, _, _, bad = relink.link(P, files, os.path.join(d, k), {**yo, name: b})
+                # (a change can be one that the linker refuses, as a variable defined twice: that shows nothing of the comparison, and another is tried)
+                if not x: lost[k] = [k, name, None, ' / '.join(bad[:2]) or 'no EXE']; continue
+                done.add(k); seen = relink.changed(os.path.join(d, 'all'), os.path.join(d, k)); res['controls'].append([k, name, seen, seen > 0])
+                print(f'link: control, {what[k]} in {name}: ' + (f'seen, {seen} bytes differ from the EXE linked without it' if seen else 'NOT SEEN'))
             for k in what:
-                if k not in done: print(f'link: control, {what[k]}: no file that is right has one')
+                if k not in done: res['controls'].append(lost.get(k) or [k, '', None, 'no file that is right has one']); print(f'link: control, {what[k]}: not tried: ' + (f'with it the program does not link: {lost[k][3]}' if k in lost else 'no file that is right has one'))
             res['controls'] += s.assembler_controls(files, rows, yo, os.path.join(d, 'all'))
         json.dump(res, open(os.path.join(s.out, 'link.json'), 'w'), indent=1)
+        s.planned = c, rows, files, yo
+        blind = [f'{s.CONTROLS[x[0]]} in {x[1]}' for x in res['controls'] if x[2] is not None and x[3] is not True]
+        if blind: sys.exit('link: what compares the programs did not see a fault that was put there: ' + ', '.join(blind))
+
+    CONTROLS = {'constant': 'a changed constant of the C', 'variables': 'two exchanged variables of the C', 'value': 'a changed initial value of the C', 'instruction': 'a changed instruction of the assembler', 'datum': 'a changed datum of the assembler', 'constant of its C': 'a changed constant in the C of a function that the assembler leaves room for'}
+
+    # ---------------------------------------------------------------- the sources, for the user
+    def source_dir(s): return os.path.normpath(os.path.join(s.cfg.root, os.path.expanduser(s.opt.get('source', 'source'))))
+
+    def step_source(s):
+        s.need(); P = s.P; d = s.source_dir(); show = os.path.relpath(d) if not os.path.relpath(d).startswith('..') else d; was = srcdir.written(d)
+        if was not in ('none', 'ours'):
+            s.refused = f'{show} is yours, and is left as it is ({", ".join(was[:4])}{" ..." if len(was) > 4 else ""}). For the sources as this run has them, move it, or give another directory: --source DIR'; print('source: ' + s.refused); return
+        if getattr(s, 'planned', None): c, rows, files, yo = s.planned
+        else:
+            P.rename(s.renamed()); files = json.load(open(os.path.join(s.out, 'files.json'))); P.source = objasm.Assembly.load(P, os.path.join(s.out, 'asm')); yo = s.overlaid(files); c, rows, _, errs = relink.link(P, files, os.path.join(s.out, 'link', 'all'), yo)
+            if c is None: sys.exit('source: the program does not link: ' + ' / '.join(errs[:3]))
+        if c is None: sys.exit('source: the program did not link, and so there is nothing to build')
+        new, table = srcdir.write(s, c, rows, P, files, d, yo); env = {**os.environ, 'EXHUME_TC': os.path.abspath(s.cfg.home)}
+        # built once as it is, by the command that the user has: only what gives the program again is given to the user
+        import subprocess
+        r = subprocess.run(['sh', os.path.join(new, 'build.sh')], capture_output=True, text=True, env=env); ok = r.returncode == 0; said = (r.stdout + r.stderr).strip().split('\n')
+        if not ok: print('\n'.join('  ' + x for x in said[-12:])); sys.exit(f'source: the directory does not build to what the step `link` gives. It is left in {new}, to look at')
+        if was == 'ours': shutil.rmtree(d)
+        elif os.path.isdir(d): os.rmdir(d)
+        os.makedirs(os.path.dirname(d), exist_ok=True); os.rename(new, d); n = {k: sum(x[1] == k for x in table) for k in ('C', 'C and asm', 'asm', 'copy')}
+        print(f"source: {show}: {n['C']} files in C, {n['C and asm']} in C and assembler, {n['asm']} pieces in assembler" + (f", {n['copy']} copied, with no source" if n['copy'] else '') + f". It was built once, and is {'the original, byte for byte' if c['equal'] else 'what the step `link` gives'}"); print(f'source: README.txt there says what is what. Change it, and build it: sh {os.path.join(show, "build.sh")}')
 
     # ---------------------------------------------------------------- control
     def step_control(s):
@@ -853,6 +893,9 @@ class Stage:
             L += [row('assembler, instructions: ' + ('something shows that the processor comes there' if k == 'shown' else objasm.WHY[k]), v) for k, v in b['instructions'].items()] + [row('assembler, data: ' + objasm.WHY.get(k, k), v) for k, v in b['data'].items()] + [row("the compiler's library", b['library']), *([row('the alignment of the segment behind', b['alignment'])] if b['alignment'] else []), row('copied from the EXE', b['copied'])]
             if s.unseen(): L += ['', s.unseen()[0].upper() + s.unseen()[1:] + '.']
             if b['right_in_no_right_file']: L += ['', f"{b['right_in_no_right_file']} bytes of the assembler are functions whose C is right by itself, and not in the place it has in its file."]
+        if c.get('controls'):
+            L += ['', 'The controls of the link: a fault is put into the sources, the program is linked again, and the comparison has to see it.', '', '| fault | in | result |', '|---|---|---|']
+            L += [f"| {s.CONTROLS[x[0]]} | {x[1]} | " + ('not tried: ' + (x[3] if not x[1] else 'with it the program does not link: ' + x[3]) if x[2] is None else '**NOT SEEN**' if not x[2] else f"seen, {x[2]} bytes differ" + ('' if x[3] else ', **not the one that was changed**')) + ' |' for x in c['controls']]
         c = os.path.join(s.out, 'control.json')
         if os.path.exists(c): c = json.load(open(c)); L += ['', f"Control: {c['tried']} matching sources with two globals exchanged, {c['match']} refused by match.py, {c['verify']} by verify.py, {c['accepted']} accepted."] + ([f"A number written for a floating variable: {c['numbers']} sources, {c['numbers_doubtful']} doubtful, {c['numbers_clean']} accepted as clean, the others refused."] if c.get('numbers') else [])
         if D: L += ['', 'Matching functions with a constant that could be an address or a number. The bytes are the same either way:', '', '| function | where | value | taken for | why it is in doubt |', '|---|---|---|---|---|'] + [f"| {f['name']} | {'' if a is None else f'{a:04X}'} | {v:04X} | {t} | {w} |" for f in D for a, v, t, w in f['doubtful']]
@@ -867,9 +910,27 @@ class Stage:
         open(os.path.join(s.out, 'report.md'), 'w').write('\n'.join(L) + '\n'); print('report: ' + os.path.relpath(os.path.join(s.out, 'report.md'), s.r.root))
 
 
+class Written:
+    """written.json: the sources of the output as the steps wrote them. One that somebody has changed since is somebody's work: no step takes it, and none writes over it without a word"""
+    OF = dict(decompile='src', judge='src', files='files', assembler='asm')
+    def __init__(s, out): s.out = out; s.path = os.path.join(out, 'written.json'); s.was = json.load(open(s.path)) if os.path.exists(s.path) else {}
+    def now(s, d): d = os.path.join(s.out, d); return {f: srcdir.sha(open(os.path.join(d, f), 'rb').read()) for f in sorted(os.listdir(d)) if f.upper().endswith(('.C', '.ASM', '.H'))} if os.path.isdir(d) else {}
+    def changed(s): return [f'{d}/{f}' for d, was in s.was.items() for f, h in s.now(d).items() if was.get(f) != h]
+
+    def begin(s, step):
+        if step == 'objects': s.was = {}
+        else: s.was.pop(s.OF.get(step), None)
+        if os.path.isdir(s.out): json.dump(s.was, open(s.path, 'w'), indent=1)
+
+    def end(s, step):
+        if step in s.OF: s.was[s.OF[step]] = s.now(s.OF[step])
+        if os.path.isdir(s.out): json.dump(s.was, open(s.path, 'w'), indent=1)
+
+
 def main(argv):
     import answers, sieve
-    path, a = config.pop_config(argv); lst = True; steps = []; rules = exeobj.RULES; opt = {}; fresh = False; sys.stdout.reconfigure(line_buffering=True)
+    if argv and argv[-1] in ('-h', '--help'): print(__doc__); return
+    path, a = config.pop_config(argv); lst = True; steps = []; rules = exeobj.RULES; opt = {}; fresh = discard = False; sys.stdout.reconfigure(line_buffering=True)
     while a:
         x = a.pop(0)
         if x == '--no-listing': lst = False
@@ -878,6 +939,8 @@ def main(argv):
             try: opt[x[2:].replace('-', '_')] = float(a.pop(0))
             except (IndexError, ValueError): sys.exit(f'exe2c: {x} SECONDS (0: no limit)')
         elif x == '--fresh': fresh = True
+        elif x == '--discard': discard = True
+        elif x == '--source': opt['source'] = os.path.abspath(a.pop(0)) if a else sys.exit('exe2c: --source DIR')
         elif x[:1] == '-': sys.exit(f'exe2c: no option {x}\n\n{__doc__}')
         else: steps.append(x)
     bad = [x for x in steps if x not in STEPS]
@@ -886,6 +949,10 @@ def main(argv):
     no = unfit(cfg.exe, 'dgroup_para' in cfg.raw.get('binary', {}))
     if no: sys.exit(f'exe2c: {cfg.exe_path}: {no}')
     unsaid(cfg)
+    W = Written(Stage.where(cfg)); mine = W.changed()
+    if mine and not discard and set(steps or STEPS) - {'report'}:
+        sys.exit(f'exe2c: changed by hand since the steps wrote them: {", ".join(mine[:6])}{" ..." if len(mine) > 6 else ""}, in {W.out}\nThat directory is the analysis\'s own: no step reads such a change, and the steps write those files again. Nothing was done.\n'
+                 f'To change the program and build it there is another directory, which the step `source` writes: docs/exe2c.md, "Change it and build it".\nCopy your files to a place of yours. Then --discard goes on without them.')
     # the decompiler's answers are kept beside the output, by all that decides them: what is done is not done again
     out = Stage.where(cfg); keep = answers.Cache(out + '.answers', fresh, f'{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}')
     S = sieve.Stage(path, lst, rules, cache=keep, kinds=('one', 'whole'), told_late=True); S.opt.update(opt)
@@ -894,8 +961,10 @@ def main(argv):
         no = lacks(out, x)
         if no and not bad: sys.exit('exe2c: ' + no)
         if no: print(f'{x}: not done: {no}'); continue
-        S.step = x
-        try: getattr(S, 'step_' + x)()
+        S.step = x; W.begin(x)
+        try:
+            getattr(S, 'step_' + x)(); W.end(x)
+            if x == 'source' and steps and S.refused: bad.append(x)
         except (Exception, SystemExit) as e:
             # one step's trouble does not take what the others can still give
             bad.append(x); said = isinstance(e, SystemExit)

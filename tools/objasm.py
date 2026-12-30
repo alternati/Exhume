@@ -410,6 +410,8 @@ class Segment(asmgen.Gen):
         return '\n'.join(f'        {x:<40}; {t} {note if s.dbwhy.get(o) != "encoding" else ""}'.rstrip() if k == 0 else '        ' + x for k, x in enumerate(out))
 
     def emit_data(s, o, body):
+        if o in s.room and s.src.open:
+            n = s.room[o] - o; body.append(s.src.open.room(n, next(x[3] for x in s.src.C if x[0] == s.k and x[1] + s.lo == o))); s.last_why = None; s.items.append(('room', o, n, s.line0)); return n
         if o in s.room:
             n = s.room[o] - o; body += [f'; from its C, in files/{s.src.stem}.C', f'        db      {hx(n)} dup (?)']; s.last_why = None; s.items.append(('room', o, n, s.line0)); return n
         j = bisect.bisect_right(s._w, o) - 1; e, why = s.why[j][1:]; end = o + 1
@@ -435,7 +437,7 @@ class Source:
         """C: compiled()'s spans, for which the source leaves room"""
         s.P = P; s.cm = cm; s.stem = stem; s.b = b; s.C = list(C); s.made = None; s.o = omffix.fixups(b); s.end = extent(b); s.wanted = {}; s.data_at = data
         own(s.o)
-        s.near = in_dgroup(P, s.o)
+        s.near = in_dgroup(P, s.o); s.open = None                 # (srcdir.Open: for the directory that is the user's)
         s.fixups = [f for f in s.o['fixups'] if not s.compiled(f['seg'], f['off'])]; s.fx = {(f['seg'], f['off']): f for f in s.fixups}; s.kind = {}; s.publics = defaultdict(lambda: defaultdict(list))
         for n, (k, a) in s.o['pubs'].items(): s.publics[k][a].append(n)
         s.group = {k: g[0] for g in s.o['groups'] if g for k in g[1]}; s.data_segment = s.o['groups'][1][0] if len(s.o['groups']) > 1 else next((g[0] for g in s.o['segs'] if g and g[1] == 'DATA'), None)
@@ -561,7 +563,8 @@ class Source:
             # (a name for the second half of a far address: the halves are written one by one)
             if f['loc'] == 3 and a + 2 in marks: F[a], F[a + 2] = s.halves(f)
         inner = {x for a, f in F.items() for x in range(a + 1, a + objwrite.SIZE[f['loc']])}; marks = [x for x in marks if x not in inner]
-        cuts = sorted({*marks, *(r[0] for r in R), n, ln}); j = 0; last = None
+        rooms = s.open.rooms.get(k, {}) if s.open else {}
+        cuts = sorted({*marks, *(r[0] for r in R), *rooms, n, ln}); j = 0; last = None
         while x < ln or x in marks:
             for m in s.publics[k].get(x) or ([s.wanted[k][x]] if x in s.wanted.get(k, {}) else []): out.append(f'{m} label byte')
             if x >= ln: break
@@ -570,6 +573,8 @@ class Source:
             while e in inner: e = next(c for c in cuts if c > e)
             for y in range(x + 1, e):
                 for m in s.publics[k].get(y) or ([s.wanted[k][y]] if y in s.wanted.get(k, {}) else []): out.append(f'{m} equ $+{y - x}')
+            if x in rooms:
+                size, what = rooms[x]; e = x + size; out += [f'{m} equ $+{y - x}' for y in range(x + 1, e) for m in s.publics[k].get(y) or ([s.wanted[k][y]] if y in s.wanted.get(k, {}) else [])] + [s.open.room(size, what)]; last = None; x = e; continue
             if x >= n:
                 out.append(f'        db      {hx(e - x)} dup (?)'); x = e
                 if s.o['segs'][k][1] != 'BSS': s.count['room'] += e - cuts[cuts.index(e) - 1]
@@ -585,7 +590,7 @@ class Source:
         o = s.o; s.count = defaultdict(int); s.code = defaultdict(int); G = [(k, *g) for k, g in enumerate(o['segs']) if g]; head = lambda k, n, c: f"{n:<8} segment {ALIGN[o['align'][k]]} public '{c}'"
         names = {n for _, n, _, _ in G}
         if len(names) != len(G): raise Unwritten('two segments of one name')
-        L = [f'; /* opts: /ml{" /e" if s.emulated else ""} */', f'; {s.stem}: written from the EXE by tools/objasm.py, as a first draft. An instruction stands where something shows that there is code,', '; and a data directive where nothing does, with the reason over it.', *([f'; The room left for a function is for its C, in files/{s.stem}.C: objasm.py puts what the compiler makes of it into the object.'] if s.C else []), '']
+        L = [f'; /* opts: /ml{" /e" if s.emulated else ""} */', f'; {s.stem}: written from the EXE by tools/objasm.py, as a first draft. An instruction stands where something shows that there is code,', '; and a data directive where nothing does, with the reason over it.', *(s.open.head if s.open else [f'; The room left for a function is for its C, in files/{s.stem}.C: objasm.py puts what the compiler makes of it into the object.'] if s.C else []), '']
         for k, n, c, _ in G: L += [head(k, n, c), f'{n:<8} ends']
         for g in o['groups'][1:]: L.append(f"{g[0]:<8} group   {','.join(o['segs'][k][0] for k in g[1])}")
         L += [f'        extrn   {n}:{k}' for n, (k, q) in sorted(s.kind.items()) if k != 'near'] + [f'        public  {n}' for n in sorted(o['pubs'])] + ['']
@@ -808,7 +813,7 @@ def program(P, files, d, replace, exact, run, C={}):
     for n, (t, b, why, rounds) in sorted(out.items()):
         with open(os.path.join(d, n + '.ASM'), 'w', encoding='latin1', newline='') as o: o.write(t.replace('\n', '\r\n'))
         code, data = by[n].tally() if t else ({}, {}); res[n] = dict(linked=n in objs, why=why or dropped.get(n, ''), rounds=rounds, C=[list(x) for x in by[n].C] if t else [], instructions=code, data=data)
-    P.source.save(d); json.dump(res, open(os.path.join(d, 'assembler.json'), 'w'), indent=1)
+    P.source.units = {n: by[n] for n in objs}; P.source.save(d); json.dump(res, open(os.path.join(d, 'assembler.json'), 'w'), indent=1)
     ask, wrong = cm.false_alarms(); json.dump(dict(stretches=cm.stretches[0], routines=cm.stretches[1], bytes=cm.stretches[2], control=dict(asked=ask, wrong=wrong)), open(os.path.join(d, 'unseen.json'), 'w'), indent=1)
     if os.environ.get('EXHUME_KEEP') is None: shutil.rmtree(work)
     return res, []

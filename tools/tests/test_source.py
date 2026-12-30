@@ -1,0 +1,209 @@
+"""The directory of sources that is the user's (tools/srcdir.py) and what builds it (tools/srcbuild.py): small programs built by Turbo C++ 1.01, TASM and TLINK
+are read from their EXE alone, and written as such a directory. It has to give the EXE again, byte for byte, with nothing of the analysis there; with a change, the
+changed program, which is run; and an error has to come with its file and line, with no EXE. As test_objasm.py, it needs the toolchain.
+
+    .venv/bin/python -m unittest tools.tests.test_source
+"""
+import concurrent.futures as cf, json, os, re, shutil, subprocess, sys, tempfile, types, unittest
+HERE = os.path.dirname(os.path.abspath(__file__)); TOOLS = os.path.dirname(HERE); sys.path[:0] = [HERE, TOOLS]
+from test_exeobj import missing
+import test_link, test_objasm
+
+EMU = os.path.join(TOOLS, 'emu2', 'emu2')
+PRE = '/* FILE T FUNCTIONS 3 of 4 functions */\n/* DATA _DATA 20 SAME */\n#include <stdio.h>\n'
+# a file whose second function is not right in C, and one that calls all of it and says what comes back
+MAIN = 'extern int first(int), second(int), third(int), kept; int seen[2] = { 1, 9 }; int main(void) { printf("%d %d %d %d\\n", first(seen[0]), second(2), third(4), kept); puts("the end"); return 0; }\n'
+
+
+def stage(P, d, model, src={}):
+    """what srcdir.py asks of exe2c.Stage"""
+    import tcc101
+    s = types.SimpleNamespace(P=P, out=P.out, cfg=P.r.cfg, r=P.r); fns = [dict(name=f.name, stem=f'F{f.start:04X}', start=f.start, end=f.end, score=None, verdict='NEAR') for f in P.fns]
+    s.opts = lambda sw: ['-m' + model, '-G', '-O'] + (['-Yo'] if sw.get('Yo') else []); s.base_opts = lambda: ['-m' + model]; s.load = lambda: fns; s.renamed = lambda: {}
+    s.compiler = lambda: lambda name, sw, t: tcc101.Compiler().compile(['-c', '-w-', *s.opts(sw), name + '.C'], files={name + '.C': t.encode('latin1')}, root=test_link.TC).outputs.get(name + '.OBJ')
+    os.makedirs(os.path.join(P.out, 'src'), exist_ok=True)
+    for n, t in src.items(): open(os.path.join(P.out, 'src', n), 'w').write(t)
+    return s
+
+
+def directory(d, P, s, files, cfg):
+    """the directory of the program that objasm.program has left in P.source"""
+    import relink, srcdir
+    a = os.path.join(d, 'asm'); own = os.path.join(P.out, 'asm'); shutil.rmtree(own, True); shutil.copytree(a, own); os.makedirs(os.path.join(P.out, 'files'), exist_ok=True); bad = srcdir.own(s, P, own)
+    if bad: raise AssertionError(bad)
+    c, rows, _, errs = relink.link(P, files, os.path.join(P.out, 'link', 'all'))
+    if c is None: raise AssertionError(errs)
+    os.environ['EXHUME_TASM'] = os.path.dirname(test_link.TASM); new, _ = srcdir.write(s, c, rows, P, files, os.path.join(d, 'source'), {}); shutil.rmtree(P.out); return new
+
+
+def build(new, *a):
+    r = subprocess.run(['sh', os.path.join(new, 'build.sh'), *a], capture_output=True, text=True); return r.returncode, r.stdout + r.stderr
+
+
+def ran(new, *a):
+    e = next(f for f in os.listdir(os.path.join(new, 'build')) if f.upper().endswith('.EXE')); r = subprocess.run([EMU, os.path.join(new, 'build', e), *a], capture_output=True, text=True, timeout=30, cwd=os.path.join(new, 'build')); return r.stdout.replace('\r', '')
+
+
+def edit(p, *pairs):
+    with open(p, encoding='latin1', newline='') as f: t = f.read()
+    for a, b in pairs:
+        n = re.sub(a, b, t, count=1, flags=re.M)
+        if n == t: raise AssertionError(f'{p} has no {a}')
+        t = n
+    with open(p, 'w', encoding='latin1', newline='') as f: f.write(t)
+
+
+def split(d, model):
+    """(directory, functions by their names in the C, the file of them, the main one) of a program with a file of which three functions of four come from C"""
+    N = test_objasm.NAMES; p = dict(files={'MAIN': ('-G -O', '#include <stdio.h>\n' + MAIN), 'MORE': ('-G -O', (test_objasm.SPLIT % test_objasm.SECOND).format(*[N[k] for k in '012'], **N))})
+    P, res, _, cfg, files = test_objasm.written(d, model, p, C=lambda P: test_objasm.split(P, model)); m = next(m for m in P.mods if len(m.fns) == 4); own, first, second, third = (f.name[1:] for f in sorted(m.fns, key=lambda f: f.start))
+    keep = {}
+    def text(t): keep['t'] = t; return t
+    test_objasm.split(P, model, text); t = keep['t']; os.makedirs(os.path.join(P.out, 'files'), exist_ok=True); L = t.split('\n'); k = next(k for k, l in enumerate(L) if 'static int' in l and '{' in l); at = next(k for k, l in enumerate(L) if l.startswith(f'int {third}(') and '{' in l)
+    mark = lambda n: f'/* FUNCTION _{n} 9 EXACT */'; body = ['void puts();'] * 0 + L[:k] + [f'int {second}(int);', mark(own), L[k], mark(first), L[k + 1], mark(second), '#if 0', '#endif', mark(third), *L[at:]]
+    open(os.path.join(P.out, 'files', m.name + '.C'), 'w').write(PRE + '\n'.join(body)); v = sorted({int(a[3:], 16): n for n, a in P.given.items() if a[:3] == 'DS:' and m.data[0] <= int(a[3:], 16) < m.data[1]}.items())
+    # and the C of the second alone, which is not the same: the string is another
+    far = P.far_code; near = f'extern int {v[0][1][1:]}, {v[1][1][1:]}[];\n' + f'int {second}(int n)\n{{\n    puts("one more string"); return {v[0][1][1:]} += n * 1234 + *{v[1][1][1:]};\n}}\n'
+    F = next(f for f in m.fns if f.name == '_' + second); s = stage(P, d, model, {f'F{F.start:04X}.C': '/* target: x */\n' + near}); return directory(d, P, s, files, cfg), dict(own=own, first=first, second=second, third=third, kept=v[0][1][1:], three=v[1][1][1:]), m.name, next(x.name for x in P.mods if x is not m), F'{F.start:04X}'
+
+
+def one(job):
+    """a program of test_link.py, all of it in assembler: does its directory give it again; and with room before the first datum of each part and before each
+    function of the first, so that every address is another, does it say the same when it runs"""
+    name, model = job; d = tempfile.mkdtemp(prefix='source')
+    try:
+        P, res, _, cfg, files = test_objasm.written(d, model, test_link.PROGRAMS[name][1]); new = directory(d, P, stage(P, d, model), files, cfg); rc, t = build(new); same = rc, 'byte for byte' in t; was = said(new); n = 0
+        if rc: return job, (same, None, None), t
+        for f in sorted(os.listdir(new)):
+            if not f.endswith('.ASM'): continue
+            with open(os.path.join(new, f), encoding='latin1', newline='') as h: a = h.read()
+            b = re.sub(r"(?m)^(_DATA    segment word public 'DATA'\r\n)(?!_DATA    ends)", r"\1        db      33 dup (1)\r\n", a); b = re.sub(r'(?m)^(_\w+ proc (?:near|far)\r\n)', r'\1        db      37 dup (90h)\r\n', b); n += a != b
+            with open(os.path.join(new, f), 'w', encoding='latin1', newline='') as h: h.write(b)
+        rc, t = build(new); now = rc or said(new)
+        if name == 'text_in_large' and not rc: was, now = was[1], now[1]       # (it exits with the segment of a function of its own)
+        return job, (same, n > 0, now == was), t + repr(was)
+    except unittest.SkipTest as x: return job, 'skip', str(x)
+    except (Exception, SystemExit) as x: return job, None, repr(x)
+    finally: shutil.rmtree(d, True)
+
+
+def said(new):
+    """what the program prints, and its exit code; one that asks for the keyboard hangs, and has to go on hanging"""
+    e = next(f for f in os.listdir(os.path.join(new, 'build')) if f.upper().endswith('.EXE'))
+    try: r = subprocess.run([EMU, os.path.join(new, 'build', e)], capture_output=True, timeout=8, cwd=os.path.join(new, 'build')); return r.returncode, r.stdout
+    except subprocess.TimeoutExpired: return 'hangs'
+
+
+@unittest.skipIf(missing(), missing())
+class Source(unittest.TestCase):
+    def temp(self): d = tempfile.mkdtemp(prefix='source'); self.addCleanup(shutil.rmtree, d, True); return d
+
+    def both(self, model):
+        plain = lambda t: [l.replace('quite another, and longer than it was', 'another').replace('one more string', 'one string') for l in t.split('\n') if 'new' not in l]; d = self.temp(); new, n, more, main, at = split(d, model); rc, t = build(new); self.assertEqual((rc, 'is the original P.EXE, byte for byte' in t), (0, True), t); was = ran(new); self.assertIn('the end', was); c = open(os.path.join(new, more + '.C')).read(); a = os.path.join(new, more + '.ASM')
+        # the C has the functions and declares the variables; the strings are only there
+        self.assertRegex(c, rf'extern int (near )?{n["kept"]};'); self.assertNotIn('= 4', c); self.assertNotIn('static', c); self.assertIn('another', c); self.assertNotIn('another', open(a, encoding='latin1').read())
+        # a function that grows, a string that grows, a new function, a new variable of each kind, and one more string
+        edit(os.path.join(new, more + '.C'), (r'\bputs\("another"\)', 'puts("quite another, and longer than it was")'), (rf'^(/\*.*\*/\n)?(int {n["first"]}\(int n\)\s*\{{)', r'int calls; int step = 3; char *who = "new";' + '\n' + r'int added(int k) { calls += k; return calls * step; }' + '\n' + r'\2 printf("%s %d %d\\n", who, added(2), added(5)); '))
+        rc, t = build(new); self.assertEqual(rc, 0, t); self.assertIn('not the original', t); self.assertIn(more + '.C', t); got = ran(new); self.assertIn('new 21 15\n', got); self.assertIn('quite another, and longer than it was\n', got); self.assertEqual(plain(got), plain(was))
+        # the other function from its C, in place of the assembler's; then an array in the assembler that grows, and code there
+        edit(os.path.join(new, 'parts.toml'), (rf'^c = \["{more}.C"\]', f'c = ["{more}.C", "other/F{at}.C"]')); rc, t = build(new); self.assertEqual(rc, 0, t); got = ran(new); self.assertIn('one more string\n', got); self.assertEqual(plain(got), plain(was))
+        edit(a, (rf'^_{n["three"]} label byte', 'gap     db 33 dup (1)\n_' + n['three'] + ' label byte')); rc, t = build(new); self.assertEqual(rc, 0, t); got = ran(new); self.assertIn('one more string\n', got); self.assertEqual(plain(got), plain(was))
+
+    def test_small(self): self.both('s')
+    def test_medium(self): self.both('m')
+    def test_compact(self): self.both('c')
+    def test_large(self): self.both('l')
+    def test_huge(self): self.both('h')
+
+    def test_programs(self):
+        """the programs of test_link.py, which have what a linker lays besides the files"""
+        with cf.ProcessPoolExecutor(min(4, os.cpu_count() or 1)) as ex: got = list(ex.map(one, [(n, m) for n, (models, _) in test_link.PROGRAMS.items() for m in models if n != 'debugger']))
+        for job, c, why in got:
+            with self.subTest(job):
+                if c == 'skip': self.skipTest(why)
+                self.assertEqual(c, ((0, True), True, True), why)
+
+
+
+VISIT = {'A': '''#include <stdio.h>
+int count = 7, other = 3; int table[4] = { 3, 5, 7, 11 }; extern int sum(int *, int); extern void say(char *, int); extern long total;
+int twice(int n) { other = n; return n * 2 + count; }
+int main(int argc, char **argv) { int k; for (k = 0; k < argc; k++) say("argument", twice(k)); total = sum(table, 4); say("sum", (int)total); return 0; }
+''', 'B': '''#include <stdio.h>
+long total; int calls = 1;
+int sum(int *p, int n) { int k, t = 0; for (k = 0; k < n; k++) t += p[k]; calls++; return t; }
+void say(char *s, int n) { if (n > 100) printf("%s: many\\n", s); else printf("%s: %d (%d)\\n", s, n, calls); calls++; }
+'''}
+
+
+@unittest.skipIf(missing(), missing())
+class Visit(unittest.TestCase):
+    """the whole way of somebody with a program: exe2c.py from its first step, and then what they may do with what it writes"""
+    @classmethod
+    def setUpClass(cls):
+        cls.first = tempfile.mkdtemp(prefix='visit'); test_link.make(cls.first, 's', dict(files={n: ('-O -G', t) for n, t in VISIT.items()}))
+        with open(os.path.join(cls.first, 'exhume.toml'), 'w') as f: f.write(f'[project]\nname = "visit"\n[binary]\nexe = "P.EXE"\n[toolchain]\nprofile = "borland-tc101"\nhome = "{test_link.TC}"\n')
+        cls.done = cls.exe2c(cls.first)
+    @classmethod
+    def tearDownClass(cls): shutil.rmtree(cls.first, True)
+
+    @staticmethod
+    def exe2c(d, *a, before=''):
+        # `before`: something done to the stage first, to put a fault there
+        env = {**os.environ, 'TCC101_WORKERS': '2', 'EXHUME_TASM': os.path.dirname(test_link.TASM)}; cmd = [sys.executable, '-c', f'import sys; sys.path.insert(0, {TOOLS!r}); import exe2c, relink\n{before}\nexe2c.main(sys.argv[1:])'] if before else [sys.executable, os.path.join(TOOLS, 'exe2c.py')]
+        r = subprocess.run([*cmd, *a], cwd=d, capture_output=True, text=True, env=env); return r.returncode, r.stdout + r.stderr
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix='visit'); self.addCleanup(shutil.rmtree, self.d, True); shutil.copytree(self.first, self.d, dirs_exist_ok=True); self.out = os.path.join(self.d, 'build', 'exe2c')
+    def read(self, *p):
+        with open(os.path.join(self.d, *p), encoding='latin1') as f: return f.read()
+
+    def test_first_run(self):
+        rc, t = self.done; self.assertEqual(rc, 0, t); self.assertIn('link: EQUAL', t); self.assertIn('source/build.sh', t); self.assertNotIn('NOT SEEN', t); r = self.read('build', 'exe2c', 'report.md'); self.assertIn('| a changed constant of the C |', r); self.assertFalse(os.path.exists(os.path.join(self.out, 'mended.json')))
+        rc, t = build(os.path.join(self.d, 'source')); self.assertEqual(rc, 0, t); self.assertIn('is the original P.EXE, byte for byte', t)
+
+    def test_edit_of_the_output(self):
+        """`link` takes the objects that `files` compiled: an edit there was linked without a word as it had been, and EQUAL"""
+        f = next(n for n in os.listdir(os.path.join(self.out, 'files')) if n.endswith('.C') and 'main(' in self.read('build', 'exe2c', 'files', n)); p = os.path.join(self.out, 'files', f); edit(p, (r'\+ g_', '- g_')); mine = open(p).read()
+        rc, t = self.exe2c(self.d, 'link'); self.assertNotEqual(rc, 0, t); self.assertIn('files/' + f, t); self.assertNotIn('EQUAL', t); self.assertEqual(open(p).read(), mine)
+        rc, t = self.exe2c(self.d, '--discard', 'files', 'link'); self.assertEqual(rc, 0, t); self.assertIn('link: EQUAL', t); self.assertNotEqual(open(p).read(), mine)
+
+    def test_edit_of_the_sources(self):
+        """the directory for changes is the user's: a new run leaves it, and says so"""
+        src = os.path.join(self.d, 'source'); f = next(n for n in os.listdir(src) if n.endswith('.C') and 'main(' in self.read('source', n)); p = os.path.join(src, f); edit(p, (r'"sum"', '"the sum of all"')); mine = open(p).read()
+        rc, t = self.exe2c(self.d, 'link', 'source'); self.assertNotEqual(rc, 0, t); self.assertIn(f, t); self.assertEqual(open(p).read(), mine)
+        rc, t = self.exe2c(self.d, '--source', 'another', 'source'); self.assertEqual(rc, 0, t); self.assertEqual(open(p).read(), mine); self.assertIn('"sum"', self.read('another', f))
+        rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('not the original', t); self.assertIn('the sum of all: 26', ran(src))
+
+    def test_errors(self):
+        """the compiler's, and the linker's: with the file, and the line if there is one; and no EXE that could be taken for the new one"""
+        src = os.path.join(self.d, 'source'); f = next(n for n in os.listdir(src) if n.endswith('.C') and 'main(' in self.read('source', n)); p = os.path.join(src, f); was = open(p).read(); build(src); k = was[:was.index('return 0;')].count('\n') + 1
+        for bad, said in ('return 0', rf'{f}:{k + 1}: error: '), ('nowhere(); return 0;', rf'_?nowhere.*{f}|{f}.*_?nowhere'):
+            with open(p, 'w') as h: h.write(was.replace('return 0;', bad))
+            rc, t = build(src); self.assertNotEqual(rc, 0, t); self.assertRegex(t, said); self.assertEqual([x for x in os.listdir(os.path.join(src, 'build')) if x.upper().endswith('.EXE')], [])
+        with open(p, 'w') as h: h.write(was)
+        rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('byte for byte', t)
+
+    def test_control_that_does_not_link(self):
+        """a change that the linker refuses shows nothing: it is not mended, nothing of it is left for the next link, and it is not `NOT SEEN`"""
+        twice = 'was = relink.faults\ndef faults(P, files):\n    n = [e["name"] for e in files]; t = [open(P.out + "/files/" + x + ".C").read() for x in n]; import re; v = re.search(r"^int (g_\\w+) = 1;", t[1], re.M)[1]\n    yield "value", n[0], t[0].replace(re.search(r"^int (g_\\w+) = 3;", t[0], re.M)[1], v)\n    yield from was(P, files) if again else ()\nrelink.faults = faults\n'
+        for again in False, True:
+            rc, t = self.exe2c(self.d, 'link', before=f'again = {again}\n' + twice); self.assertEqual(rc, 0, t); self.assertNotIn('NOT SEEN', t); self.assertFalse(os.path.exists(os.path.join(self.out, 'mended.json'))); L = [l for l in t.split('\n') if 'control, a changed initial value' in l]; self.assertIn('seen, ' if again else 'not tried: with it the program does not link', L[0])
+        rc, t = self.exe2c(self.d, 'link'); self.assertEqual(rc, 0, t); self.assertIn('with 0 of its', t)
+
+    def test_control_not_seen(self):
+        """a comparison that sees nothing proves nothing: the command fails"""
+        rc, t = self.exe2c(self.d, 'link', 'report', before='relink.changed = lambda *a: 0'); self.assertNotEqual(rc, 0, t); self.assertIn('NOT SEEN', t)
+
+    def test_exchanged_variables(self):
+        """two variables that the file itself defines, one of them behind a function: exchanged in the definitions too they would only have other names"""
+        import relink
+        t = 'int g_0010 = 1;\n\nint f(void)\n{\n    return g_0010 - g_0012;\n}\n\nint g_0012;\n'; out = os.path.join(self.d, 'x'); os.makedirs(out + '/files')
+        with open(out + '/files/M.C', 'w') as f: f.write(t)
+        got = [x for k, _, x in relink.faults(types.SimpleNamespace(out=out), [dict(name='M', exe='equal')]) if k == 'variables']; self.assertEqual(got, [])
+        t = t.replace('int g_0010 = 1;', 'extern int g_0010;')
+        with open(out + '/files/M.C', 'w') as f: f.write(t)
+        got = [x for k, _, x in relink.faults(types.SimpleNamespace(out=out), [dict(name='M', exe='equal')]) if k == 'variables']; self.assertEqual(got, [t.replace('g_0010 - g_0012', 'g_0012 - g_0010')])
+
+
+if __name__ == '__main__': unittest.main()

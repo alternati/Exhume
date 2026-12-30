@@ -13,7 +13,7 @@ What goes to TLINK, in the EXE's order:
 
 The control changes one thing at a time in the C of a file that is right (a constant, two variables of one
 type, an initial value), links again, and wants to see the difference from the EXE linked without the change."""
-import glob, json, os, re, shutil, struct
+import contextlib, copy, glob, json, os, re, shutil, struct
 import ovlflat
 import exediff, exeobj, fixups as omffix, fpu, linkparts, objwrite, rebuild
 from context_omf import make_record
@@ -141,6 +141,15 @@ def hand_names(P, hand, wanted, rec):
     if P.far_code and 'handmade' in P.rules: wanted.update({seg(v): (v, 0) for m in P.mods if m.name in rec for at, v in unrelocated(P, m.start, m.end, omffix.fixups(rec[m.name])) if v and v != P.r.dgroup})
 
 
+@contextlib.contextmanager
+def as_it_is(P):
+    """the links in here are a control's: one that TLINK does not make is not mended, and leaves nothing for the links that follow. With the fault mended there would be
+    nothing left to see"""
+    was = P.mends = getattr(P, 'mends', None) or Mends(os.path.join(P.out, 'mended.json')); P.mends = copy.deepcopy(was); P.mends.fixed = True
+    try: yield
+    finally: P.mends = was
+
+
 class Mends:
     """what TLINK could not do with one file, or one name, of the program, and what is given to it instead, so that the others are linked all the same.
     Every such thing is counted, and says what TLINK said: the link has less of the program's sources with it, or an address as a number. They stay for the
@@ -150,7 +159,7 @@ class Mends:
     numbers   {object: why}: the copy's words that the EXE does not relocate are the EXE's numbers, and no longer names
     names     {name: [paragraph, offset, why]}: given as a number; one with no place known is 0:0
     twice     [[object, name, why]]: of two objects that define a name, the one that does not have its place in the EXE, or the second, is without it"""
-    KINDS = 'copies', 'numbers', 'names', 'twice'; ROUNDS = 12; rounds = 0
+    KINDS = 'copies', 'numbers', 'names', 'twice'; ROUNDS = 12; rounds = 0; fixed = False
     def __init__(s, path): s.path = path; d = json.load(open(path)) if os.path.exists(path) else {}; [setattr(s, k, d.get(k, [] if k == 'twice' else {})) for k in s.KINDS]
     def count(s): return sum(len(getattr(s, k)) for k in s.KINDS)
 
@@ -246,7 +255,7 @@ def plan(P, files, out, replace={}, unnamed=0):
     for n, a in P.given.items(): p, o = a.split(':'); addr[n] = ('DS' if p == 'DS' else int(p, 16), int(o, 16))
     rec = {m.name: open(os.path.join(P.out, 'objects', m.name + '.OBJ'), 'rb').read() for m in P.mods if m.name not in right}
     used = {P.new.get(n, n) for b in [*objs.values(), *rec.values()] for o in [omffix.fixups(b)] for n in {o['ext'][f['target'][1]] for f in o['fixups'] if f['target'][0] == 2}}
-    wanted = {n: addr[n] for n in sorted(used) if n in addr} | ({} if P.far_code else {seg(v): (v, 0) for a, v in sorted(P.rel.items()) if P.mods[0].start <= a < P.mods[-1].end and v not in (0, P.r.dgroup)}); wanted |= P.source.wanted() if P.source else {}; rows = []; have = set(); linkparts.start_rows(P, wanted); hand = P.pieces(); hand_names(P, hand, wanted, rec)
+    wanted = {n: addr[n] for n in sorted(used) if n in addr} | ({} if P.far_code else {seg(v): (v, 0) for a, v in sorted(P.rel.items()) if P.mods[0].start <= a < P.mods[-1].end and v not in (0, P.r.dgroup)}); wanted |= P.source.wanted() if P.source else {}; rows = []; have = set(); linkparts.segments(P, wanted, unnamed); linkparts.start_rows(P, wanted); hand = P.pieces(); hand_names(P, hand, wanted, rec)
     P.mixed = [m.name for m in P.mods if m.name in rec and linkparts.mixed(P, m, rec[m.name])]
     def gap(lo, hi):
         if hi <= lo: return
@@ -374,7 +383,7 @@ def link(P, files, where, replace={}, unnamed=0):
     says of one file or one name is mended there (Mends), and the rest is linked"""
     while True:
         got = _link(P, files, where, replace, unnamed); M = getattr(P, 'mends', None)
-        if got[0] is not None or M is None or M.rounds >= M.ROUNDS or not M.learn(P, got[1], got[3]): return got
+        if got[0] is not None or M is None or M.fixed or M.rounds >= M.ROUNDS or not M.learn(P, got[1], got[3]): return got
         M.rounds += 1; M.save()
 
 
@@ -422,7 +431,7 @@ def faults(P, files):
         for m in re.finditer(r'^(?:extern )?((?:unsigned |signed )?(?:int|char|long)) (g_[0-9A-F]{4}\w*);', t, re.M):
             if re.search(rf'\b{m.group(2)}\b', t[body:]): kinds.setdefault(m.group(1), []).append(m.group(2))
         for v in kinds.values():
-            for p in zip(v, v[1:]): w = dict(zip(p, p[::-1])); yield 'variables', n, t[:body] + re.sub(r'\bg_[0-9A-F]{4}\w*', lambda m: w.get(m.group(0), m.group(0)), t[body:])
+            for p in zip(v, v[1:]): w = dict(zip(p, p[::-1])); yield 'variables', n, t[:body] + '\n'.join(l if re.match(r'(?:\w+[\s*]+)+g_[0-9A-F]{4}\w*\s*[;=\[]', l) else re.sub(r'\bg_[0-9A-F]{4}\w*', lambda m: w.get(m.group(0), m.group(0)), l) for l in t[body:].split('\n'))          # (a definition behind a function stays: with it too they would only have changed names)
         for m in re.finditer(r'^[^\n(]*\bg_[0-9A-F]{4}\w*(?:\[\d*\])* = \{?(\d+)', t, re.M): yield 'value', n, t[:m.start(1)] + str(int(m.group(1)) ^ 1) + t[m.end(1):]
 
 

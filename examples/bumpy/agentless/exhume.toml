@@ -21,6 +21,10 @@ dos = "emu2"
 c_opts = "-mc"
 asm_opts = "/ml"
 
+[exe2c]
+# the sources to change and to build (docs/exe2c.md)
+source = "${EXHUME_BUILD:-build/bumpy-agentless}/source"
+
 [rebuild]
 # TLINK's switches in the original link (/i: the image holds the uninitialised segments too)
 link_opts = "/c /m /s /i"
