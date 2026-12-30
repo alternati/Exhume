@@ -366,7 +366,7 @@ exeobj.Program.modules = wrong
         """what lies before the changed byte has another length: it is looked for where this link has it. The directory is given, and says what it is not"""
         self.of_both(); rc, t = self.exe2c(self.d, 'assembler', 'link', 'source', 'report', before=self.LIMIT); self.assertEqual(rc, 0, t); self.assertIn('link: NOT equal', t); L = [l for l in t.split('\n') if 'control, ' in l and ' of M' in l]; self.assertTrue(L, t)
         for l in L: self.assertRegex(l, 'seen, 1 byte differs, the one changed$')
-        self.assertIn('NOT equal to', self.read('build', 'exe2c', 'report.md')); self.assertNotIn('**not', self.read('build', 'exe2c', 'report.md')); self.assertIn('is not the original', self.read('source', 'README.txt'))
+        self.assertRegex(t, r'(?m)^source: .* what the step `link` gives, which is NOT the original: \d+ bytes of its image differ'); self.assertIn('NOT equal to', self.read('build', 'exe2c', 'report.md')); self.assertNotIn('**not', self.read('build', 'exe2c', 'report.md')); self.assertIn('is not the original', self.read('source', 'README.txt'))
         rc, t = build(os.path.join(self.d, 'source')); self.assertEqual(rc, 0, t); self.assertIn('never gave the original', t); self.assertNotIn('byte for byte', t)
 
     def test_control_seen_elsewhere(self):
@@ -380,6 +380,21 @@ exeobj.Program.modules = wrong
     def test_map_that_does_not_say(self):
         """without the detailed map nothing says where the byte is in a link that is not equal: that is said, and is no fault"""
         self.of_both(); self.linker('/c /m'); rc, t = self.exe2c(self.d, 'assembler', 'link', 'report', before=self.LIMIT); self.assertEqual(rc, 0, t); self.assertIn('link: NOT equal', t); self.assertIn('seen, 1 byte differs, and nothing says whether it is the one changed', t); self.assertIn('nothing says whether', self.read('build', 'exe2c', 'report.md'))
+
+    def test_assembler_alone_is_another_program(self):
+        """in a link that is not equal, an object that no source gives: in assembler alone the piece is as the EXE has it, and that is not what was linked. Its object is given, and not no directory"""
+        m = self.of_both(); rc, t = self.exe2c(self.d, 'assembler'); self.assertEqual(rc, 0, t); rc, t = self.exe2c(self.d, 'link', 'source', before="""import objasm
+load = objasm.Assembly.load.__func__
+def longer(cls, P, d):
+    A = load(cls, P, d); k, b = next(iter(A.objs.items())); o = objasm.omffix.fixups(b); segs, body, fx = objasm.parts(o, b); al, n, c, _ = segs[0]; segs[0] = al, n, c, bytes(body[1]) + b'\\x90'; A.objs[k] = objasm.write(o, b, segs, fx, o['ext'][1:], objasm.order(o)); return A
+objasm.Assembly.load = classmethod(longer)
+"""); self.assertEqual(rc, 0, t); self.assertIn('link: NOT equal', t); self.assertRegex(t, rf'(?m)^source: {m} is given as its object, .* in assembler alone the link does not give the same program'); rc, t = build(os.path.join(self.d, 'source')); self.assertEqual(rc, 0, t); self.assertIn('never gave the original', t)
+
+    def test_what_is_not_the_original(self):
+        """in words, whatever it is that differs: `0 bytes of its image differ` says nothing"""
+        import srcdir
+        c = lambda **k: dict(dict(equal=False, image=9, linked=9, behind=0, differ={}, header=[], relocations='the same'), **k); say = lambda **k: srcdir.short_of(c(**k)); self.assertEqual(say(equal=True), ''); self.assertEqual(say(differ={'M': 1}), '1 byte of its image differs'); self.assertEqual(say(header=[5]), 'its header is another'); self.assertEqual(say(behind=7), 'it has 7 bytes behind the program that are not linked again')
+        self.assertEqual(say(differ={'M': 1, 'N': 2}, linked=12, relocations='another order'), '3 bytes of its image differ, its image has 12 bytes and not 9, and its relocations have another order'); self.assertTrue(say())
 
     def test_exchanged_variables(self):
         """two variables that the file itself defines, one of them behind a function: exchanged in the definitions too they would only have other names"""

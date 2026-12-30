@@ -850,7 +850,12 @@ class Stage:
                 base = os.path.join(s.out, 'apart'); print(f'source: {", ".join(more)}: written once more, in assembler alone')
                 try: c, rows, yo = s.apart(files, apart, base)
                 except SystemExit: shutil.rmtree(d + '.new', ignore_errors=True); raise
-                if srcdir.linked(P, base) != want: sys.exit(f'source: with {", ".join(apart)} in assembler alone the link does not give the same program')
+                if srcdir.linked(P, base) != want:
+                    # (the assembler alone says what the EXE has. Where the link is not equal to it, that can be another program than the one that was linked: the objects of that one are what there is)
+                    if first[0]['equal']: sys.exit(f'source: with {", ".join(apart)} in assembler alone the link does not give the same program')
+                    for k in more: objects[k] = apart.pop(k) + ', and in assembler alone the link does not give the same program'
+                    if apart: c, rows, yo = s.apart(files, apart, base)
+                    else: base = s.out; (c, rows, yo), P.source = first, keep
         P.source = keep; c = first[0]; shutil.rmtree(os.path.join(s.out, 'apart'), ignore_errors=True)
         for k, x in apart.items():
             if k not in objects: print(f'source: {k} is in assembler alone, with its C to read in other/: {x}')
@@ -858,7 +863,7 @@ class Stage:
         if was == 'ours': shutil.rmtree(d)
         elif os.path.isdir(d): os.rmdir(d)
         os.makedirs(os.path.dirname(d), exist_ok=True); os.rename(new, d); n = {k: sum(x[1] == k for x in table) for k in ('C', 'C and asm', 'asm', 'copy', 'object')}
-        print(f"source: {show}: {n['C']} files in C, {n['C and asm']} in C and assembler, {n['asm']} pieces in assembler" + (f", {n['copy']} copied, with no source" if n['copy'] else '') + (f", {n['object']} as an object" if n['object'] else '') + f". It was built once, and is {'the original, byte for byte' if c['equal'] else 'what the step `link` gives'}"); print(f'source: README.txt there says what is what. Change it, and build it: sh {os.path.join(show, "build.sh")}')
+        print(f"source: {show}: {n['C']} files in C, {n['C and asm']} in C and assembler, {n['asm']} pieces in assembler" + (f", {n['copy']} copied, with no source" if n['copy'] else '') + (f", {n['object']} as an object" if n['object'] else '') + f". It was built once, and is {'the original, byte for byte' if c['equal'] else 'what the step `link` gives, which is NOT the original: ' + srcdir.short_of(c)}"); print(f'source: README.txt there says what is what. Change it, and build it: sh {os.path.join(show, "build.sh")}')
         s.given = [f'The sources: {show} (README.txt there says what is what)', f'To build them, as they are or changed: sh {os.path.join(show, "build.sh")}', f'The program that they give: {os.path.join(show, "build", next(x for x in sorted(os.listdir(os.path.join(d, "build"))) if x.upper().endswith(".EXE")))}']
 
     # ---------------------------------------------------------------- control

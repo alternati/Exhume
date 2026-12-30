@@ -91,6 +91,8 @@ source: ../myprog/source: 13 files in C, 0 in C and assembler, 1 pieces in assem
 
 `EQUAL` says that the sources give your program again. `0 bytes copied` says that all of it comes from sources and from the compiler's library. If a step fails, it says so, and the command ends with an error.
 
+The first line can also say `NOT equal`, and how much differs. That is not an error of the command: you get the directory all the same, and it builds what was linked. That program is **not** your program, and it can behave differently, also where only a few bytes differ. The line `source:`, `README.txt` and `build.sh` say so each time, and what differs. A byte that somebody changed in the compiler's library is such a case: no source gives it.
+
 ## 4. What comes out
 
 `../myprog/source` is for you:
@@ -175,7 +177,7 @@ One that needs a screen, a mouse or sound runs in DOSBox: copy the new EXE to wh
 - **A number that is really an address** does not show while nothing moves. The search finds most of them, and `report.md` counts as doubtful the functions where something could be either.
 - **Assembler** is right in its bytes too. What is code there and what is data is a judgement. Each piece of data has the reason beside it.
 - **The types are guesses** that give the same code. A structure may have fewer members than it had, and a `/* type unknown */` says that nothing in the program shows what a variable is.
-- **The controls.** After the link, `exe2c.py` puts a fault into the sources, links again and wants to see the difference. `report.md` has the results. If a fault is not seen, the command fails.
+- **The controls.** After the link, `exe2c.py` puts a fault into the sources, links again and wants to see the difference. `report.md` has the results. If a fault is not seen, or something else is seen than the fault, the command fails, and says which of the two it was.
 
 ## 7. What it does not do
 
@@ -198,7 +200,9 @@ One that needs a screen, a mouse or sound runs in DOSBox: copy the new EXE to wh
 | `INCOMPLETE` for a function | the search passed its limit of time (10 minutes a function). The rest is not touched. `--limit 1800` gives it longer |
 | `changed by hand since the steps wrote them` | you changed a file in `build/exe2c`. Copy it to a place of yours, and work in `source`. `--discard` goes on without your change |
 | `source: ... is yours, and is left as it is` | nothing is wrong: see "Your work is not written over" |
+| `link: NOT equal to the EXE` | see section 3. The names behind it are the files with bytes that differ. When one piece has another length than in your program, all that lies behind it differs too |
+| `nothing says whether it is the one changed` | a control of the link was seen, and the linker's map does not say where the place is, as when `link_opts` in `exhume.toml` leaves out `/s`. The control saw one byte differ, and that is all that is known |
 | `source: M1234 is in assembler alone, with its C to read in other/` | the directory did not build with the C of that file; the line ends with why. The program is right all the same, and the other files are as they would be |
-| `source: M1234 is given as its object, with its source to read in other/` | the same, and its assembler did not build either. You can change all but that file |
+| `source: M1234 is given as its object, with its source to read in other/` | the same, and its assembler did not build either, or gives another program than the one that was linked. You can change all but that file |
 
 `exe2c.py --help` has all the options and steps. [examples/bumpy/agentless](../examples/bumpy/agentless/README.md) is a whole example, with a game.

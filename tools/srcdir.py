@@ -235,6 +235,18 @@ def dated(P, b):
     a, w = ovlflat.stamp(b)[0] + 12, P.cfg.whole; k = ovlflat.stamp(w)[0] + 12; return b[:a] + w[k:k + 4] + b[a + 4:]
 
 
+def short_of(c):
+    """what the link does not have of the original, in words, from relink's comparison; '' where they are equal"""
+    if c['equal']: return ''
+    n = sum(c['differ'].values()); out = [f'{n} byte{"s" if n != 1 else ""} of its image differ{"s" if n == 1 else ""}'] if n else []
+    if c['linked'] != c['image'] and c['linked']: out.append(f"its image has {c['linked']} bytes and not {c['image']}")
+    if c['header']: out.append('its header is another')
+    if c['relocations'] not in ('the same', 'not compared'): out.append({'another order': 'its relocations have another order'}.get(c['relocations'], f"of its relocations, {c['relocations']}"))
+    if c.get('whole') and not out: out.append(f"{c['whole'][2]} bytes of the whole file differ")
+    if c['behind']: out.append(f"it has {c['behind']} bytes behind the program that are not linked again")
+    return ', and '.join([', '.join(out[:-1]), out[-1]] if len(out) > 1 else out) or 'the file is another'
+
+
 def linked(P, base):
     """the EXE of the link in base/link/all"""
     d = os.path.join(base, 'link', 'all', 'run'); return dated(P, open(next(os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith('.EXE')), 'rb').read())
@@ -342,7 +354,7 @@ def write(s, c, rows, P, files, d, yo, base=None, apart={}, objects={}):
     if os.path.exists(q): fact['numbers'], fact['ask'] = named(open(q, 'rb').read())
     whole = P.cfg.whole if P.flat else P.cfg.exe; path = P.cfg.whole_path; exe = (ovlflat.stamp(whole)[1].upper() if P.flat else re.sub(r'[^A-Z0-9_$~-]', '', os.path.basename(path).upper().rsplit('.', 1)[0])[:8] + '.EXE') or 'PROG.EXE'
     x = exediff.parse(P.cfg.exe) if not P.flat else None; link = linked(P, base)
-    fact.update(name=os.path.basename(path), size=len(whole), sha1=sha(whole), equal=c['equal'], linked=sha(link), header=base64.b64encode(whole[:W(whole, 8) * 16]).decode(), short='' if c['equal'] else f"{sum(c['differ'].values())} bytes of its image differ" + (f", and it has {c['behind']} bytes behind the program that are not linked again" if c['behind'] else ''))
+    fact.update(name=os.path.basename(path), size=len(whole), sha1=sha(whole), equal=c['equal'], linked=sha(link), header=base64.b64encode(whole[:W(whole, 8) * 16]).decode(), short=short_of(c))
     if P.flat: a = ovlflat.stamp(whole)[0] + 12; fact['day'] = [a, whole[a:a + 4].hex()]
     base = [os.path.basename(p).upper() for p in __import__('linkparts').around(P, ['*'])]; k = base.index('*')
     put('parts.toml', partstoml(exe, __import__('linkparts').options(P), P.r.startup(), base[:k], base[k + 1:], relink.libraries(P), parts).encode())
