@@ -154,13 +154,15 @@ class Trials(unittest.TestCase):
     """the step `switches`, asked with a stand-in for the decompiler that finds a function under its file's true setting, and under any other that gives the same bytes"""
     def test_line_numbers(self):
         import exe2c
-        for opts, y in (('-O -y', True), ('-O', False)):
-            with self.subTest(opts), tempfile.TemporaryDirectory(prefix='switch') as d:
-                make(d, next(iter(PROGS.values()))._replace(model='s', files={'MAIN': (opts, ENDS)}, libs=(), link='/c/m/s/l', first=(), objs=())); S = exe2c.Stage(os.path.join(d, 'exhume.toml')); S.step_objects(); P = S.P; asked = []
+        # (shown: do the ends that differ stand apart? What line numbers change does not always leave that)
+        for opts, y, shown in (('-O -y', True, True), ('-O -y', True, False), ('-O', False, True)):
+            with self.subTest(opts, shown=shown), tempfile.TemporaryDirectory(prefix='switch') as d:
+                make(d, next(iter(PROGS.values()))._replace(model='s', files={'MAIN': (opts, ENDS)}, libs=(), link='/c/m/s/l', first=(), objs=())); S = exe2c.Stage(os.path.join(d, 'exhume.toml')); S.step_objects(); P = S.P; asked = []; real = {f.start: f.joins for f in P.fns}
+                for f in P.fns: f.joins = f.joins if shown else min(f.joins, 1)
                 def pool(jobs):
                     out = {}
                     for (a, c), obj, name, sw, n in jobs:
-                        self.assertEqual('-y' in sw, len(c) > 3); asked.append((a, c)); f = P.at[a]; same = c[1] or f.joins == 0; right = same and (f.joins < 2 or (len(c) > 3) == y); out[a, c] = dict(verdict='EXACT' if right else 'NEAR', score=0 if right else 7)
+                        self.assertEqual('-y' in sw, len(c) > 3); asked.append((a, c)); n = real[a]; right = (c[1] or not n) and (n < 2 or (len(c) > 3) == y); out[a, c] = dict(verdict='EXACT' if right else 'NEAR', score=0 if right else 7)
                     return out
                 S.pool = pool; S.step_switches(); self.assertEqual([(m.sw['O'], m.sw['y'], 'y' in m.open) for m in P.mods], [(True, y, not y)])
                 self.assertEqual(any(len(c) > 3 for _, c in asked), y); self.assertEqual(len(asked), len(set(asked)))

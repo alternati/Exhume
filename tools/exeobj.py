@@ -1451,6 +1451,11 @@ class Program(FarCode, HugeData, HandCode):
         """those without: with -O not where its code excludes that"""
         return [(G, O, z) for G, O in s.settings(f) if not (O and f.joins == 3)]
 
+    def nearest(s, f):
+        """the setting under which it came nearest in the trial, if one gave C that compiles"""
+        t = {c: v for c, v in s.trial.get(f.start, {}).items() if v is not None}
+        return min(t, key=t.get, default=None)
+
     def miss(s, f, c, near=True):
         """what is against function f being compiled with (-G, -O, -Z) = c, or with those and line numbers. near: how far a function exact under no setting
         was from being so counts too"""

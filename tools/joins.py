@@ -12,7 +12,7 @@ bytes (variables that share a place or a register, 65535 and -1, a call whose va
 the one that falls into the place, and what is not compared again when another pair was joined there (crossjmp.c, CROSS_JUMP_PASS). Without -O nothing is joined.
 
 state()     0  no jump: nothing of it can be there
-            1  a jump: what the source has can come out otherwise with marks, and the code does not say so
+            1  a jump: what the source has can come out otherwise with marks, and the code does not say so. Worth a trial only for one that comes near without them
             2  two equal ends apart, that something else can explain: worth a trial
             3  and nothing of the above does: with -O, a proof. The end is a call of one function, or a change of one variable by a number, and stands behind a
                conditional jump that goes where it goes on"""

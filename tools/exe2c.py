@@ -333,6 +333,8 @@ class Stage:
         lost = lambda f: 0 not in P.trial.get(f.start, {}).values(); n += tried([(f, c) for f in P.fns if lost(f) for c in P.lined(f)])
         # a function exact under none of them may need -Z, and then nothing yet says which -G and -O it has
         if 'zeta' in P.rules: n += tried([(f, c) for f in P.fns if lost(f) for c in [*P.unlined(f, True), *P.lined(f, True)]])
+        # what line numbers change does not always leave such ends: one that only comes near, with -O, and has a jump is tried with them where it came nearest
+        if 'lines' in P.rules: n += tried([(f, (*c, True)) for f in P.fns if f.joins == 1 and lost(f) for c in [P.nearest(f)] if c and c[1]])
         P.modules(s.cfg.c_opts); P.write()                      # the files just cut have objects of their own
         n += tried([(f, c) for f in P.fns for c in [setting({**f.module.sw, 'Z': True})] if c not in P.trial.get(f.start, {})])
         if 'lines' in P.rules: n += s.lines(tried)
