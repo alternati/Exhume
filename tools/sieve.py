@@ -132,7 +132,7 @@ class Stage(exe2c.Stage):
     def pool(s, jobs, run=exe2c._run):
         by = {j[0]: j for j in jobs}; s.seen.clear()
         if not jobs: return {}
-        if run is exe2c._join:
+        if run in (exe2c._join, exe2c._given):
             s.main.give()
             try: return s.workers_of(run, jobs)
             finally: s.main.take()

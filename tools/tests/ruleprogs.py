@@ -71,7 +71,7 @@ P('switchcut', 'acts', two('int more(int), last(int); int main(void) { return mo
 P('switchcut', 'near', {'MAIN': (GO, 'int more(int); int main(void) { return more(2); }\n#pragma option -N\nint more(int n) { return n + 1; }\nint last(int n) { return more(n); }\n')},
   wrong='#pragma option changes a switch inside a file: two functions that show different ones are of one (TWINS: another source gives this EXE)')
 P('othercode', 'acts', {'MAIN': (GO, 'extern int cdecl twice(int); extern int more(int); int main(void) { return twice(4) + more(2); }\n'),
-                        'TWICE': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _twice\nplace dw 1,2,3,4\n db 90h,90h,0ffh,0ffh\n_twice proc near\n mov bx,sp\n mov ax,ss:[bx+2]\n shl ax,1\n xor cx,cx\n int 3\n ret\n_twice endp\ntail db 0ffh,0ffh,0ffh,0,1,0ffh,0ffh\n_TEXT ends\n end\n"),
+                        'TWICE': ('asm', "_TEXT segment byte public 'CODE'\n assume cs:_TEXT\n public _twice\n_twice proc near\n mov bx,sp\n mov ax,ss:[bx+2]\n shl ax,1\n xor cx,cx\n int 3\n ret\n_twice endp\ntail db 0ffh,0ffh,0ffh,0,1,0ffh,0ffh\n_TEXT ends\n end\n"),
                         'MORE': (GO, 'int more(int n) { return n + 1; }\n')})
 # a switch's table under -a, and what __emit__ writes, are inside a function
 P('othercode', 'near', {'MAIN': (GO, 'int more(int); int main(void) { return more(2); }\nint more(int n) { switch (n) { case 1: return 4; case 2: return 9; case 3: return 1; case 4: return 7; case 5: return 2; } return 0; }\nint last(int n) { return more(n); }\n')})
@@ -384,10 +384,9 @@ P('signN', 'acts', two('unsigned low; int more(int); void over(void) { low = 1; 
 # frame.c:180: a frame for locals, parameters, asm, floating arguments, or without -k-
 P('signk', 'acts', two('int more(int); int k; int main(void) { return more(2); }\n', 'extern int k; int more(int n) { return n + one(); } int one(void) { return k; } int two(int n) { return n; }\n', GO, '-G -O -k-'))
 P('signk', 'near', {'MAIN': (GO, 'int k; int main(void) { return more(2); }\nvoid interrupt tick(void) { k++; }\nint more(int n) { return n; }\n')})
-P('bare', 'acts', two('int k, many(void); int main(void) { register int i; for (i = 0; i < 5; i++) k += i; return many(); }\n', 'extern int k; int many(void) { return k; } int two(void) { register int i; for (i = 0; i < 5; i++) k += i; return many(); }\n', GO, '-G -O -k-'))
+P('bare', 'acts', two('int k, many(void); void (*at)(void); void adds(void), take(void); int main(void) { take(); adds(); (*at)(); return many(); }\nvoid adds(void) { register int i; for (i = 0; i < 5; i++) k += i; } void take(void) { at = adds; }\n', 'extern int k; int many(void) { return k; } int two(void) { register int i; for (i = 0; i < 5; i++) k += i; return many(); }\n', GO, '-G -O -k-'))
 P('bare', 'near', {'MAIN': ('-G -O -k-', '#include <stdio.h>\ndouble x; void show(void) { printf("%f", x); } int main(void) { show(); return 0; }\nint more(int n) { return n; }\n')}, libs=EMU)
-P('signk', 'near', {'MAIN': ('-G -O -k-', 'int k; void given(int n) { k = 3; } int main(void) { return k; }\nint more(int n) { return n; }\n')}, name='uncalled',
-  wrong='a function with a parameter it does not use, that nothing calls directly, has a frame under -k- too (frame.c:180) (TWINS: another source gives this EXE)')
+P('signk', 'near', {'MAIN': ('-G -O -k-', 'int k; void given(int n) { k = 3; } int main(void) { return k; }\nint more(int n) { return n; }\n')}, name='uncalled')          # that nothing calls it by name leaves a parameter possible
 # frame.c: an interrupt function, or one that saves the registers, pushes them before its `mov bp,sp`
 P('signk', 'acts', two('int k; int more(int); int main(void) { bare(); return more(2); }\nint bare(void) { k = 3; }\n', 'extern int k; int one(void) { return k; } int more(int n) { return n + one(); }\n', GO, '-G -O -k-'), name='bare')
 P('signk', 'acts', two('extern int k; int more(int); int main(void) { bare(); return more(2); }\nint bare(void) { k = 3; }\n', 'int k; void interrupt tick(void) { k++; } int more(int n) { return n; }\n', GO, '-G -O -k-'), name='tick')
@@ -561,7 +560,7 @@ P('huge', 'near', two(PUTS + 'int k = 2; int far fv = 5; int more(int); int main
 # first program where it acts and the first it must leave alone, built in medium, where the stage does there what it does in the
 # program's own model. Not here: rules with nothing to correct in medium. Where files share _TEXT a file's limit is read from its
 # data (cuts, pads, joined, lonely, letters, between, switchcut, relocs, calltable), and in medium each file is a segment of its
-# own; withds and dxbx see a far pointer to data, which medium has only where the source says `far`
+# own; bare says of a far function `no -k-, or -Y`, and the file needs another sign to settle which; withds and dxbx see a far pointer to data, which medium has only where the source says `far`
 MEDIUM = """cuts_near pads_near_float joined_near othercode_near relocs_near parts_acts parts_near reach_still
 ordered_acts oneuser_acts alltext_near pool_acts pool_near empty_acts empty_near tail_acts
 tail_near listed_acts listed_near nextstring_acts constants_acts constants_near odd_acts odd_near
@@ -575,7 +574,7 @@ labels_near frameless_near switchcalls_acts_dense_s switchcalls_near_compares_s 
 uncalled_acts_first_s after_near called_acts called_near argv_near_env stack_near checked_near agree_near
 blocks_near emulator_acts emulator_near short_acts short_near dataonly_acts dataonly_near looseobj_acts
 looseobj_near otherlibs_acts otherlibs_near gload_near slashi_acts slashi_near copies_acts copies_near
-signN_acts signN_near signk_acts signk_near bare_acts bare_near signG_acts signG_near
+signN_acts signN_near signk_acts signk_near bare_near signG_acts signG_near
 signO_acts signO_near within_acts_port_s within_near_enter_0 common_acts_s common_near_c_s""".split()
 for _n in MEDIUM: PROGS[_n + '_medium'] = PROGS[_n]._replace(model='m')
 
@@ -590,7 +589,6 @@ TWINS = {
     'switchcut_near': {'MAIN': (GO, 'int more(int); int main(void) { return more(2); }\n'), 'MORE': ('-G -O -N', 'int more(int n) { return n + 1; }\nint last(int n) { return more(n); }\n')},
     'ordered_near': {'MAIN': (GO, PUTS + 'extern char same[]; int k = 1; char *p = same; char same[] = "the same"; int f(void) { return puts("first"); } int g(void) { return puts("second"); } int h(void) { return puts(same); } int main(void) { return f() + g() + h() + k + puts(p); }\n')},
     'oneuser_near': {'MAIN': (GO, PUTS + 'int k = 1; char first[] = "first"; char same[] = "the same"; int f(void) { return puts(first) + puts(same); } int g(void) { return puts(same); } int main(void) { return f() + g() + k; }\n')},
-    'signk_near_uncalled': {'MAIN': (GO, 'int k; void given(void) { k = 3; }\n'), 'MORE': ('-G -O -k-', 'extern int k; int main(void) { return k; }\nint more(int n) { return n; }\n')},
     'flow_near_union': {'MAIN': (GO, 'union u { int n; int *p; } v; int a[4] = { 1, 2, 3 }; int one(union u *q) { return *q->p; } int two(union u *q) { return q->n * 3; } int main(void) { a[0]++; v.p = a + 2; return two(&v) + (v.p = a, one(&v)); }\n')},
 }
 for m in 'sc': TWINS['within_near_quit_' + m] = {'MAIN': PROGS['within_near_quit_' + m].files['MAIN'], 'MORE': (GO, '#include <dos.h>\nextern int k; int quit(int n) { _AX = 0x4C00; geninterrupt(0x21); _AX = 0x8B55; __emit__(0xEC); return n + k; } char near *p = (char near *)quit + 9;\n')}

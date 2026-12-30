@@ -54,7 +54,6 @@ project's own (C sources, target tables, symbols.tsv). Everything goes to [exe2c
 The tc101 port's library (TCC101_LIB) is the decompiler's compiler. docs/exe2c.md has the rest."""
 import functools, inspect, json, os, pickle, re, shutil, struct, sys, time
 import concurrent.futures as cf
-from iced_x86 import CpuidFeature
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 import compiled, config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile, workers, reltable, ovlflat
 from rulebook import N
@@ -158,6 +157,14 @@ def _alone(job):
     except Exception as x: return key, None
 
 
+def _given(job):
+    """(key, one result of _alone with a parameter that the function does not use, or None): (key, the result under -k-, the one without). In a whole
+    file it is written as `f(unused) int unused; {`: nothing says what the callers in the file give it, and so the compiler does not compare"""
+    key, was, now = job; a, r = (b and pickle.loads(b) for b in (was, now))
+    if a is not None and a.verdict == 'EXACT' or r is None or r.verdict != 'EXACT' or not r.parts or not r.parts['sig'].endswith('(void)'): return key, None
+    r.parts['sig'] = r.parts['sig'][:-5] + 'unused)'; r.parts['old'] = ['int unused;']; r.text = r.text.replace('(void)\n{', '(unused)\nint unused;\n{', 1); return key, pickle.dumps(r)
+
+
 def _join(job):
     """(key, (one map of new names, what is wrong)) of the files' maps: whole.join_names"""
     import whole
@@ -244,21 +251,15 @@ class Stage:
         return {k: dict(say(r), verdict='INCOMPLETE', score=None, gotos=0, compiles=0) for k, (_, r) in late.items()}
 
     # ---------------------------------------------------------------- objects, switches
-    def cpu(s):
-        """-1, where the configuration gives no switches: a function with an instruction of the 80186 was compiled with it"""
-        if getattr(s.cfg, 'c_opts_given', True) or '-1' in s.cfg.c_opts: return
-        n = sum(any(f == CpuidFeature.INTEL186 for i in F.fn.ins.values() for f in i.cpuid_features()) for F in s.P.fns if F.fn and F.framed)
-        if n: s.cfg.c_opts += ' -1'; s.P.cfg.c_opts = s.cfg.c_opts; s.P.modules(s.cfg.c_opts); print(f'objects: {n} functions have instructions of the 80186: -1')
-
     def step_objects(s):
-        s.P.analyse(); s.cpu(); s.P.write(); s.ready = True; includes.root(s.cfg.home, s.headers)
+        s.P.analyse(); s.P.write(); s.ready = True; includes.root(s.cfg.home, s.headers)
         c = s.P.summary; print(f"objects: {c['functions']} functions ({c['bytes']} bytes) in {c['modules']} modules, {c['fixups']} fixups, {c['variables']} variables, {c['strings']} strings, {c['sure_strings']} of them sure")
         for l in c.get('table', ()): print('objects: ' + l)
 
     def need(s):
         """the analysis, for a step run by itself: with the switches an earlier run settled"""
         if s.ready: return
-        t = os.path.join(s.out, 'trial.json'); s.P.analyse(fresh=False); s.cpu(); s.ready = True; includes.root(s.cfg.home, s.headers)
+        t = os.path.join(s.out, 'trial.json'); s.P.analyse(fresh=False); s.ready = True; includes.root(s.cfg.home, s.headers)
         if os.path.exists(t):
             s.P.trial = {int(a, 16): {tuple(x == '+' for x in c): v for c, v in d.items()} for a, d in json.load(open(t)).items()}
             f = os.path.join(s.out, 'firm.json'); s.P.firm = set(json.load(open(f))) if os.path.exists(f) and 'firm' in s.P.rules else set()
@@ -268,10 +269,10 @@ class Stage:
 
     def base_opts(s):
         """the project's switches without the ones a module decides"""
-        return re.sub(r'\s*-(N|k|G|O|Z)-?(?=\s|$)', '', ' ' + s.cfg.c_opts).split()
+        return re.sub(r'\s*-(N|k|G|O|Z|1|Y)-?(?=\s|$)', '', ' ' + s.cfg.c_opts).split()
 
     def opts(s, sw):
-        return s.base_opts() + [t for x, t in (('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z'), ('Y', '-Y'), ('Yo', '-Yo')) if sw.get(x)]
+        b = s.base_opts(); return b + [t for x, t in (('1', '-1' if '-2' not in b else ''), ('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z'), ('Y', '-Y'), ('Yo', '-Yo')) if t and sw.get(x)]
 
     def firm(s):
         """a function exact under other switches than its file's: is that for want of compiles under the file's? With all
@@ -281,7 +282,7 @@ class Stage:
             P.modules(s.cfg.c_opts); P.write(); c = lambda f: tuple(f.module.sw[x] for x in 'GOZ')
             odd = [f for f in P.fns if 0 in P.trial.get(f.start, {}).values() and P.miss(f, c(f)) >= 1 and (f.start, c(f)) not in done]
             if not odd: break
-            jobs = [((f.start, c(f)), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c(f)), N=f.sw.get('N'), k=f.sw.get('k'), Y=f.sw.get('Y'))), s.opt['budget']) for f in odd]
+            jobs = [((f.start, c(f)), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts({**dict(zip('GOZ', c(f))), **P.own_switches(f)}), s.opt['budget']) for f in odd]
             for (a, x), r in s.pool(jobs).items():
                 if r['verdict'] == 'EXACT': P.trial[a][x] = 0; P.firm.discard(a)
                 else: P.firm.add(a)
@@ -301,7 +302,7 @@ class Stage:
             P.modules(s.cfg.c_opts); P.write(); fits = lambda f, c: all(f.sw.get(x) in (None, v) for x, v in zip('GO', c))
             want = [(f, c) for m in P.mods for f in m.fns if m.leans and f.start in P.trial and 0 not in P.trial[f.start].values() for c in [tuple(m.sw[x] for x in 'GOZ'), *m.leans] if fits(f, c) and (f.start, c) not in done]
             if not want: break
-            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'), Y=f.sw.get('Y'))), s.opt['budget']) for f, c in want]
+            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts({**dict(zip('GOZ', c)), **P.own_switches(f)}), s.opt['budget']) for f, c in want]
             for (a, c), r in s.pool(jobs).items():
                 if r['verdict'] == 'EXACT': P.trial[a][c] = 0
             done |= {j[0] for j in jobs}
@@ -312,7 +313,7 @@ class Stage:
         s.need(); P = s.P; P.trial = {}; n = 0; t0 = time.time(); of = {int(a, 16): v for a, v in s.opt.get('switches_budget_of', {}).items()}
         if of.keys() - P.at.keys(): sys.exit('exe2c: switches_budget_of: no function begins at ' + ' '.join(f'{a:04X}' for a in sorted(of.keys() - P.at.keys())))
         def tried(want):
-            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts(dict(zip('GOZ', c), N=f.sw.get('N'), k=f.sw.get('k'), Y=f.sw.get('Y'))), of.get(f.start, s.opt['switches_budget'])) for f, c in want]
+            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts({**dict(zip('GOZ', c)), **P.own_switches(f)}), of.get(f.start, s.opt['switches_budget'])) for f, c in want]
             jobs.sort(key=lambda j: -(P.at[j[0][0]].end - j[0][0]))
             for (a, c), r in s.pool(jobs).items(): P.trial.setdefault(a, {})[c] = 0 if r['verdict'] == 'EXACT' else r['score']
             return len(jobs)
@@ -368,16 +369,20 @@ class Stage:
         json.dump(done, open(os.path.join(s.out, 'settled.json'), 'w')); s.P.write()
         print(f'settle: {len(got)} trials, {time.time() - t0:.0f} s; {len(done)} files with other switches' + ''.join(f' {k} {v}' for k, v in done.items()))
 
+    def framed(s, near, run=_run):
+        """{function: what run says of it without -k-}, of the functions of the files under -k- with a frame that nothing uses, `near` those that did not
+        come back exact. Such a function has a parameter that it does not use (exeobj.signs); the decompiler does not see it, and finds the function
+        without -k-"""
+        L = [(m, f) for m in s.P.mods if m.sw.get('k') for f in m.fns if f.start in s.P.unused and near(m, f)]
+        return s.pool([((m.name, f.name), os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, s.opts({**m.sw, 'k': False}), s.opt['budget']) for m, f in L], run)
+
     def unused(s, res):
-        """under -k- a function has a frame when it has a local or a parameter. One whose code uses neither, and
-        that callers give arguments to, has a parameter it does not use: the decompiler does not see it, finds
-        the function without -k-, and the C gets the parameter. The judge says whether that is it"""
-        L = [(m, f) for m in s.P.mods if m.sw.get('k') for f in m.fns if f.start in s.P.unused and res[f.start]['verdict'] != 'EXACT']
-        got = s.pool([(f.start, os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, s.opts({**m.sw, 'k': False}), s.opt['budget']) for m, f in L]); n = 0
-        for m, f in L:
-            r = got[f.start]; text, k = re.subn(rf'^([^\n;]*\b{f.name.lstrip("_")}\()void(\)\s*\{{)', r'\1int unused\2', r['text'], flags=re.M)
-            if r['verdict'] == 'EXACT' and k == 1: res[f.start] = {**r, 'text': text}; n += 1
-        if L: print(f'unused: {len(L)} functions with a frame for a parameter they do not use, {n} found so')
+        """the C of a function with a parameter it does not use gets one. The judge says whether that is it"""
+        got = s.framed(lambda m, f: res[f.start]['verdict'] != 'EXACT'); n = 0
+        for (_, name), r in got.items():
+            text, k = re.subn(rf'^([^\n;]*\b{name.lstrip("_")}\()void(\)\s*\{{)', r'\1int unused\2', r['text'], flags=re.M)
+            if r['verdict'] == 'EXACT' and k == 1: res[s.P.fn_named[name]] = {**r, 'text': text}; n += 1
+        if got: print(f'unused: {len(got)} functions with a frame for a parameter they do not use, {n} found so')
 
     def settled(s):
         """what settle() found in an earlier run"""
@@ -585,6 +590,7 @@ class Stage:
         obj = lambda m: os.path.join(s.out, 'objects', m.name + '.OBJ'); size = lambda m: m.end - m.start
         jobs = sorted([((m.name, f.name), obj(m), f.name, s.opts(m.sw), s.opt['budget']) for m in P.mods for f in m.fns], key=lambda j: -(P.at[P.fn_named[j[2]]].end - P.fn_named[j[2]]))
         one = s.pool(jobs, _alone); s.files = []
+        if 'unused' in P.rules: one.update({k: b for k, b in s.pool([(k, one[k], b) for k, b in s.framed(lambda m, f: True, _alone).items()], _given).items() if b})
         job = lambda m, names: (m.name, obj(m), s.opts(m.sw), s.opt['budget'], {f.name: one[m.name, f.name] for f in m.fns}, names); M = sorted(P.mods, key=size, reverse=True)
         W = s.pool([job(m, None) for m in M], _whole); comp = s.compiler()
         # the compiler lays _BSS out by its table of names, so a file can need other names for its variables than their

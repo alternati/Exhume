@@ -47,8 +47,10 @@ MORE = {
     'smallest': 'a floating constant is never 0 or 1, nor eight bytes that four could hold',
     # switches
     'signN': '-N, by the stack check at a function\'s start: what it calls is the library\'s routine for it',
-    'signk': '-k-, by a function that sets up no frame, not even after it saves registers',
-    'signG': '-G, by how the arguments of a call are dropped',
+    'signk': '-k-, by a function that sets up no frame, not even after it saves registers; no -k-, by a frame that nothing uses where the function is called by name with no arguments',
+    'signG': '-G, by how the arguments of a call are dropped; no -G, by a `switch` of ints that searches a table, and by ENTER',
+    'sign1': '-1 of each file, by the instructions of the 80186 that the compiler writes; no -1, by `mov sp,bp` where LEAVE would be',
+    'signY': '-Y, by the frame of a near function, or in an overlaid file; no -Y, by CS where a file\'s code takes the segment of its own, a far function without a frame, or ENTER',
     'signO': 'no -O, by a jump to the next instruction or code nothing reaches, but for the exit code and a jump the source could write itself',
     'leaning': 'a function exact under no setting in the trial, whose score alone is between two settings of its file, is tried under both with every compile (exe2c.leaning)',
     'trials': '-G and -O, by the setting under which the decompiler finds a function',
@@ -95,7 +97,7 @@ N = {
     # exeobj.miss, modules: the price of a function against its file, in cuts
     'w_seen': 1.0, 'w_proof': 1.5, 'w_firm': 2.5, 'w_near': 0.5, 'w_cut': 1.0, 'w_cross': 0.01, 'w_lean': 0.01,
     # exeobj.py: how far it looks, in instructions
-    'track': 24, 'argument': 59, 'made': 15, 'copied': 3, 'ds_after': 5, 'stack_check': 12,
+    'track': 24, 'argument': 59, 'made': 15, 'after_call': 4, 'copied': 3, 'ds_after': 5, 'stack_check': 12,
     # texts
     'text_long': 4, 'text_share': 0.75, 'text_begins': 2, 'short_text': 2,
     # witnesses

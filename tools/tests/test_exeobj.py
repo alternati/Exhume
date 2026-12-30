@@ -309,7 +309,8 @@ int main(void) { char t[9]; int d[3]; return n1(9, t) + n2(1, 2, 3, d) + n3('a',
                     self.assertEqual([f.sw.get('N') for f in P.fns], ['-N' in o] * 4)
 
     def test_bare_frame(self):
-        """a frame that nothing uses means no -k-, with registers saved or not, but not where a caller gives arguments"""
+        """a frame that nothing uses means no -k-, with registers saved or not, where a caller gives no arguments. Where one does, or
+        nobody calls the function by name (main), it can be a parameter's"""
         import exeobj
         src = """extern int g(int); int n; int first(int q) { return q + n; } int save(void) { register int i; for (i = 0; i < 3; i++) n += i; return n; }
 int none(int unused) { return n * 3; } int plain(void) { return n + 1; } int main(void) { return save() + none(2) + plain() + first(4); }
@@ -318,7 +319,7 @@ int none(int unused) { return n * 3; } int plain(void) { return n + 1; } int mai
             for o in ('-O', '-O -k-'):
                 with self.subTest(model=model, opts=o), tempfile.TemporaryDirectory(prefix='bare') as d:
                     build(d, model, {'ONE': (o, src)}, (), ''); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); k = '-k-' in o
-                    self.assertEqual([f.sw.get('k') for f in P.fns], [None, k, None, k, k]); self.assertEqual(P.unused, {P.fns[2].start})
+                    self.assertEqual([f.sw.get('k') for f in P.fns], [None, k, None, k, k or None]); self.assertEqual({f.start for f in P.fns if f.start in P.unused}, {P.fns[n].start for n in ((2,) if k else (1, 2, 3, 4))}); self.assertEqual(P.fns[4].hint.get('k'), None if k else False)
 
     def test_pointer_in_dx_bx(self):
         """a far pointer that an index is added to is loaded into DX:BX: one variable and not two"""
@@ -525,9 +526,10 @@ class Stage(unittest.TestCase):
 
     def test_parameter_not_used(self):
         """a function with a frame only for a parameter gets one in its C, where the file has -k-"""
+        import exe2c
         from unittest import mock
         S = self.S; m = next(m for m in S.P.mods if m.sw.get('k')); f = m.fns[0]; pub = f.name.lstrip('_'); body = '\n{\n    g();\n}\n'
-        with mock.patch.object(S.P, 'unused', {f.start}), mock.patch.object(S, 'pool', lambda jobs: {j[0]: dict(verdict='EXACT', text=f'extern int g(void);\nint {pub}(void){body}') for j in jobs if '-k-' not in j[3]}):
+        with mock.patch.object(S.P, 'unused', {f.start}), mock.patch.object(S, 'pool', lambda jobs, run: {j[0]: dict(verdict='EXACT', text=f'extern int g(void);\nint {pub}(void){body}') for j in jobs if '-k-' not in j[3]} if run is exe2c._run else 1 / 0):
             res = {x.start: dict(verdict='NEAR', text='') for q in S.P.mods for x in q.fns}; S.unused(res)
         self.assertEqual(res[f.start]['text'], f'extern int g(void);\nint {pub}(int unused){body}'); self.assertEqual(sum(r['verdict'] == 'EXACT' for r in res.values()), 1)
 

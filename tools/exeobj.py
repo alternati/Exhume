@@ -63,12 +63,12 @@ from hugedata import HugeData
 from handcode import HandCode
 from cfunc import Fn, NotRead, WORD
 import objwrite
-from iced_x86 import Decoder, Code, FlowControl, Mnemonic as M, OpKind, Register as R
+from iced_x86 import CpuidFeature, Decoder, Code, FlowControl, Mnemonic as M, OpKind, Register as R
 
 FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
-SWITCHES = ('N', 'k', 'G', 'O', 'Z', 'Y')          # -N; k: -k-; the rest as they are written. Y only where a near function shows it
+SWITCHES = ('N', 'k', 'G', 'O', 'Z', '1', 'Y')     # -N; k: -k-; the rest as they are written. 1 and Y only where the code shows them
 RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv', 'relocs', 'between', *rulebook.MORE)
 
 
@@ -86,19 +86,19 @@ class Ref:
 
 
 class Function:
-    __slots__ = ('start', 'end', 'name', 'fn', 'note', 'framed', 'code', 'code_end', 'pascal', 'sw', 'signs', 'module')
+    __slots__ = ('start', 'end', 'name', 'fn', 'note', 'framed', 'code', 'code_end', 'pascal', 'sw', 'signs', 'hint', 'module')
 
     def __init__(s, start, end, fn, note, framed):
         s.start, s.end, s.fn, s.note, s.framed = start, end, fn, note, framed
-        s.code, s.code_end, s.pascal, s.sw, s.signs, s.module, s.name = [], end, 0, {}, {}, None, None
+        s.code, s.code_end, s.pascal, s.sw, s.signs, s.hint, s.module, s.name = [], end, 0, {}, {}, {}, None, None
 
 
 class Module:
-    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range', 'ties', 'leans', 'apart', 'row')
+    __slots__ = ('name', 'fns', 'start', 'end', 'data', 'bss', 'sw', 'open', 'against', 'early', 'why', 'range', 'ties', 'leans', 'apart', 'row', 'sure', 'likely')
 
     def __init__(s, fns):
         s.fns = fns; s.start, s.end = fns[0].start, fns[-1].end; s.name = f'M{s.start:04X}'
-        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []; s.leans = []; s.apart = []; s.row = None
+        s.data = s.bss = (0, 0); s.sw = {}; s.open = []; s.against = []; s.early = None; s.why = ''; s.range = None; s.ties = []; s.leans = []; s.apart = []; s.row = None; s.sure = {}; s.likely = {}
 
 
 def seen_model(cfg):
@@ -1284,14 +1284,26 @@ class Program(FarCode, HugeData, HandCode):
 
     # ================================================================ switches seen in the code
     def given_to(s):
-        """the functions that some caller gives arguments to: it drops them after the call, or they do"""
-        out = {f.start for f in s.fns if f.pascal}; calls = defaultdict(dict)
+        """(the functions that some caller gives arguments to: it drops them after the call, or they do; those that some caller
+        calls by name and gives none). -O can join the end of two calls: what drops the words is then behind a jump"""
+        out = {f.start for f in s.fns if f.pascal}; calls = defaultdict(dict); none = set()
         for r in s.refs:
             if r.space == 'code' and r.form == 'call' and r.fn is not None: calls[r.fn][r.ip] = r.val
         for g in s.fns:
-            for (i, _), (j, _) in zip(g.code, g.code[1:]):
-                if i.ip in calls[g.start] and (j.mnemonic == M.POP and j.op0_register == R.CX or j.mnemonic in (M.INC, M.ADD) and j.op0_register == R.SP): out.add(calls[g.start][i.ip])
-        return out
+            I = [i for i, _ in g.code]; at = {i.ip: n for n, i in enumerate(I)}
+            for i in I:
+                if i.ip not in calls[g.start]: continue
+                n = at.get(i.next_ip); j = None
+                for _ in range(N['after_call']):
+                    j = I[n] if n is not None and n < len(I) else None
+                    if j is None: break
+                    if j.flow_control == FC.UNCONDITIONAL_BRANCH: n = at.get(s.near(j))
+                    # (a floating result is taken from the 8087 first)
+                    elif any(c == CpuidFeature.FPU for c in j.cpuid_features()): n += 1
+                    else: break
+                if j is None: continue
+                (out if j.mnemonic == M.POP and j.op0_register == R.CX or j.mnemonic in (M.INC, M.ADD) and j.op0_register == R.SP else none).add(calls[g.start][i.ip])
+        return out, none - out
 
     def overflows(s, f):
         """does what looks like a stack check call the library's routine for it (cgexpr.c EMIT_STACK_CHECK)? A program can
@@ -1309,25 +1321,67 @@ class Program(FarCode, HugeData, HandCode):
         return a
 
     def signs(s):
-        """what each function's code shows of its file's switches: f.sw[x] True or False when one of
-        the two settings cannot give this code, f.signs[x] how many times it is seen"""
-        given = s.given_to() if 'bare' in s.rules else set(); s.unused = set()
+        """what each function's code shows of its file's switches. f.sw[x] is True or False when the other setting cannot give this code:
+        a proof. f.hint[x]: the code is as that setting gives it, and something else in the source gives it too.
+        f.signs[x]: how many times each is seen. The lines are the compiler's (codegen, the port's).
+
+               a proof of it                                        a proof of the other                                 only a hint
+        -k-    no frame (frame.c:180)                               a frame that nothing uses, of a function called      the same frame, when nobody is seen to call it
+                                                                    by name and given nothing; a far one: in a file      by name: a parameter that it does not use
+                                                                    without -Y
+        -N     the check, with a frame or without (cgexpr.c:802)    no check, but for an interrupt function
+        -G     `add sp,2` or 4, `inc sp` twice behind a call        `pop cx` there, or a table that is searched for a
+               (emitblk.c:176)                                      `switch` of ints (switch.c:84); ENTER (frame.c:183)
+        -O     none                                                 a jump to the next instruction, code nothing reaches
+        -Z     none: only what the decompiler finds                 none
+        -1     PUSH and shifts of a number, ENTER, LEAVE, IMUL      `mov sp,bp` where a frame with locals ends           a count in CL
+               of three (codepass.c:301-328, frame.c:183, 241)      (frame.c:241); a number pushed from AX
+        -Y     `inc bp` in front of a near function's frame         a near function's frame without it, a far function
+               (frame.c:136); an overlaid file has it, or -Yo       without a frame, ENTER, the file's own code by CS
+
+        s.unused: the functions whose frame nothing uses. Under -k- each has a parameter that it does not use"""
+        given, called = s.given_to() if 'bare' in s.rules else (set(), set()); s.unused = set(); overlaid = {v[1] for v in s.flat['overlays']} if getattr(s, 'flat', None) else ()
         for f in s.fns:
-            f.sw, f.signs = {}, {}
+            f.sw, f.signs, f.hint = {}, {}, {}
             def seen(x, v):
                 if 'sign' + x in s.rules: f.signs.setdefault(x, Counter())[v] += 1
+            def like(x, v):
+                if 'sign' + x in s.rules: f.hint.setdefault(x, v)
             I = [i for i, c in f.code]; reg = lambda i, k: i.op_register(k) if k < i.op_count and i.op_kind(k) == OpKind.REGISTER else None
+            ends = I[-1].mnemonic if I else None; far = s.far_code and ends == M.RETF
             if f.fn:
-                if f.framed: seen('N', f.fn.stkchk and s.overflows(f))
-                # -Y marks the frames of near functions (frame.c, overlay_marker), and nothing shows in a far one
-                if f.framed and s.far_code and I and I[-1].mnemonic == M.RET and (f.fn.marked or 'marked' in s.rules and s.marks): f.signs.setdefault('Y', Counter())[f.fn.marked] += 1
                 # an interrupt function, or one that saves all registers, pushes them before its `mov bp,sp` (frame.c)
-                if not f.framed: seen('k', True) if not any(i.mnemonic == M.MOV and reg(i, 0) == R.BP and reg(i, 1) == R.SP for i in I) else None
-                # a frame that nothing uses: -k- leaves it out, but for a function with parameters it does not use
+                late = not f.framed and any(i.mnemonic == M.MOV and reg(i, 0) == R.BP and reg(i, 1) == R.SP for i in I)
+                if ends != M.IRET and not late: seen('N', f.fn.stkchk and s.overflows(f))
+                if s.far_code and 'marked' in s.rules:
+                    # -Y marks the frames of near functions (frame.c, overlay_marker), and gives every far one a frame
+                    if f.framed and ends == M.RET: seen('Y', f.fn.marked)
+                    elif not f.framed and far: seen('Y', False)
+                    if I and I[0].mnemonic == M.ENTER: seen('Y', False)
+                    if s.para(f.start) in overlaid: seen('Y', True)
+                    # the segment of a function of the file is CS where the compiler has met its definition, but under -Y (codepass.c:207). That it is a relocated word
+                    # shows nothing: a function declared above has one either way
+                    if any(i.mnemonic == M.MOV and reg(i, 1) == R.CS or i.mnemonic == M.PUSH and reg(i, 0) == R.CS and I[n + 1:] and I[n + 1].flow_control != FC.CALL for n, i in enumerate(I)): seen('Y', False)
+                if not f.framed: seen('k', True) if not late and ends != M.IRET else None
+                # a frame that nothing uses: -k- leaves it out, but for a function with parameters it does not use, and a far one of -Y
                 elif not f.fn.frame and ('bare' in s.rules or not f.fn.saved) and not any(i.memory_base == R.BP for i in I):
-                    if f.start in given: s.unused.add(f.start)
+                    s.unused.add(f.start)
+                    if f.start in given: pass
+                    elif f.start not in called: like('k', False)
                     else: seen('k', False)
+                # only what the compiler itself writes: another instruction of the 80186 is the source's own
+                if any(i.mnemonic in (M.ENTER, M.LEAVE) or i.mnemonic in (M.PUSH, M.IMUL, M.SHL, M.SHR, M.SAR, M.RCL, M.RCR, M.ROL, M.ROR) and any(c == CpuidFeature.INTEL186 for c in i.cpuid_features()) for i in I): seen('1', True)
+                elif f.framed and f.fn.frame and any(i.mnemonic == M.MOV and reg(i, 0) == R.SP and reg(i, 1) == R.BP for i in I) \
+                    or any(j.mnemonic == M.PUSH and reg(j, 0) == reg(i, 0) == R.AX and (i.mnemonic == M.MOV and i.op1_kind == OpKind.IMMEDIATE16 or i.mnemonic == M.XOR and reg(i, 1) == R.AX) for i, j in zip(I, I[1:])): seen('1', False)
+                # (the count can be a variable of the source's that has CL)
+                elif any(i.mnemonic == M.MOV and reg(i, 0) == R.CL and i.op1_kind == OpKind.IMMEDIATE8 and j.op_count == 2 and reg(j, 1) == R.CL for i, j in zip(I, I[1:])): like('1', False)
+                if I and I[0].mnemonic == M.ENTER or any(f.fn.tabat[j] - t[1] == 2 * len(f.fn.tables[j]) for j, t in f.fn.search.items()): seen('G', False)
             targets = Counter([s.near(i) for i in I if i.flow_control in BRANCH] + [x for t in (f.fn.tables.values() if f.fn else ()) for x in t]); leaves = s.exit(I)
+            # what -O takes out behind its last look at the jumps (cgdriver.c: CROSS_JUMP_PASS, ELIMINATE_REDUNDANT_LOADS) can leave one that goes where the
+            # conditional one before it goes, or into the loop that begins there
+            def late_jump(n, i):
+                to = s.near(i); p = I[n - 1] if n else None
+                return p is not None and p.flow_control == FC.CONDITIONAL_BRANCH and s.near(p) == to or to == i.next_ip and to != leaves and all(x.ip >= to for x in I if x is not i and x.flow_control in BRANCH and s.near(x) == to)
             for n, i in enumerate(I):
                 j = I[n + 1] if n + 1 < len(I) else None; k = I[n + 2] if n + 2 < len(I) else None
                 if i.flow_control in (FC.CALL, FC.INDIRECT_CALL) and j is not None:
@@ -1340,11 +1394,11 @@ class Program(FarCode, HugeData, HandCode):
                 # forward to a place that nothing else goes to can be the source's own (__emit__, asm), which -O keeps:
                 # where a loop, a switch, an `if` or a `return` ends, others go too
                 if i.flow_control == FC.UNCONDITIONAL_BRANCH and (s.near(i) == i.next_ip or j is not None and j.ip not in targets and j.ip != leaves and j.flow_control != FC.UNCONDITIONAL_BRANCH) \
-                        and (s.near(i) <= i.ip or targets[s.near(i)] > 1 or s.near(i) == leaves): seen('O', False)
+                        and (s.near(i) <= i.ip or targets[s.near(i)] > 1 or s.near(i) == leaves) and not late_jump(n, i): seen('O', False)
             for x, c in f.signs.items():
                 if len(c) == 1: f.sw[x] = next(iter(c))
                 elif x == 'O': f.sw[x] = False                  # one is enough: -O leaves none
-                elif x == 'G': f.sw[x] = c[True] > c[False]
+                elif x in 'GY1': f.sw[x] = True                # a register that was saved can be popped into CX behind a call; what gives these is written by nothing else
 
     # ================================================================ modules
     def limits(s, allowed=None):
@@ -1357,7 +1411,7 @@ class Program(FarCode, HugeData, HandCode):
             elif not s.far_code and F[k].start - F[k - 1].end > 1 and 'othercode' in s.rules: out.append((k, k, 'other code between'))
         s.shown = [filecuts.Limit(*x, True, None) for x in out]
         if s.far_code: return out                                # exact: nothing to guess
-        for x in ('N', 'k', 'G') if 'switchcut' in s.rules else ():
+        for x in ('N', 'k', 'G', '1') if 'switchcut' in s.rules else ():
             last = None
             for k, f in enumerate(F):
                 v = f.sw.get(x)
@@ -1437,22 +1491,61 @@ class Program(FarCode, HugeData, HandCode):
             m.sw = dict(zip('GOZ', c)); m.ties = ties[1:]
             # the settings of -G and -O that only the scores of functions never exact are against
             hold = {k: sum(s.miss(f, k, False) for f in m.fns) for k in C}; m.leans = [k for k, v in zip(C, vs) if k[2] == c[2] and v > low and hold[k] <= hold[c]]
-            for x in 'NkY':
-                v = {f.sw[x] for f in m.fns if x in f.sw}; m.sw[x] = next(iter(v)) if len(v) == 1 else None
             # settled only by a function whose code excludes the other setting, or that comes back exact
             # under one and not the other: a function that is never exact only leans to a setting. That
             # a file has no -Z is never settled: what needs it shows it, but the decompiler can miss
             # under -Z a function that it finds without
             hard = lambda k: sum(s.miss(f, k) >= 1 for f in m.fns); h = [hard(k) for k in C]; mine = hard(c)
-            m.open = [x for q, x in enumerate('GOZ') if x == 'Z' and not c[q] or any(k[q] != c[q] and v <= mine for k, v in zip(C, h))] + [x for x in 'Nk' if m.sw[x] is None]
+            m.open = [x for q, x in enumerate('GOZ') if x == 'Z' and not c[q] or any(k[q] != c[q] and v <= mine for k, v in zip(C, h))]
             m.against = [f for f in m.fns if s.miss(f, c) >= 1]
             got = [(lo, hi, why) for lo, hi, why in lim if lo <= a <= hi] if a else []
             m.why = ', '.join(sorted({w for _, _, w in got})) or ('the switches that decompile it' if a else 'the first')
             m.range = s.span(a, m, s.mods[k - 1] if k else None); m.early = (F[m.range.lo].start, F[m.range.hi].start)
             for f in m.fns: f.module = m
+        s.shown_by_code(default)
         for v in s.held: s.consts.pop(v); s.vars.add(v)
         s.held = set(); s.users = users; s.divide_data() if s.huge else filedata.share(s, users); s.unplaced()
         if 'held' in s.rules: s.hold(users)
+
+    def shown_by_code(s, default):
+        """-N, -k-, -1 and -Y of each file: m.sure, what its functions' code proves; m.likely, what it hints at. What is not proved is in m.open, and
+        gets what is likely, else what the configuration names, else no switch: a file that has one nearly always shows it, and one that has not
+        often can not show that. So what the other files have is no better a guess (measured, tools/tests/switchtruth.py), but where some of them
+        prove it and none hints at the contrary. Two proofs are of one of two things: with -1 a frame with locals that does not begin with ENTER is
+        of -G, or of -Y"""
+        for m in s.mods:
+            m.sure, m.likely = {}, {}
+            for x in 'Nk1Y':
+                c = Counter(f.sw[x] for f in m.fns if x in f.sw)
+                if c: m.sure[x] = c[True] >= c[False] if x == 'k' else c[True] > c[False] if x == 'N' else c[True] > 0
+                h = Counter(f.hint[x] for f in m.fns if x in f.hint) if not c else ()
+                if h: m.likely[x] = h[True] > h[False]
+                if len(c) == 2: m.open.append(x)
+            if s.far_code and 'Y' not in m.sure and 'G' not in m.open and not m.sw['G'] and any(s.no_enter(f) for f in m.fns): m.sure['Y'] = True
+            if s.far_code and m.sure.get('Y') is not False and m.sure.get('k') is False:
+                # every far function of a file with -Y has a frame: that nothing uses it shows that the file has -Y, or no -k-
+                if m.sure.get('Y') or not any(f.sw.get('k') is False and f.code[-1][0].mnemonic == M.RET for f in m.fns): m.likely['k'] = m.sure.pop('k')
+        for x in 'Y1Nk':
+            for m in s.mods if x == 'k' else ():
+                if m.sw['Y']: m.likely.pop('k', None)
+            c = Counter(v for m in s.mods for v in [m.sure.get(x, m.likely.get(x))] if v is not None); given = (f'-{x}-' if x == 'k' else '-' + x) in default.split()
+            for m in s.mods:
+                if x in m.sure or x == 'Y' and not s.far_code: m.sw[x] = m.sure.get(x, False); continue
+                m.sw[x] = m.likely.get(x, given or c[True] > 1 and not c[False] or x == 'Y' and bool(getattr(s, 'flat', None))); m.open += [x] * (x not in m.open)
+
+    @staticmethod
+    def no_enter(f):
+        """compiled with -1, and a frame with locals that does not begin with ENTER: -G has that, and -Y"""
+        return f.sw.get('1') and f.framed and f.fn and f.fn.frame > 0 and f.code[0][0].mnemonic != M.ENTER
+
+    def own_switches(s, f):
+        """the switches that are not tried, for a compile of a function alone: what its code proves, or its file's. One with a frame that
+        nothing uses comes back exact with the frame, and under -k- not for want of what it does not use. A far one under -1 without ENTER can be of
+        -G or of -Y: with -Y it has none under either -G"""
+        sw = {x: f.sw.get(x, f.module.sure.get(x, f.hint.get(x))) for x in 'Nk1Y'}
+        if f.start in s.unused: sw['k'] = False
+        if s.far_code and sw['Y'] is None and s.no_enter(f): sw['Y'] = True
+        return sw
 
     def hold(s, users):
         """a number that is a constant or a variable (s.maybe), behind the strings of the file whose functions
@@ -1675,7 +1768,7 @@ class Program(FarCode, HugeData, HandCode):
     def tables(s):
         W = lambda n: open(os.path.join(s.out, n), 'w')
         b = {True: '+', False: '-', None: '?'}
-        sw = lambda d: ' '.join(f'{x}{b[d.get(x)]}' for x in SWITCHES if x != 'Y' or d.get(x) is not None)
+        sw = lambda d: ' '.join(f'{x}{b[d.get(x)]}' for x in SWITCHES if x not in '1Y' or d.get(x) is not None)
         with W('modules.tsv') as o:
             o.write('# module\tfirst\tlast\t_DATA\t_BSS\tswitches seen (+ given, - not, ? the code does not say)\tcould begin between\twhy it begins\n')
             for m in s.mods: o.write(f'{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{m.data[0]:04X}-{m.data[1]:04X}\t{m.bss[0]:04X}-{m.bss[1]:04X}\t{sw(m.sw)}\t{m.early[0]:04X}-{m.early[1]:04X}\t{m.why}\n')
@@ -1689,7 +1782,7 @@ class Program(FarCode, HugeData, HandCode):
         with W('data.tsv') as o: filedata.table(s, s.users, o)
         with W('switches.tsv') as o:
             o.write('# module\tfirst\tlast\tfunctions\tswitches\tnot settled by the code\n')
-            for m in s.mods: o.write(f"{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{len(m.fns)}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in 'GONkZY' if m.sw.get(x))}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in m.open)}\n")
+            for m in s.mods: o.write(f"{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{len(m.fns)}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in 'GONkZ1Y' if m.sw.get(x))}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in m.open)}\n")
         with W('functions.tsv') as o:
             o.write('# module\tstart\tend\tname\tswitches seen\tnote\n')
             for f in s.fns: o.write(f'{f.module.name}\t{f.start:04X}\t{f.end:04X}\t{f.name}\t{sw(f.sw)}\t{f.note or ""}\n')

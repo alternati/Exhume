@@ -450,7 +450,8 @@ class Overlays(unittest.TestCase):
         """a static function of an overlaid file whose address the file takes: its C compiled without -Yo gives an object by which the
         linker does not go through the stub; compiled with it for the link (rule overlayopt) the whole EXE is equal. The stage writes such a
         function declared first and without `static`; with `static` and no declaration the code has CS where -Yo has a constant (codepass.c),
-        and the object is not taken"""
+        and the object is not taken. (That is a file compiled without -Y, as the stage took one for whose code did not show it. It knows now that an overlaid
+        one has -Y or -Yo)"""
         import exe2c, exeobj, relink, objtruth, tcc101, includes
         for m in 'lm':
             d = tempfile.mkdtemp(prefix='rule')
@@ -458,7 +459,7 @@ class Overlays(unittest.TestCase):
                 p = PROGS[f'overlaid_acts_holds_static_{m}']; make(d, p); toml = os.path.join(d, 'exhume.toml'); o = os.path.join(d, 'o'); got = {}
                 for on, word in ((True, ''), (False, ''), (True, 'static ')):
                     Q = exeobj.Program(toml, o, rules=tuple(r for r in exeobj.RULES if on or r != 'overlayopt')).analyse(); Q.write(); T = objtruth.true_program(d, o)
-                    over = next(x for x in Q.mods if Q.entries(x)); over.sw['O'] = True; name = lambda v: next(n for n, a in Q.given.items() if a == 'DS:%04X' % v)[1:]
+                    over = next(x for x in Q.mods if Q.entries(x)); self.assertTrue(over.sw['Y'] and 'Y' not in over.open); over.sw.update(O=True, Y=False); name = lambda v: next(n for n, a in Q.given.items() if a == 'DS:%04X' % v)[1:]
                     src = p.files['OVER'][1]; src = src if word else src.replace('static int own(int n)', 'int own(int); int own(int n)'); at = {n: v for v, n in T['vars'].items()}; own = next(f for f in Q.fns if f.module is over and f.start != T['publics']['_g'])
                     for n, x in (('g', Q.at[T['publics']['_g']].name[1:]), ('own', own.name[1:]), ('p', name(at['_p'])), ('k', name(at['_k']))): src = re.sub(rf'\b{n}\b', x, src)
                     S = object.__new__(exe2c.Stage); S.P = Q; S.r = Q.r; S.cfg = Q.cfg; S.out = o; S.lib = str(tcc101.default_library()); S.include = TC if includes.installed(TC) else os.path.join(d, 'root')

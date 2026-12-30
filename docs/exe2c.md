@@ -35,7 +35,7 @@ No model is called, and the same inputs give the same C, the same tables and the
         [exe2c]
         decompiler = "/path/to/the/decompiler"
 
-    No switch has to be known. The memory model is read from the EXE, `-1` from the instructions, and `-G`, `-O`, `-Z`, `-N` and `-k-` for each file from its code. `c_opts` is only for a file that shows nothing.
+    No switch has to be known. The memory model is read from the EXE, and `-G`, `-O`, `-Z`, `-N`, `-k-`, `-1` and `-Y` for each file from its code. `c_opts` is only for a file that shows nothing.
 5. **Run it without a step.** `python3 tools/exe2c.py --config exhume.toml` goes through all of them, and what it finds is in `build/exe2c`: `report.md` first, then `files/` (C), `asm/` (assembler) and `link/all/run` (the EXE).
 
 It can be stopped at any time, and the same command goes on where it was (below). The steps, for one that is run by itself: each needs what is in the second column to have been written.
@@ -159,7 +159,7 @@ The list is a file of the project's: a `[[program]]` for each, with its configur
 - **A missing fixup does not show in the bytes.** Where the objects lack one, the C has the address as a number and still matches. The judge therefore counts apart, as doubtful, every matching function that makes a pointer of a number inside DGROUP, or holds a constant that could be an address or a number and of which nothing in the program shows which (`doubtful.tsv`). Most of these are numbers: a value passed on to assembly code, or stored and never read. A clean match is one with none of them. `control` measures what that search and the other checks see: it plants missing, invented and misplaced fixups, writes a number where the code reads a floating variable, and changes switches.
 - An address held in only one place of the code or the data has one witness. `report.md` counts them.
 - Two adjoining files with the same switches and no strings or variables between them look like one. The C of their functions does not depend on it.
-- One function may compile the same with or without a switch. The switch is known for the file, through its other functions: one whose code excludes the other setting, or that comes back exact under one setting and not under the other. Where no function does, `switches.tsv` says the switch is not settled. That a file was compiled without `-Z` is never settled.
+- One function may compile the same with or without a switch. The switch is known for the file, through its other functions: one whose code excludes the other setting, or that comes back exact under one setting and not under the other. Where no function does, `switches.tsv` says the switch is not settled. That a file was compiled without `-Z` is never settled. Which signs prove a switch is below ("The switches of a file").
 - Near a file's limit a function can be put in the neighbouring file and get its switches. `limits.tsv` says between which functions the limit lies; the one taken is a choice, by the variables the functions use.
 - In small and compact, what shows a limit (`tools/filecuts.py`) is a switch that two functions' code has set differently, a variable behind a string, and the zero byte the linker puts between two files' strings. Two files without any of these stay one, and `limits.tsv` has the place as `unknown`. A pool whose strings meet at an odd address is of one file.
 - A file's `_DATA` begins right behind the strings of the file before (`tools/filedata.py`); where that one has none, and in all of `_BSS`, only the uses of the variables say something, and a variable that several files use can be of any of them. The order of the EXE's relocation table says more: the linker writes it object by object, an object's code before its data, so a pointer in `_DATA` comes between the code of two files, and one that goes up in the table where a record would go down begins another file's part. An unpacked EXE's table says nothing of this, unless the unpacker kept the order. A variable's size is known only as "at most": up to the next thing something refers to. That a variable only its file uses is `static` does not show, nor do the names, nor the order of names on which the compiler's order in `_BSS` rests.
@@ -167,6 +167,26 @@ The list is a file of the project's: a `[[program]]` for each, with its configur
 - **Floating constants.** A function compiled alone has its own copy of a constant that the original file already had, so its `_DATA` lies in pieces. `verify.py` (`tools/fconst.py`) compares each constant where the EXE reads it, and accepts it only from a place `constants.tsv` lists. The same bytes in a variable are not enough: `v[1]` of an array that something else changes holds 0.3 too. A place with a doubt gives a doubtful match, never a clean one.
 
 `tools/tests/objtruth.py` compares recovered objects with the compiler's own, for a program built from known sources.
+
+## The switches of a file
+
+What the compiler does under each switch leaves signs in the code. Some can come from nothing else, and one of them is enough; others have another explanation in the source, and those only make a first guess (`exeobj.signs`, whose table has the compiler's lines).
+
+| switch | proves it | proves the contrary | shows less than it seems |
+|---|---|---|---|
+| `-k-` | a function with no frame | a frame that nothing uses, of a function that is called by name and given nothing | the same frame when nobody calls the function by name (a callback, `main`): under `-k-` a function has it for a parameter that it does not use. And of a far function it proves "no `-k-`, or `-Y`": with `-Y` every far function has a frame |
+| `-N` | the stack check, with a frame or without | its absence, but in an interrupt function | |
+| `-G` | `add sp,4`, or two `inc sp`, behind a call | a `switch` of ints that searches a table; `ENTER` | `pop cx` behind a call is also a saved register that comes back |
+| `-O` | nothing | a jump to the next instruction, or code that nothing reaches | the same behind a conditional jump to that place, or into a loop that begins there: what stood between was taken out after the jumps |
+| `-Z` | nothing: only a function that is exact with it and not without | nothing | |
+| `-1` | `ENTER`, `LEAVE`, and `PUSH`, a shift or `IMUL` with a number | `mov sp,bp` at the end of a function with locals; a number that goes through AX to be pushed | a shift whose count goes through CL |
+| `-Y` | `inc bp` in front of a near function's frame; the file is overlaid; with `-1`, a frame with locals and no `ENTER` in a file without `-G` | a near function without that, a far one with no frame, `ENTER`, the address of the file's own function by CS | that address as a relocated word: a function declared above has it either way |
+
+A file with no proof of `-N`, `-k-`, `-1` or `-Y` has the switch in the last column of `switches.tsv`. It gets what the signs hint at, else what `c_opts` names, else none, and not what the other files have: a file that has such a switch nearly always shows it, and one that has not often can not. Only where at least two files prove a switch, and none proves or hints at the contrary, is it the guess for the rest. In large, medium and huge most files show nothing of `-Y`, and then those with no other sign show nothing of `-k-` either. Mostly this costs nothing, since such functions are the same bytes both ways.
+
+A function with a frame that nothing uses, in a file under `-k-`, has a parameter that it does not use. The decompiler does not see it, so it is asked for the function without `-k-`, and the C gets the parameter (`int unused`), alone and in the whole file. How many there were, and of what type, does not show.
+
+`tools/tests/switchtruth.py` measures all this: it builds programs from invented files, each under switches that a seed chooses, in the five models, and compares what the stage says of each file with the truth, and what a wrong switch costs in functions.
 
 ## An EXE that was unpacked
 
