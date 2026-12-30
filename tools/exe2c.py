@@ -56,7 +56,7 @@ import functools, inspect, json, os, pickle, re, shutil, struct, sys, time
 import concurrent.futures as cf
 from iced_x86 import CpuidFeature
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import compiled, config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile, workers, reltable
+import compiled, config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile, workers, reltable, ovlflat
 from rulebook import N
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'control', 'report')
@@ -86,6 +86,8 @@ def unfit(e, given=False):
     if by: return f'it is packed by {by}, so what is in it is not the program: unpack it first, with a tool that writes the EXE as it was, and give that one'
     at = w(8) * 16 + (w(0x16) * 16 + w(0x14) & 0xFFFFF)
     if not given and (at >= len(e) or e[at] != 0xBA): return 'it does not begin with the start-up code of Turbo C++ 1.01 (C0x.OBJ). Either something has packed it, and it has to be unpacked first, or another compiler made it, and then this is not the tool'
+    end = (w(4) - 1) * 512 + w(2) if w(2) else w(4) * 512
+    if e[end:end + 4] == b'FBOV' and not ovlflat.rows_at(e): return "it has overlays, and their block says that the linker's table of segments is where there is none: a tool has written the EXE again and lost it"
     return reltable.unread(e)
 
 

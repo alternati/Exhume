@@ -389,6 +389,24 @@ class Overlays(unittest.TestCase):
                 with self.subTest(how): self.assertEqual(got(), a); self.assertEqual('shown' in a, how == 'shown', a); self.assertEqual(any('can lie anywhere' in x for x in Q.order_open), how == 'likely')
             finally: shutil.rmtree(d, True)
 
+    def test_overlays_unpacked(self):
+        """the overlays' block says where in the file the linker's table of segments is, and a tool that writes a shorter header leaves the number as it was: the table is
+        found from where the image begins. Without one that is a table the EXE is refused in words"""
+        import exe2c, exeobj, ovlflat, relink, unpacked
+        for n in 'overlaid_acts_two_l', 'overlaid_acts_two_m':
+            with tempfile.TemporaryDirectory() as d:
+                make(d, PROGS[n]); toml, f = os.path.join(d, 'exhume.toml'), os.path.join(d, 'P.EXE')
+                with open(f, 'rb') as g: e = g.read()
+                says = lambda Q: (Q.segments, [(x.start, x.end, x.data) for x in Q.mods], sorted(f.start for f in Q.fns), Q.strings, Q.vars); P = exeobj.Program(toml, os.path.join(d, 'o')).analyse()
+                for name in 'near', 'banks', 'moved':
+                    b = unpacked.rewrite(e, name)
+                    with open(f, 'wb') as g: g.write(b)
+                    with self.subTest((n, name)):
+                        self.assertEqual(b[ovlflat.rows_at(b)[0]:][:8 * ovlflat.rows_at(b)[1]], e[ovlflat.rows_at(e)[0]:][:8 * ovlflat.rows_at(e)[1]])
+                        Q = exeobj.Program(toml, os.path.join(d, name)).analyse(); Q.write(); self.assertEqual(says(Q), says(P)); c = relink.link(Q, [dict(name=m.name, exe='differs') for m in Q.mods], os.path.join(d, 'l' + name))[0]
+                        self.assertTrue(c); self.assertEqual(c['relocations'], 'the same'); self.assertLessEqual(sum(c['differ'].values()), 4)          # (the day of the link)
+                at = e.index(b'FBOV'); lost = e[:at + 8] + (len(e) - 9).to_bytes(4, 'little') + e[at + 12:]; self.assertIsNone(exe2c.unfit(e)); self.assertIn('overlays', exe2c.unfit(lost))
+
     def test_day(self):
         """the block has the day of the link: an EXE of another day links equal but for it, and that is said"""
         import exeobj, relink, ovlflat, struct

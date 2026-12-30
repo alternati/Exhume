@@ -179,6 +179,8 @@ An unpacker writes a header and a table of its own: offsets of 0 to 15, or of a 
 
 The rest is as with the linker's EXE, and the link is equal with the header laid out again. An EXE whose table names places behind the end of its image, or that has no relocation, is refused in words: it is cut, or it was not unpacked well.
 
+With overlays, the block behind the image says where in the file the linker's table of segments is, and a shorter header makes that number wrong: the table is found from where the image begins, and an EXE that has none there is refused. The header of an EXE with overlays is not laid out again: its link is compared as a whole and is not equal, and the line on the image and the relocations says whether more than the header differs.
+
 ## Whole files
 
 `files.tsv` has two verdicts for each file, and they do not say the same:

@@ -20,11 +20,27 @@ import struct
 w16 = lambda b, a: struct.unpack_from('<H', b, a)[0]
 
 
+def rows_at(e):
+    """(where in the file the linker's table of segments begins, its rows) of an EXE with the FBOV block, or None if it has none
+    where it should be. The block says the place in the file, counted with the linker's header (62 bytes and the relocations, in
+    whole 512): behind another header, an unpacker's, the table is as far as before from where the image begins. A table is one that
+    begins inside the image with the root's code, at paragraph 0, and whose paragraphs do not go down"""
+    hdr = w16(e, 8) * 16; end = (w16(e, 4) - 1) * 512 + w16(e, 2) if w16(e, 2) else w16(e, 4) * 512
+    if len(e) < end + 16: return None
+    says, n = struct.unpack_from('<II', e, end + 8)
+    for tab in (says, says - -(-(62 + 4 * w16(e, 6)) // 512) * 512 + hdr):
+        if not (hdr <= tab and n and tab + 8 * n <= end): continue
+        rows = [struct.unpack_from('<4H', e, tab + 8 * i) for i in range(n)]
+        if rows[0][0] == 0 and rows[0][2] == 1 and rows[0][3] == 0 and all(a[0] <= b[0] for a, b in zip(rows, rows[1:])): return tab, n
+    return None
+
+
 def facts(e):
     """(header size, end of the image in the file, [(paragraph, end, flags, start)] of the linker's table), or None"""
     hdr = w16(e, 8) * 16; end = (w16(e, 4) - 1) * 512 + w16(e, 2) if w16(e, 2) else w16(e, 4) * 512
     if e[end:end + 4] != b'FBOV': return None
-    tab, n = struct.unpack_from('<II', e, end + 8)
+    if not rows_at(e): raise SystemExit("ovlflat: the overlays' block names a table of segments that is not there")
+    tab, n = rows_at(e)
     return hdr, end, [struct.unpack_from('<4H', e, tab + 8 * i) for i in range(n)]
 
 
@@ -41,7 +57,7 @@ def stubs(e):
 def stamp(e):
     """(where in the file, the EXE's name, (day, month, year)) of what TLINK writes behind its table of segments for the manager
     (`__EXENAME__`, 12 bytes, and `__EXEDATE__`): the name it was given for the EXE, and the day of the link"""
-    f = facts(e); a = struct.unpack_from('<I', e, f[1] + 8)[0] + 8 * len(f[2]); n = e[a:a + 12].split(b'\0')[0].decode('latin1')
+    a, rows = rows_at(e); a += 8 * rows; n = e[a:a + 12].split(b'\0')[0].decode('latin1')
     return a, n, struct.unpack_from('<BBH', e, a + 12)
 
 
@@ -115,7 +131,7 @@ def flat(e, before=None, at=None):
     if not f or not S: return None
     # the stub of a file with no code has no entry and no byte in the block: only the link has to know of it
     every = [s[0] if s[2] else None for s in S]; hollow = [sum(1 for s in S[:k] if s[2]) for k, s in enumerate(S) if not s[2]]; S = [s for s in S if s[2]]
-    hdr, end, table = f; img = bytearray(e[hdr:end]); sp = {s[0] for s in S}; tab = struct.unpack_from('<I', e, end + 8)[0] - hdr; own = range(tab, tab + 8 * len(table))
+    hdr, end, table = f; img = bytearray(e[hdr:end]); sp = {s[0] for s in S}; tab = rows_at(e)[0] - hdr; own = range(tab, tab + 8 * len(table))
     # behind the root's code: at `at`, or before the first entry of the table that is no code
     first = next(k for k, (p, _, flags, _) in enumerate(table) if flags != 1 and p); B = table[first][0] * 16
     if at is not None: k = next((k for k, (p, en, flags, st) in enumerate(table[:first]) if p * 16 + st == at and en > st), None); first, B = (k, at) if k is not None else (first, B)
