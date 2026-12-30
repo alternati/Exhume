@@ -211,6 +211,22 @@ class Visit(unittest.TestCase):
         got = [x for k, _, x in relink.faults(types.SimpleNamespace(out=out), [dict(name='M', exe='equal')]) if k == 'variables']; self.assertEqual(got, [t.replace('g_0010 - g_0012', 'g_0012 - g_0010')])
 
 
+class Laid(unittest.TestCase):
+    def test_control_of_a_source_laid_out_again(self):
+        """the assembler gives a fixup another frame than the EXE's object has; the step puts that right, and the control has to do it too, or it finds nothing that can be changed alone"""
+        import contextlib, exe2c, objasm, objwrite, relink
+        def made(n, frame): return objwrite.write('G', [(1, '_TEXT', 'CODE', bytes([0xB8, n, 0, 0xA1, 0, 0, 0xC3])), (2, '_DATA', 'DATA', b'')], [('DGROUP', [2])], ['_g'], [], {1: {4: (1, True, frame, (2, 1))}, 2: {}})
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, 'asm'))
+            with open(os.path.join(d, 'asm', 'G0010.ASM'), 'w') as f: f.write('        mov     ax,5\n        mov     ax,_g\n        ret\n')
+            with open(os.path.join(d, 'asm', 'assembler.json'), 'w') as f: json.dump({'G0010': {'C': []}}, f)
+            P = types.SimpleNamespace(mods=[], bare={}, dg=0x100, flat=None, para=lambda x: 0, source=types.SimpleNamespace(objs={'G0010': made(5, (1, 1))}, laid={'G0010'}), mends=None, out=d)
+            s = types.SimpleNamespace(P=P, out=d, r=types.SimpleNamespace(cfg=None), compiler=lambda: None, assemble=lambda cfg, w, src: {k: ('', made(int(re.search(r'ax,(\d)', v)[1]), (5, None))) for k, v in src.items()})
+            for m, n, f in (objasm, 'assembler', lambda c: types.SimpleNamespace()), (relink, 'link', lambda *a: ({'equal': True}, [], [], [])), (relink, 'places', lambda *a: [0x11]): self.addCleanup(setattr, m, n, getattr(m, n)); setattr(m, n, f)
+            with contextlib.redirect_stdout(None): got = exe2c.Stage.assembler_controls(s, [], [('G0010', 'assembled', 7, 0)], {}, d)
+        self.assertIn(['instruction', 'G0010', 1, True], got)
+
+
 class Easier(unittest.TestCase):
     """what the user's C has instead of a number, where the object is the same with it"""
     def test_letters(self):

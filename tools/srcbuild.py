@@ -404,7 +404,7 @@ def main(argv):
     try:
         b = Build(a[0], warn, again); L = b.parts(); e, same = b.run()
     except Bad as x: print(f'{x}\nbuild: FAILED: there is no EXE'); return 1
-    p = os.path.join(b.out, b.exe); open(p, 'wb').write(e); F = b.facts; diff, new, gone = changed(b.dir, F); show = os.path.relpath(p) if not os.path.relpath(p).startswith('..') else p
+    p = os.path.join(b.out, b.exe); open(p, 'wb').write(e); F = b.facts; diff, new, gone = changed(b.dir, F); show = min(os.path.relpath(p), p, key=len)
     for w in b.warned: print(w)
     much = [f for f in diff if f not in ('README.txt', 'build.sh')]; names = ', '.join([*much, *(f'{f} (new)' for f in new), *(f'{f} (gone)' for f in gone)])
     if same: print(f'build: {show} is the original {F["name"]}, byte for byte' + (f'. Changed, and it makes no difference to the program: {names}' if names else '')); return 0

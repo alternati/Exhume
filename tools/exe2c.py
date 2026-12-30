@@ -715,9 +715,11 @@ class Stage:
             for k, make in changes(st, was):
                 tries[k] = tries.get(k, 0) + 1
                 if k in done or tries[k] > 8: continue
-                b = make(); at = objasm.moved(was, b) if b else None
+                b = make()
+                # (one whose records the step laid out as the EXE has them: this one's too, or the frames of its fixups alone would be a difference)
+                if b and st in P.source.laid: b = objasm.lay(b, was)
+                at = objasm.moved(was, b) if b else None
                 if not at or len(at) != 1: continue
-                if st in P.source.laid: b = objasm.lay(b, was)
                 o = objasm.omffix.fixups(was); code, data = objasm.layout(P, st, o); g, x = at[0]; place = code[g][0] + x if g in code else P.dg + data[g] + x if g in data else None; to = os.path.join(s.out, 'link', k.split()[0] + '_asm')
                 keep = P.source.objs; P.source.objs = {**keep, st: b}
                 with relink.as_it_is(P): c, _, _, errs = relink.link(P, files, to, yo)
@@ -729,6 +731,7 @@ class Stage:
             if len(done) == 3 or len(done) == 2 and not any(A[x]['C'] for x in on): break
         for k, where in ('instruction', 'the assembler'), ('datum', 'the assembler'), ('constant of its C', 'the C of a function that the assembler leaves room for'):
             if k in lost and k not in done: out.append(lost[k]); print(f'link: control, a changed {k.split()[0]}: not tried: with it the program does not link: {lost[k][3]}')
+            elif k == 'constant of its C' and not any(A[x]['C'] for x in on): continue                # (no file has functions of both kinds)
             elif on and cfg and k not in done: out.append([k, '', None, f'{where} has none that can be changed alone']); print(f'link: control, a changed {k.split()[0]}: not tried: {where} has none that can be changed alone')
         shutil.rmtree(w, ignore_errors=True); return out
 
@@ -791,7 +794,7 @@ class Stage:
     def source_dir(s): return os.path.normpath(os.path.join(s.cfg.root, os.path.expanduser(s.opt.get('source', 'source'))))
 
     def step_source(s):
-        s.need(); P = s.P; d = s.source_dir(); show = os.path.relpath(d) if not os.path.relpath(d).startswith('..') else d; was = srcdir.written(d)
+        s.need(); P = s.P; d = s.source_dir(); show = min(os.path.relpath(d), d, key=len); was = srcdir.written(d)
         if was not in ('none', 'ours'):
             s.refused = f'{show} is yours, and is left as it is ({", ".join(was[:4])}{" ..." if len(was) > 4 else ""}). For the sources as this run has them, move it, or give another directory: --source DIR'; print('source: ' + s.refused); return
         if getattr(s, 'planned', None): c, rows, files, yo = s.planned
@@ -911,7 +914,7 @@ class Stage:
         for f in fns:
             what = ('match, doubtful' if f.get('doubtful') else 'match') if f.get('match') else 'refused' if f['verdict'] == 'EXACT' else 'hand-written' if f.get('hand') else f['verdict'].lower()
             L.append(f"| {f['name']} | {f['module']} | {f['end'] - f['start']} | {what} | {f['score'] or ''} | {f['hand'] if f.get('hand') else '; '.join(f['why']) if f['verdict'] == 'INCOMPLETE' else f.get('judge', '') if what == 'refused' else ''}{' ' + f['note'] if f['note'] else ''} |")
-        open(os.path.join(s.out, 'report.md'), 'w').write('\n'.join(L) + '\n'); print('report: ' + os.path.relpath(os.path.join(s.out, 'report.md'), s.r.root))
+        open(os.path.join(s.out, 'report.md'), 'w').write('\n'.join(L) + '\n'); p = os.path.join(s.out, 'report.md'); print('report: ' + min(os.path.relpath(p), p, key=len))
 
 
 class Written:

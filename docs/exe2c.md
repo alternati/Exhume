@@ -78,14 +78,14 @@ TCC101_WORKERS=4 .venv/bin/python tools/exe2c.py --config ../myprog/exhume.toml
 ```
 
 - **`TCC101_WORKERS`** is how many processes work at a time. Without it, all the processors but one.
-- **How long.** A few minutes for most programs; a big one longer. @T@
+- **How long.** gzip, an EXE of 63 KB, took 4 minutes with `TCC101_WORKERS=4`. @T@
 - **How far it is.** The steps are `objects`, `switches`, `decompile`, `judge`, `files`, `assembler`, `link`, `source`, `control` and `report`. Each begins its lines with its name. In a long one there is a line every half minute, with how many functions are done.
 - **Stop it whenever you want**, with Ctrl-C. The same command goes on from what is done.
 
-The two lines that matter most are these:
+A run ends with where the sources are, how to build them and where their program is. The two lines that matter most are these:
 
 ```
-link: EQUAL to the EXE, with 0 of its 59338 bytes copied: ...
+link: EQUAL to the EXE, with 0 of its 59322 bytes copied: ...
 source: ../myprog/source: 13 files in C, 0 in C and assembler, 1 pieces in assembler. It was built once, and is the original, byte for byte
 ```
 
@@ -123,20 +123,20 @@ build: ../myprog/source/build/PROG.EXE is the original PROG.EXE, byte for byte
 Now open one of the `.C` files, change a text or a number, and give the same command:
 
 ```
-build: ../myprog/source/build/PROG.EXE, 62998 bytes: not the original PROG.EXE (62606 bytes), as it should be, since these are changed: M3965.C
+build: ../myprog/source/build/PROG.EXE, 62982 bytes: not the original PROG.EXE (62906 bytes), as it should be, since these are changed: M3965.C
 ```
 
 A mistake is shown with its file and line, and then there is no program:
 
 ```
-M3965.C:41: error: Statement missing ;
+M3965.C:462: error: Return statement missing ; in function main
 build: FAILED: there is no EXE
 ```
 
 Run it. A program that only writes text runs here:
 
 ```sh
-cd ../myprog/source/build && ../../../Exhume/tools/emu2/emu2 PROG.EXE
+(cd ../myprog/source/build && ../../../Exhume/tools/emu2/emu2 PROG.EXE)
 ```
 
 One that needs a screen, a mouse or sound runs in DOSBox: copy the new EXE to where the program has its other files.
