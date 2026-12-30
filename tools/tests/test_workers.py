@@ -92,7 +92,9 @@ class Kept(unittest.TestCase):
 
 class Words(unittest.TestCase):
     def test_unfit(self):
-        e = bytearray(0x300); e[:2] = b'MZ'; struct.pack_into('<H', e, 8, 0x20); e[0x200] = 0xBA; self.assertIsNone(exe2c.unfit(bytes(e)))
+        # (768 bytes, 512 of them the header, and one relocation, of the image's second byte: the start-up has some)
+        e = bytearray(0x300); struct.pack_into('<2s4H', e, 0, b'MZ', 0x100, 2, 1, 0x20); struct.pack_into('<H', e, 0x18, 0x40); e[0x40] = 1; e[0x200] = 0xBA; self.assertIsNone(exe2c.unfit(bytes(e)))
+        none = bytearray(e); none[6] = 0; self.assertIn('no relocations', exe2c.unfit(bytes(none)))
         for at, what, said in (0x1C, b'LZ91', 'LZEXE'), (0x1E, b'PKLITE Copr.', 'PKLITE'), (0x280, b'Packed file is corrupt', 'EXEPACK'), (0x200, b'\xB8', 'start-up code'), (0, b'ZZ', 'no DOS EXE'):
             f = bytearray(e); f[at:at + len(what)] = what; self.assertIn(said, exe2c.unfit(bytes(f)))
         self.assertIn('no DOS EXE', exe2c.unfit(b'MZ'))
