@@ -7,11 +7,12 @@
     M1234.C         a file that is right as a whole in C
     M1234.ASM       a file, or code between files, in assembler. If some of its functions are right in C there is a M1234.C
                     beside it with these, and room for them in the assembler; the variables of such a file are in the assembler
-    other/F1234.C   the C of a function that the assembler has, since what it compiles to is not what the EXE has there
+    other/F1234.C   the C of a function that the assembler has, since what it compiles to is not what the EXE has there, or since the directory did not build with the C of its file
     original/       what the comparison with the original needs, and the objects that have no source
 
 The C of a file with functions from both is written again here (reduced()): the file's own has definitions of the variables that the
-assembler defines too. Which string of the assembler's is which of the C's is read from the EXE, where the two meet."""
+assembler defines too. The compiler says whether that went well (strange()). A piece that can not be written so, or that does not build (culprits()), goes in as
+assembler alone, and at the last as its object: the step `source` of exe2c.py goes through that, and one piece does not cost the others. Which string of the assembler's is which of the C's is read from the EXE, where the two meet."""
 import base64, hashlib, json, os, re, shutil, struct
 import ctext, exediff, fixups as omffix, objasm, objwrite, ovlflat, relink, wholefile
 
@@ -135,7 +136,7 @@ def aliases(P, m, b, was, named):
             e = d.find(b'\0', a) + 1 or len(d); t = d[a:e]
             if len(t) > 1: at = dict(text=t.hex(), nth=len([1 for z in re.finditer(re.escape(t), d[:a])]), **{'in': 0})
         if at is None and L: at = {'name': L[-1][1], 'in': a - L[-1][0], 'static': L[-1][1] not in q}
-        if at is None: raise Unmet(f'{m.name}: nothing says what {n} is')
+        if at is None: raise Unmet(f'nothing says what {n} is, which another piece uses')
         out[n] = at
     return out
 
@@ -160,7 +161,8 @@ What is what
 
   C          the whole file is the C. Change what you want.
   C and asm  the .C has the functions named below; the .ASM has the others, and all the variables of the file.
-  asm        there is no C that gives the same program. The .ASM can be changed as well.
+  asm        there is no C that gives the same program, or what is said beside it. The .ASM can be changed as well.
+  object     its source did not build here: it is in other/, to read, and the build takes the object in original/.
 {short}
 A function that is only in the assembler has often C all the same, in other/: it was found by the same search, and
 the compiler makes something a little different of it. It is good to read. To use it, look for its line in parts.toml, or
@@ -222,10 +224,63 @@ def readable(t, far, comp):
     return t
 
 
-def write(s, c, rows, P, files, d, yo):
-    """the directory d. c, rows: relink.link's, of the link in link/all; yo: exe2c's overlaid()"""
-    all_ = os.path.join(s.out, 'link', 'all'); mods = {m.name: m for m in P.mods}; comp = s.compiler(); fact = dict(files={}, aliases={}, publics={}, near={}, strings={}, numbers=[], ask=[]); parts = []; table = []
-    A = json.load(open(os.path.join(s.out, 'asm', 'assembler.json'))) if os.path.exists(os.path.join(s.out, 'asm', 'assembler.json')) else {}; far = P.model in 'clh'; read = lambda *p: open(os.path.join(s.out, *p), 'rb').read(); fns = {f['name']: f for f in s.load()}
+def dated(P, b):
+    """the EXE b with the original's day, if it is one with overlays: the linker writes the day of the link into it"""
+    if not P.flat or not ovlflat.rows_at(b): return b
+    a, w = ovlflat.stamp(b)[0] + 12, P.cfg.whole; k = ovlflat.stamp(w)[0] + 12; return b[:a] + w[k:k + 4] + b[a + 4:]
+
+
+def linked(P, base):
+    """the EXE of the link in base/link/all"""
+    d = os.path.join(base, 'link', 'all', 'run'); return dated(P, open(next(os.path.join(d, f) for f in sorted(os.listdir(d)) if f.endswith('.EXE')), 'rb').read())
+
+
+def gives(P, new, want, equal):
+    """did the build of the directory give the original, or, where the link does not (not `equal`), the link's EXE `want`"""
+    d = os.path.join(new, 'build'); b = open(next(os.path.join(d, f) for f in sorted(os.listdir(d)) if f.upper().endswith('.EXE')), 'rb').read()
+    return b == (P.cfg.whole if P.flat else P.cfg.exe) if equal else dated(P, b) == want
+
+
+def culprits(new, base, rows, said):
+    """{piece: why} of the pieces of the directory `new` for which its build did not give the link in `base`; said: the lines that the build wrote. The names of files in them say it when the
+    compiler or the assembler stopped. When all the objects are there, they do: each is compared with the link's"""
+    has = {r[0]: open(os.path.join(base, 'link', 'all', r[0] + '.OBJ'), 'rb').read() for r in rows if r[0] != 'NAMES'}; d = os.path.join(new, 'build', 'link'); out = {}
+    if not os.path.exists(os.path.join(d, 'LINK.RSP')):
+        for l in said:
+            m = re.search(r'\b([^\s/:.]{1,8})\.(?:C|ASM)\b', l)
+            if m and m[1] in has: out.setdefault(m[1], l.strip())
+        return out
+    now = {n: open(os.path.join(d, n + '.OBJ'), 'rb').read() for n in has}; O = {n: (omffix.fixups(has[n]), omffix.fixups(now[n])) for n in has}; near = json.load(open(os.path.join(new, 'original', 'facts.json')))['near']; give = {}
+    for n, (_, o) in O.items():
+        for x in o['pubs']: give.setdefault(x, []).append(n)
+    want = {o['ext'][f['target'][1]] for _, o in O.values() for f in o['fixups'] if f['target'][0] == 2}; short = lambda L: ', '.join(cname(x) for x in sorted(L)[:4])
+    for n, (a, b) in O.items():
+        gone = {x for x in a['pubs'] if x not in b['pubs'] and x in want and x not in give}; twice = {x for x in b['pubs'] if x not in a['pubs'] and len(give[x]) > 1}
+        if gone or twice: out[n] = f'built here, it does not give {short(gone)}, which another piece uses' if gone else f'built here, it defines {short(twice)}, which another piece has'
+    if out: return out
+    for n in has:
+        try: x, y = ({**objasm.effect(b, set(near.get(n, ()))), 'publics': {}, 'groups': []} for b in (has[n], now[n])); no = objasm.unlike(x, y)
+        except objasm.Unwritten as z: no = str(z)
+        if no: out[n] = f'built here, its object is not the one that was linked: {no}'
+    return out
+
+
+def alone(t, name):
+    """the C of a function that is to stand beside an assembler: the empty functions in it, which only say how another is called, are marked as such"""
+    out = []; L = ctext.items(t); k = 0
+    while k < len(L):
+        i = L[k]; k += 1; empty = i.kind == 'function' and not same(i.name, cname(name)) and re.fullmatch(r'\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}', i.text[i.body:], re.S)
+        if not empty: out.append(i.text); continue
+        out.append(' '.join(i.head().split()) + f' {{ }}      {MARK}\n')
+        if k < len(L) and L[k].kind == 'line': out.append(L[k].text.partition('\n')[2]); k += 1
+    return ''.join(out)
+
+
+def write(s, c, rows, P, files, d, yo, base=None, apart={}, objects={}):
+    """the directory d. c, rows: relink.link's, of the link in link/all; yo: exe2c's overlaid(). base: where `asm` and `link` are, if it is not the output's own; apart: {piece: why} of those that
+    are in assembler alone, though some of the C or all of it is right; objects: the same of those that are given as their object, with the source in other/ to read"""
+    base = base or s.out; all_ = os.path.join(base, 'link', 'all'); mods = {m.name: m for m in P.mods}; comp = s.compiler(); fact = dict(files={}, aliases={}, publics={}, near={}, strings={}, numbers=[], ask=[]); parts = []; table = []
+    A = json.load(open(os.path.join(base, 'asm', 'assembler.json'))) if os.path.exists(os.path.join(base, 'asm', 'assembler.json')) else {}; far = P.model in 'clh'; read = lambda *p: open(os.path.join(base if p[0] == 'asm' else s.out, *p), 'rb').read(); fns = {f['name']: f for f in s.load()}
     new = d + '.new'; shutil.rmtree(new, ignore_errors=True); os.makedirs(os.path.join(new, 'original')); names = s.renamed(); given = P.given
     def put(n, b): p = os.path.join(new, n); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b); fact['files'][n] = sha(b)
     notc = lambda m, took: [fns[f.name] for f in m.fns if f.name not in took]
@@ -238,15 +293,21 @@ def write(s, c, rows, P, files, d, yo):
             if not os.path.exists(p): continue
             t = open(p, encoding='latin1').read(); t = re.sub(r'\A(/\* [^\n]*\*/\n)+', '', t); t = re.sub(r"\n/\* the file's data between.*\Z", '\n', t, flags=re.S)
             for a, b in names.items(): t = re.sub(rf'\b{re.escape(a[1:])}\b', b[1:], t)
-            if P.far_code: t = re.sub(r'^([^\n{};/#]*?\b(\w+)\s*\([^{};]*\))\s*\{\s*(?:/\*.*?\*/\s*)?(?:return[^;{}]*;\s*)?\}[^\n]*$', lambda x: x[0] if x[2] == f['name'].lstrip('_') else f'{x[1]} {{ }}      {MARK}', t, flags=re.M)
-            why = 'matches alone, and not in its file' if f.get('match') else 'exact for the decompiler, and not for the EXE' if f['verdict'] == 'EXACT' else (f"{f['score']} of its {f['end'] - f['start']} bytes come out different" if f['score'] else 'not the same')
+            if P.far_code: t = alone(t, f['name'])
+            why = 'right, but not in the file as it was built' if m.name in apart and f.get('match') else 'matches alone, and not in its file' if f.get('match') else 'exact for the decompiler, and not for the EXE' if f['verdict'] == 'EXACT' else (f"{f['score']} of its {f['end'] - f['start']} bytes come out different" if f['score'] else 'not the same')
             n = f"other/{f['stem']}.C"; put(n, f"/* {f['name'].lstrip('_')}, of {m.name}: {why}. The program has the assembler's, in {m.name}.ASM */\n{t}".encode('latin1')); out.append((n, f['name'].lstrip('_'), why))
         return out
-    for st, kind, code, data in rows:
+    def piece(st, kind, code, data):
+        """writes one piece of the link, and its lines in parts.toml and the table"""
         b = open(os.path.join(all_, st + '.OBJ'), 'rb').read(); m = mods.get(st); p = dict(name=st); note = ''
-        if st == 'NAMES': continue
+        if st == 'NAMES': return
         if st in overlaid: p['overlay'] = True
-        if kind == 'C':
+        if st in objects:
+            put(f'original/{st}.OBJ', b); p['object'] = f'original/{st}.OBJ'; note = 'its source did not build here'
+            if os.path.exists(os.path.join(base, 'asm', st + '.ASM')): put(f'other/{st}.ASM', read('asm', st + '.ASM'))
+            if m: other(m, set())
+            table.append((st, 'object', f'{code + data} bytes. Its source, in other/ to read, did not build: {objects[st]}'))
+        elif kind == 'C':
             t = read('files', st + '.C').decode('latin1'); n = len(m.fns); t = re.sub(r'(?m)^/\* (FILE|DATA|WHY) [^\n]*\n', '', t); sw = {**m.sw, 'Yo': st in yo}
             t = re.sub(r'(?m)^/\* FUNCTION _?(\S+) (\d+) [^\n]*\*/$', r'/* \1, \2 bytes */', t); t = readable(t, far, lambda x: comp(st, sw, x)); put(st + '.C', t.lstrip('\n').encode('latin1')); p.update(c=st + '.C', switches=' '.join(s.opts(sw)))
             was = yo.get(st) or read('files', st + '.OBJ'); al = aliases(P, m, b, was, comp(st, sw, re.sub(r'(?m)^static ', '', t)))
@@ -254,23 +315,28 @@ def write(s, c, rows, P, files, d, yo):
             if st in overlaid: have, got = (list(omffix.fixups(x)['pubs']) for x in (was, b)); fact['publics'][st] = [n for n in got if n not in al], [n for n in have if n not in got]
             table.append((st, 'C', f'{n} functions, {code} bytes'))
         elif kind == 'assembled':
-            C = [x[3] for x in A[st]['C']]; own_ = C and os.path.exists(os.path.join(s.out, 'asm', 'own', st + '.ASM')); a = read('asm', *(('own',) if own_ else ()), st + '.ASM')
-            no = os.path.join(s.out, 'asm', 'own', 'not.json')
-            if C and not own_: raise Unmet(f'{st}: there is no source for its functions from both: ' + ((json.load(open(no)).get(st) if os.path.exists(no) else None) or 'run the step `assembler`, and `link` behind it'))
+            C = [x[3] for x in A[st]['C']]; own_ = C and os.path.exists(os.path.join(base, 'asm', 'own', st + '.ASM')); a = read('asm', *(('own',) if own_ else ()), st + '.ASM')
+            if C and not own_: no = os.path.join(base, 'asm', 'own', 'not.json'); raise Unmet((json.load(open(no)).get(st) if os.path.exists(no) else None) or 'the step `assembler` left no source for it')
             put(st + '.ASM', a); p['asm'] = st + '.ASM'; put(f'original/{st}.OBJ', b); fact['near'][st] = sorted(objasm.in_dgroup(P, omffix.fixups(b)) & set(omffix.fixups(b)['ext'][1:]))
             if m: p['near'] = other(m, set(C)); p['switches'] = ' '.join(s.opts({**m.sw, 'Yo': st in overlaid}))
             if own_:
-                put(st + '.C', readable(read('asm', 'own', st + '.C').decode('latin1'), far, lambda x: comp(st, {**m.sw, 'Yo': st in overlaid}, x)).encode('latin1')); p['c'] = [st + '.C']; fact['strings'][st] = json.load(open(os.path.join(s.out, 'asm', 'own', st + '.json')))
+                put(st + '.C', readable(read('asm', 'own', st + '.C').decode('latin1'), far, lambda x: comp(st, {**m.sw, 'Yo': st in overlaid}, x)).encode('latin1')); p['c'] = [st + '.C']; fact['strings'][st] = json.load(open(os.path.join(base, 'asm', 'own', st + '.json')))
                 table.append((st, 'C and asm', f"in C: {' '.join(x.lstrip('_') for x in C)}"))
-            else: table.append((st, 'asm', f'{len(m.fns)} functions, {code} bytes' if m else 'segments of its own' if st == 'SEGMENTS' else f'{code + data} bytes that belong to no C file'))
+            else: table.append((st, 'asm', f'{len(m.fns)} functions, {code} bytes' + (f'. Not with its C, which is in other/ to read: {apart[st]}' if st in apart else '') if m else 'segments of its own' if st == 'SEGMENTS' else f'{code + data} bytes that belong to no C file'))
         else:
             put(f'original/{st}.OBJ', b); p['object'] = f'original/{st}.OBJ'; note = "a copy of the program's own bytes: there is no source" if code + data else 'no code and no data: the linker needs it for its order or its names'
+            if m and st in apart: other(m, set())
             if code + data: table.append((st, 'copy', f'{code + data} bytes. There is no source: ' + (A.get(st, {}).get('why') or 'no assembler was given (EXHUME_TASM)')))
         p['note'] = note; parts.append(p)
+    bad = {}
+    for r in rows:
+        try: piece(*r)
+        except Exception as x: bad[r[0]] = str(x) if isinstance(x, (Unmet, ctext.Unread)) else f'{type(x).__name__}: {x}'
+    if bad: raise Unmet('; '.join(f'{k}: {v}' for k, v in bad.items()), bad)
     q = os.path.join(all_, 'NAMES.OBJ')
     if os.path.exists(q): fact['numbers'], fact['ask'] = named(open(q, 'rb').read())
     whole = P.cfg.whole if P.flat else P.cfg.exe; path = P.cfg.whole_path; exe = (ovlflat.stamp(whole)[1].upper() if P.flat else re.sub(r'[^A-Z0-9_$~-]', '', os.path.basename(path).upper().rsplit('.', 1)[0])[:8] + '.EXE') or 'PROG.EXE'
-    x = exediff.parse(P.cfg.exe) if not P.flat else None; link = open(next(os.path.join(all_, 'run', f) for f in os.listdir(os.path.join(all_, 'run')) if f.endswith('.EXE')), 'rb').read()
+    x = exediff.parse(P.cfg.exe) if not P.flat else None; link = linked(P, base)
     fact.update(name=os.path.basename(path), size=len(whole), sha1=sha(whole), equal=c['equal'], linked=sha(link), header=base64.b64encode(whole[:W(whole, 8) * 16]).decode(), short='' if c['equal'] else f"{sum(c['differ'].values())} bytes of its image differ" + (f", and it has {c['behind']} bytes behind the program that are not linked again" if c['behind'] else ''))
     if P.flat: a = ovlflat.stamp(whole)[0] + 12; fact['day'] = [a, whole[a:a + 4].hex()]
     base = [os.path.basename(p).upper() for p in __import__('linkparts').around(P, ['*'])]; k = base.index('*')

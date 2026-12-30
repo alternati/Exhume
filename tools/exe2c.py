@@ -661,16 +661,22 @@ class Stage:
         """{stem: (TASM's log, its object or None)} of sources {stem: text}"""
         return objasm.assemble(cfg, where, jobs)
 
+    def program(s, cfg, files, d, apart=()):
+        """objasm.program() of this program, into the directory d. apart: the files that are to have none of their functions from C"""
+        P = s.P
+        cfg.asm_jobs = s.workers; exact = {P.fn_named[f.name] for m in P.mods for e in files if e['name'] == m.name for f in m.fns if f.name not in e['wrong']}
+        obj = lambda *n: open(os.path.join(s.out, 'files', *n), 'rb').read(); part = {}
+        for m in P.mods:
+            if m.name in apart: continue
+            fns = [f for f in m.fns if P.fn_named[f.name] in exact]
+            if fns and any(e['name'] == m.name and e['exe'] != 'equal' for e in files) and os.path.exists(os.path.join(s.out, 'files', 'named', m.name + '.OBJ')): part[m.name] = obj(m.name + '.OBJ'), obj('named', m.name + '.OBJ'), fns
+        return objasm.program(P, files, d, s.overlaid(files), exact, lambda where, jobs: s.assemble(cfg, where, jobs), part)
+
     def step_assembler(s):
         s.need(); s.mends(); P = s.P; P.rename(s.renamed()); P.source = None; files = json.load(open(os.path.join(s.out, 'files.json'))); d = os.path.join(s.out, 'asm'); shutil.rmtree(d, ignore_errors=True); t0 = time.time()
         cfg = objasm.assembler(s.r.cfg)
         if not cfg: print('assembler: no TASM.EXE in [toolchain] stage or EXHUME_TASM: what has no right C is copied'); return
-        cfg.asm_jobs = s.workers; exact = {P.fn_named[f.name] for m in P.mods for e in files if e['name'] == m.name for f in m.fns if f.name not in e['wrong']}
-        obj = lambda *n: open(os.path.join(s.out, 'files', *n), 'rb').read(); part = {}
-        for m in P.mods:
-            fns = [f for f in m.fns if P.fn_named[f.name] in exact]
-            if fns and any(e['name'] == m.name and e['exe'] != 'equal' for e in files) and os.path.exists(os.path.join(s.out, 'files', 'named', m.name + '.OBJ')): part[m.name] = obj(m.name + '.OBJ'), obj('named', m.name + '.OBJ'), fns
-        res, errs = objasm.program(P, files, d, s.overlaid(files), exact, lambda where, jobs: s.assemble(cfg, where, jobs), part)
+        res, errs = s.program(cfg, files, d)
         if res is None: print('assembler: nothing to put it in, the link with copies fails: ' + ' / '.join(errs[:3])); return
         n = lambda k: sum(sum(r[k].values()) for r in res.values() if r['linked'])
         print(f"assembler: {len(P.source.objs)} of {len(res)} sources give what the copies say, {n('instructions')} bytes as instructions and {n('data')} in data directives, with room for {sum(hi - lo for r in res.values() if r['linked'] for _, lo, hi, _ in r['C'])} from the C of {sum(len(r['C']) for r in res.values() if r['linked'])} functions; {sum(r['rounds'] for r in res.values())} assemblies, {time.time() - t0:.0f} s")
@@ -791,6 +797,20 @@ class Stage:
     CONTROLS = {'constant': 'a changed constant of the C', 'variables': 'two exchanged variables of the C', 'value': 'a changed initial value of the C', 'instruction': 'a changed instruction of the assembler', 'datum': 'a changed datum of the assembler', 'constant of its C': 'a changed constant in the C of a function that the assembler leaves room for'}
 
     # ---------------------------------------------------------------- the sources, for the user
+    def assembled(s, base): p = os.path.join(base, 'asm', 'assembler.json'); return json.load(open(p)) if os.path.exists(p) else {}
+
+    def apart(s, files, names, base):
+        """the assembler and the link once more, in the directory base, with the files `names` from the assembler alone: (the comparison, the plan, the overlaid files' objects)"""
+        P = s.P; files = [{**e, 'exe': 'differs'} if e['name'] in names else e for e in files]; yo = s.overlaid(files); d = os.path.join(base, 'asm'); shutil.rmtree(base, ignore_errors=True); os.makedirs(base); cfg = objasm.assembler(s.r.cfg); P.source = None
+        with relink.as_it_is(P):
+            if cfg:
+                os.makedirs(d); res, errs = s.program(cfg, files, d, names)
+                if res is None: sys.exit('source: the program does not link: ' + ' / '.join(errs[:3]))
+                srcdir.own(s, P, d)
+            c, rows, _, errs = relink.link(P, files, os.path.join(base, 'link', 'all'), yo)
+        if c is None: sys.exit('source: the program does not link: ' + ' / '.join(errs[:3]))
+        return c, rows, yo
+
     def source_dir(s): return os.path.normpath(os.path.join(s.cfg.root, os.path.expanduser(s.opt.get('source', 'source'))))
 
     def step_source(s):
@@ -802,15 +822,35 @@ class Stage:
             P.rename(s.renamed()); files = json.load(open(os.path.join(s.out, 'files.json'))); P.source = objasm.Assembly.load(P, os.path.join(s.out, 'asm')); yo = s.overlaid(files); c, rows, _, errs = relink.link(P, files, os.path.join(s.out, 'link', 'all'), yo)
             if c is None: sys.exit('source: the program does not link: ' + ' / '.join(errs[:3]))
         if c is None: sys.exit('source: the program did not link, and so there is nothing to build')
-        new, table = srcdir.write(s, c, rows, P, files, d, yo); env = {**os.environ, 'EXHUME_TC': os.path.abspath(s.cfg.home)}
-        # built once as it is, by the command that the user has: only what gives the program again is given to the user
         import subprocess
-        r = subprocess.run(['sh', os.path.join(new, 'build.sh')], capture_output=True, text=True, env=env); ok = r.returncode == 0; said = (r.stdout + r.stderr).strip().split('\n')
-        if not ok: print('\n'.join('  ' + x for x in said[-12:])); sys.exit(f'source: the directory does not build to what the step `link` gives. It is left in {new}, to look at')
+        keep = P.source; first = c, rows, yo; base = s.out; want = srcdir.linked(P, base); apart = {}; objects = {}; env = {**os.environ, 'EXHUME_TC': os.path.abspath(s.cfg.home)}
+        # it is built once as it is, by the command that the user has: only what gives the link's program is given to the user. A piece that does not come to that goes in as assembler
+        # alone, and one that does not even so as its object: every round has one or the other of at least one piece more
+        while True:
+            said = []; no = {}
+            try: new, table = srcdir.write(s, c, rows, P, files, d, yo, base, apart, objects)
+            except srcdir.Unmet as x: no = x.pieces; said = [str(x)]
+            else:
+                r = subprocess.run(['sh', os.path.join(new, 'build.sh')], capture_output=True, text=True, env=env); said = (r.stdout + r.stderr).strip().split('\n')
+                if r.returncode == 0 and srcdir.gives(P, new, want, first[0]['equal']): break
+                # (where nothing says which piece it is, it can be any of those with C and assembler together)
+                no = srcdir.culprits(new, base, rows, said) or {x[0]: 'the directory did not build with it, and nothing says which piece it is' for x in table if x[1] == 'C and asm'}
+            C = {r[0] for r in rows if r[1] == 'C'} | {k for k, u in s.assembled(base).items() if u['C']}; more = {k: v for k, v in no.items() if k not in apart and k in C}; last = {k: v for k, v in no.items() if k not in more and k not in objects}
+            if not more and not last: print('\n'.join('  ' + x for x in said[-12:])); sys.exit(f'source: the directory does not build to what the step `link` gives. It is left in {d}.new, to look at')
+            objects.update(last); apart.update(more)
+            if more:
+                base = os.path.join(s.out, 'apart'); print(f'source: {", ".join(more)}: written once more, in assembler alone')
+                try: c, rows, yo = s.apart(files, apart, base)
+                except SystemExit: shutil.rmtree(d + '.new', ignore_errors=True); raise
+                if srcdir.linked(P, base) != want: sys.exit(f'source: with {", ".join(apart)} in assembler alone the link does not give the same program')
+        P.source = keep; c = first[0]; shutil.rmtree(os.path.join(s.out, 'apart'), ignore_errors=True)
+        for k, x in apart.items():
+            if k not in objects: print(f'source: {k} is in assembler alone, with its C to read in other/: {x}')
+        for k, x in objects.items(): print(f'source: {k} is given as its object, with its source to read in other/: {x}')
         if was == 'ours': shutil.rmtree(d)
         elif os.path.isdir(d): os.rmdir(d)
-        os.makedirs(os.path.dirname(d), exist_ok=True); os.rename(new, d); n = {k: sum(x[1] == k for x in table) for k in ('C', 'C and asm', 'asm', 'copy')}
-        print(f"source: {show}: {n['C']} files in C, {n['C and asm']} in C and assembler, {n['asm']} pieces in assembler" + (f", {n['copy']} copied, with no source" if n['copy'] else '') + f". It was built once, and is {'the original, byte for byte' if c['equal'] else 'what the step `link` gives'}"); print(f'source: README.txt there says what is what. Change it, and build it: sh {os.path.join(show, "build.sh")}')
+        os.makedirs(os.path.dirname(d), exist_ok=True); os.rename(new, d); n = {k: sum(x[1] == k for x in table) for k in ('C', 'C and asm', 'asm', 'copy', 'object')}
+        print(f"source: {show}: {n['C']} files in C, {n['C and asm']} in C and assembler, {n['asm']} pieces in assembler" + (f", {n['copy']} copied, with no source" if n['copy'] else '') + (f", {n['object']} as an object" if n['object'] else '') + f". It was built once, and is {'the original, byte for byte' if c['equal'] else 'what the step `link` gives'}"); print(f'source: README.txt there says what is what. Change it, and build it: sh {os.path.join(show, "build.sh")}')
         s.given = [f'The sources: {show} (README.txt there says what is what)', f'To build them, as they are or changed: sh {os.path.join(show, "build.sh")}', f'The program that they give: {os.path.join(show, "build", next(x for x in sorted(os.listdir(os.path.join(d, "build"))) if x.upper().endswith(".EXE")))}']
 
     # ---------------------------------------------------------------- control

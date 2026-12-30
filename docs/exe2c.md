@@ -101,7 +101,7 @@ source: ../myprog/source: 13 files in C, 0 in C and assembler, 1 pieces in assem
 | `M1234.C` | C. If there is no `M1234.ASM` beside it, the whole file is C |
 | `M1234.ASM` | assembler. If there is a `M1234.C` too, some functions of the file are in C and the others here, with the file's variables |
 | `G1234.ASM`, `SEGMENTS.ASM` | code that no C file had, and segments of their own |
-| `other/F1234.C` | C of a function that is in the assembler, where the compiler makes something a little different of it |
+| `other/F1234.C` | C of a function that is in the assembler, mostly where the compiler makes something a little different of it |
 | `parts.toml` | the list of the files, in the order of the link, with the compiler's switches for each |
 | `build.sh` | builds the program |
 | `original/` | what the build compares with. Leave it as it is |
@@ -198,5 +198,7 @@ One that needs a screen, a mouse or sound runs in DOSBox: copy the new EXE to wh
 | `INCOMPLETE` for a function | the search passed its limit of time (10 minutes a function). The rest is not touched. `--limit 1800` gives it longer |
 | `changed by hand since the steps wrote them` | you changed a file in `build/exe2c`. Copy it to a place of yours, and work in `source`. `--discard` goes on without your change |
 | `source: ... is yours, and is left as it is` | nothing is wrong: see "Your work is not written over" |
+| `source: M1234 is in assembler alone, with its C to read in other/` | the directory did not build with the C of that file; the line ends with why. The program is right all the same, and the other files are as they would be |
+| `source: M1234 is given as its object, with its source to read in other/` | the same, and its assembler did not build either. You can change all but that file |
 
 `exe2c.py --help` has all the options and steps. [examples/bumpy/agentless](../examples/bumpy/agentless/README.md) is a whole example, with a game.

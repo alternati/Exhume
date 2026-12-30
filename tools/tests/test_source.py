@@ -297,6 +297,45 @@ class Visit(unittest.TestCase):
                 for start in T, first:
                     shutil.rmtree(src); shutil.copytree(os.path.join(self.first, 'source'), src); over(toml, start)(); rc, t = build(src); self.assertEqual(rc, 0, t); self.assertTrue(self.exes(src)); spoil(); r = subprocess.run(['sh', os.path.join(src, 'build.sh'), *a], capture_output=True, text=True, env={**os.environ, **more}); self.assertNotEqual(r.returncode, 0, r.stdout); self.assertEqual(self.exes(src), []); self.assertIn('FAILED: there is no EXE', r.stdout); self.assertNotIn('Traceback', r.stdout + r.stderr)
 
+    # a fault in what the step writes: `spoil(new, name, is it the first time)`, for the file with `main`
+    SPOIL = """import srcdir, os
+was = srcdir.write; n = [0]
+def write(s, c, rows, P, files, d, yo, *a, **k):
+    got = was(s, c, rows, P, files, d, yo, *a, **k); n[0] += 1; new = got[0] if isinstance(got, tuple) else got; m = P.mods[%d].name; c, a = (os.path.join(new, m + x) for x in ('.C', '.ASM'))
+    %s
+    return got
+srcdir.write = write
+"""
+    def faulty(self, k, fault):
+        """the step `source` with a fault put into what it writes for the file k: (exit code, what it says, the file's name)"""
+        shutil.rmtree(os.path.join(self.d, 'source')); names = sorted(n[:-2] for n in os.listdir(os.path.join(self.out, 'files')) if n.endswith('.C')); return (*self.exe2c(self.d, 'source', before=self.SPOIL % (k, fault)), names[k])
+
+    def test_one_file_does_not_build(self):
+        """it is given in assembler, with its C to read, and the others as they were"""
+        for fault, why in ('os.path.exists(c) and open(c, "a").write("int x( {\\n")', 'error'), ('os.path.exists(c) and open(c, "a").write("int nobody(void); int (*g_x)(void) = nobody;\\n")', 'its object is not the one'), ('os.path.exists(c) and (t := open(c).read()) and open(c, "w").write(t.replace(", 4)", ", 3)"))', 'its object is not the one'):
+            with self.subTest(why):
+                rc, t, m = self.faulty(0, fault); src = os.path.join(self.d, 'source'); self.assertEqual(rc, 0, t); self.assertRegex(t, rf'(?m)^source: {m} is in assembler alone, with its C to read in other/: .*{why}'); self.assertFalse(os.path.exists(os.path.join(src, m + '.C'))); self.assertTrue(os.path.exists(os.path.join(src, m + '.ASM')))
+                self.assertRegex(self.read('source', 'README.txt'), rf'{m} +asm .*Not with its C'); self.assertTrue([f for f in os.listdir(os.path.join(src, 'other')) if m + ':' in self.read('source', 'other', f).split('\n')[0]]); self.assertTrue([f for f in os.listdir(src) if f.endswith('.C')]); self.assertFalse(os.path.exists(os.path.join(self.out, 'apart')))
+                rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('byte for byte', t); shutil.rmtree(src); shutil.copytree(os.path.join(self.first, 'source'), src)
+
+    def test_nor_its_assembler(self):
+        """then its object is given, and the source to read"""
+        rc, t, m = self.faulty(0, 'os.path.exists(c) and open(c, "a").write("int x( {\\n"); os.path.exists(a) and open(a, "r+").write("  mov [ax],\\n")'); self.assertEqual(rc, 0, t); self.assertRegex(t, rf'(?m)^source: {m} is given as its object, with its source to read in other/: {m}\.ASM'); self.assertTrue(os.path.exists(os.path.join(self.d, 'source', 'other', m + '.ASM'))); rc, t = build(os.path.join(self.d, 'source')); self.assertEqual(rc, 0, t); self.assertIn('byte for byte', t)
+
+    def test_nothing_helps(self):
+        """a directory that does not give the program is not given"""
+        rc, t, m = self.faulty(0, 'p = os.path.join(new, "parts.toml"); t = open(p).read(); open(p, "w").write(t.replace("CS.LIB", "CX.LIB"))'); self.assertNotEqual(rc, 0, t); self.assertIn('does not build to what the step `link` gives', t); self.assertFalse(os.path.exists(os.path.join(self.d, 'source')))
+
+    def test_one_file_of_both(self):
+        """a file with C and assembler, whose C defines a variable of the assembler's: with the check of its object, and, without it, by the build"""
+        p = os.path.join(self.out, 'files.json'); L = json.loads(self.read('build', 'exe2c', 'files.json')); e = L[1]; m = e['name']; e.update(exe='differs', wrong={next(iter(sorted(re.findall(r'/\* FUNCTION (\S+)', self.read('build', 'exe2c', 'files', m + '.C'))))): 'said by the test'})
+        with open(p, 'w') as h: json.dump(L, h)
+        d = os.path.join(self.out, 'files', 'named'); os.makedirs(d, exist_ok=True); shutil.copy(os.path.join(self.out, 'files', m + '.OBJ'), d); src = os.path.join(self.d, 'source')
+        shutil.rmtree(src); rc, t = self.exe2c(self.d, 'assembler', 'link', 'source'); self.assertEqual(rc, 0, t); self.assertIn('1 in C and assembler', t); self.assertTrue(os.path.exists(os.path.join(src, m + '.C')) and os.path.exists(os.path.join(src, m + '.ASM')))
+        for more in '', 'srcdir.strange = lambda *a: ""\n':
+            with self.subTest(more):
+                shutil.rmtree(src); rc, t = self.exe2c(self.d, 'assembler', 'link', 'source', before='import srcdir\nwas = srcdir.reduced\nsrcdir.reduced = lambda *a: was(*a).replace("extern long g_", "long g_", 1).replace("extern int g_", "int g_", 1)\n' + more); self.assertEqual(rc, 0, t); self.assertRegex(t, rf'(?m)^source: {m} is in assembler alone, .*g_'); self.assertFalse(os.path.exists(os.path.join(src, m + '.C'))); rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('byte for byte', t)
+
     def test_control_that_does_not_link(self):
         """a change that the linker refuses shows nothing: it is not mended, nothing of it is left for the next link, and it is not `NOT SEEN`"""
         twice = 'was = relink.faults\ndef faults(P, files):\n    n = [e["name"] for e in files]; t = [open(P.out + "/files/" + x + ".C").read() for x in n]; import re; v = re.search(r"^int (g_\\w+) = 1;", t[1], re.M)[1]\n    yield "value", n[0], t[0].replace(re.search(r"^int (g_\\w+) = 3;", t[0], re.M)[1], v)\n    yield from was(P, files) if again else ()\nrelink.faults = faults\n'
