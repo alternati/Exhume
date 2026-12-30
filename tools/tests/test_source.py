@@ -497,6 +497,24 @@ class Laid(unittest.TestCase):
         self.assertIn(['instruction', 'G0010', 1, True], got)
 
 
+class Planted(unittest.TestCase):
+    def test_huge(self):
+        """a fault that match.py and verify.py do not see, in a huge program: the numbers in its C are counted from the data of the function's file"""
+        import contextlib, exe2c
+        with tempfile.TemporaryDirectory() as d:
+            f = dict(stem='F0010', start=0x10); F = types.SimpleNamespace(name='_f', module=types.SimpleNamespace(name='M0010', sw={}))
+            P = types.SimpleNamespace(mods=[], FAULTS=('seg',), at={0x10: F}, fault=lambda F, k: (b'', 'one'), write_strings=lambda *a: None, huge=True, within=lambda F, x: x + 0x100, c0_data=0x90, bss_end=0x900)
+            def source(e, t, where):
+                p = os.path.join(d, e['stem'] + where.replace('/', '') + '.C')
+                with open(p, 'w') as h: h.write(t)
+                return p
+            s = types.SimpleNamespace(P=P, out=d, opt=dict(switches_budget=1), need=lambda: None, opts=lambda sw: [], source=source, judge=lambda L, d: {q: (True, '') for q in L}); s.numbers = lambda *a: exe2c.Stage.numbers(s, *a)
+            for text, seen in ('int f(void) { return *(int near *)0x20; }', 'the search for numbers'), ('int f(void) { return 1; }', 'none'):
+                s.pool = lambda jobs: {j[0]: dict(verdict='EXACT', text=text) for j in jobs}
+                with contextlib.redirect_stdout(None): exe2c.Stage.faults(s, [f], d)
+                with open(os.path.join(d, 'faults.json')) as h: self.assertEqual(json.load(h)['seg'], {seen: ['F0010']})
+
+
 class Easier(unittest.TestCase):
     """what the user's C has instead of a number, where the object is the same with it"""
     def test_letters(self):

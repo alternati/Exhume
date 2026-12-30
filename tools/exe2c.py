@@ -922,7 +922,7 @@ class Stage:
         # one directory after another: the objects are named by the source's stem
         for k in sorted({k for _, k in files.values()}):
             L = [q for q, x in files.items() if x[1] == k]
-            for q, (ok, why) in s.judge(L, d).items(): seen[files[q]] = why.split(':')[0] + '.py' if not ok else 'the search for numbers' if s.numbers(open(q, encoding='latin1').read(), files[q][0]) and not by[files[q][0]].get('numbers') else 'none'
+            for q, (ok, why) in s.judge(L, d).items(): seen[files[q]] = why.split(':')[0] + '.py' if not ok else 'the search for numbers' if s.numbers(open(q, encoding='latin1').read(), by[files[q][0]]['start']) and not by[files[q][0]].get('numbers') else 'none'
         n = {}
         for (st, k), x in seen.items(): n.setdefault(k, {}).setdefault(x, []).append(st)
         json.dump({k: {x: sorted(v) for x, v in d.items()} for k, d in n.items()}, open(os.path.join(s.out, 'faults.json'), 'w'), indent=1)
