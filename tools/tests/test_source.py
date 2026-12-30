@@ -162,6 +162,11 @@ class Visit(unittest.TestCase):
         rc, t = self.done; self.assertEqual(rc, 0, t); self.assertIn('link: EQUAL', t); self.assertIn('source/build.sh', t); self.assertNotIn('NOT SEEN', t); r = self.read('build', 'exe2c', 'report.md'); self.assertIn('| a changed constant of the C |', r); self.assertFalse(os.path.exists(os.path.join(self.out, 'mended.json')))
         rc, t = build(os.path.join(self.d, 'source')); self.assertEqual(rc, 0, t); self.assertIn('is the original P.EXE, byte for byte', t)
 
+    def test_library_beside_the_decompiler(self):
+        """borland-reborn has both, and nobody has to name the second"""
+        if not os.path.exists(os.path.join(os.environ.get('EXHUME_DECOMPILER', ''), '..', 'port', 'build', 'libtcc101.so')): self.skipTest('the library is not where borland-reborn builds it')
+        was = os.environ.pop('TCC101_LIB', None); self.addCleanup(lambda: was and os.environ.__setitem__('TCC101_LIB', was)); rc, t = self.exe2c(self.d, 'report'); self.assertEqual(rc, 0, t)
+
     def test_edit_of_the_output(self):
         """`link` takes the objects that `files` compiled: an edit there was linked without a word as it had been, and EQUAL"""
         f = next(n for n in os.listdir(os.path.join(self.out, 'files')) if n.endswith('.C') and 'main(' in self.read('build', 'exe2c', 'files', n)); p = os.path.join(self.out, 'files', f); edit(p, (r'\+ g_', '- g_')); mine = open(p).read()

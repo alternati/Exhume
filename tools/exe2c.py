@@ -204,6 +204,9 @@ class Stage:
         s.decompiler = os.path.normpath(os.path.join(root, os.path.expanduser(d)))
         if not os.path.exists(os.path.join(s.decompiler, 'tools', 'decompile.py')): sys.exit(f'exe2c: no tools/decompile.py in {s.decompiler}')
         s.out = s.where(s.cfg)
+        # the decompiler's compiler is built in the same checkout as the decompiler is, borland-reborn's tc101/port, unless the environment says another
+        beside = os.path.join(os.path.dirname(s.decompiler), 'port', 'build', 'libtcc101.so')
+        if not os.environ.get('TCC101_LIB') and os.path.exists(beside): os.environ['TCC101_LIB'] = beside
         s.lib = str(tcc101.default_library()); s.workers = tcc101.default_workers()
         s.P = exeobj.Program(path, s.out, listing, rules); s.r = s.P.r; s.ready = False; s.cfg.c_opts = s.P.cfg.c_opts
         # the C may have the headers that the program had: where they are, for a compile here and for build.py's
