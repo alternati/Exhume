@@ -186,6 +186,8 @@ class Visit(unittest.TestCase):
         for bad, said in ('return 0', rf'{f}:{k + 1}: error: '), ('nowhere(); return 0;', rf'_?nowhere.*{f}|{f}.*_?nowhere'):
             with open(p, 'w') as h: h.write(was.replace('return 0;', bad))
             rc, t = build(src); self.assertNotEqual(rc, 0, t); self.assertRegex(t, said); self.assertEqual([x for x in os.listdir(os.path.join(src, 'build')) if x.upper().endswith('.EXE')], [])
+        with open(p, 'w') as h: h.write(was + '\nchar big[65000u];\n')
+        rc, t = build(src); self.assertNotEqual(rc, 0, t); self.assertEqual(t.count('Group DGROUP exceeds 64K'), 1); self.assertIn('One segment can have 64 KB', t)
         with open(p, 'w') as h: h.write(was)
         rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('byte for byte', t)
 

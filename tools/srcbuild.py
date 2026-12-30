@@ -226,6 +226,8 @@ class Build:
         if errs or not os.path.exists(q):
             of = {p['name'].upper(): ' and '.join([*p['c'], *([p['asm']] if p.get('asm') else [])]) or p.get('object') for p, _ in objs}; out = []
             for e in errs: M = [x for x in re.findall(r'module (\S+)', e) if x.upper() in of]; out.append(f'{" / ".join(of[x.upper()] for x in M)}: {e}' if M else f'the linker: {e}')
+            out = list(dict.fromkeys(out))                       # (it says one thing once for each object)
+            if any('exceeds 64K' in x for x in out): out.append('One segment can have 64 KB: DGROUP is the variables and texts of all the files (_DATA and _BSS), and the stack beside them in the small and medium models; _TEXT is the code of all the files in small and compact, NAME_TEXT that of one in the others')
             raise Bad('\n'.join(out) or 'the linker gave no EXE: ' + ' '.join((log or text).split()[-30:]))
         return s.judge(open(q, 'rb').read())
 
