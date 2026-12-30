@@ -805,6 +805,7 @@ class Stage:
         elif os.path.isdir(d): os.rmdir(d)
         os.makedirs(os.path.dirname(d), exist_ok=True); os.rename(new, d); n = {k: sum(x[1] == k for x in table) for k in ('C', 'C and asm', 'asm', 'copy')}
         print(f"source: {show}: {n['C']} files in C, {n['C and asm']} in C and assembler, {n['asm']} pieces in assembler" + (f", {n['copy']} copied, with no source" if n['copy'] else '') + f". It was built once, and is {'the original, byte for byte' if c['equal'] else 'what the step `link` gives'}"); print(f'source: README.txt there says what is what. Change it, and build it: sh {os.path.join(show, "build.sh")}')
+        s.given = [f'The sources: {show} (README.txt there says what is what)', f'To build them, as they are or changed: sh {os.path.join(show, "build.sh")}', f'The program that they give: {os.path.join(show, "build", next(x for x in sorted(os.listdir(os.path.join(d, "build"))) if x.upper().endswith(".EXE")))}']
 
     # ---------------------------------------------------------------- control
     def step_control(s):
@@ -971,6 +972,7 @@ def main(argv):
             if not said: import traceback; traceback.print_exc()
             print(f'{x}: FAILED: ' + (str(e) if said else f'{type(e).__name__}: {e}'))
             if x == 'objects': break
+    if getattr(S, 'given', None): print('\n' + '\n'.join(S.given))
     if bad: sys.exit(f'exe2c: {" ".join(bad)} did not end as it should: what comes from {"it" if len(bad) == 1 else "them"} is missing or old, and the rest is in {out}')
 
 

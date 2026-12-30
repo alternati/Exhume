@@ -221,10 +221,49 @@ What to know
 '''
 
 
+def letters(t):
+    """the labels of a `switch` over characters, as characters. It is one when all its labels can be, and half of them or more are letters. Codes of keys look
+    like capitals (H, K, M, P are the arrows): a switch with no other letters than those stays as it is"""
+    L = t.split('\n'); label = re.compile(r'( *)case (\d+):'); names = {0: '\\0', 7: '\\a', 8: '\\b', 9: '\\t', 10: '\\n', 13: '\\r', 39: "\\'", 92: '\\\\'}
+    for k, l in enumerate(L):
+        m = re.match(r'( *)(?:\} else )?switch \(.*\{$', l)
+        if not m: continue
+        end = next((j for j in range(k + 1, len(L)) if L[j].startswith(m[1] + '}')), len(L)); at = {j: int(x[2]) for j in range(k + 1, end) for x in [label.match(L[j])] if x and x[1] == m[1]}; v = set(at.values())
+        if any(re.match(rf'{m[1]}case (?!\d+:)', L[j]) for j in range(k + 1, end)) or not all(x in names or 32 <= x < 127 for x in v): continue
+        alpha = {x for x in v if chr(x).isalpha()}
+        if len(alpha) < 2 or 2 * len(alpha) < len(v) or all(59 <= x <= 83 for x in alpha): continue
+        for j, x in at.items(): L[j] = label.sub(lambda q: f"{q[1]}case '{names.get(x) or chr(x)}':", L[j], count=1)
+    return '\n'.join(L)
+
+
+def streams(t, far):
+    """the library's three files by their names, where the C has them as places in the array that they are in. far: far data"""
+    n = 20 if far else 16; name = {0: 'stdin', n: 'stdout', 2 * n: 'stderr'}; to = lambda x: name.get(int(x[1]), x[0])
+    t = re.sub(r'\(char \*\)&\(\*\(\(struct \w+ \*\)_streams\)\) \+ (\d+)(?=[,)])', to, t); t = re.sub(r'&_streams\[(\d+)\](?=[,)])', to, t) if re.search(r'^extern char _streams\[\];', t, re.M) else re.sub(r'&_streams\[([0-2])\](?=[,)])', lambda x: name[int(x[1]) * n], t)
+    t = re.sub(r'(?<![&*.\w])_streams\[([01])\]\.fd\b', lambda x: f'fileno({name[int(x[1]) * n]})', t); return re.sub(r'\(\(struct \w+ \*\)_streams\)->c_([0-9a-fA-F]+)\b', lambda x: f'fileno({name[int(x[1], 16) - 4]})' if int(x[1], 16) - 4 in name else x[0], t)
+
+
+def included(t, far):
+    """streams() for a C that has the array as bytes, and not <stdio.h>"""
+    if not re.search(r'^extern char _streams\[\];\n', t, re.M): return t
+    t = re.sub(r'^extern char _streams\[\];\n', '', streams(t, far), flags=re.M); return t if '<stdio.h>' in t else '#include <stdio.h>\n' + t
+
+
+def readable(t, far, comp):
+    """the C with what is easier to read and is the same to the compiler: each change is kept only if the object is the same with it. comp(text): the object, or None"""
+    content = lambda x: (lambda b: relink.content(b) if b else None)(comp(x)); was = None
+    for f in letters, lambda x: streams(x, far), lambda x: included(x, far):
+        n = f(t)
+        if n == t: continue
+        was = was or content(t)
+        if was and content(n) == was: t = n
+    return t
+
+
 def write(s, c, rows, P, files, d, yo):
     """the directory d. c, rows: relink.link's, of the link in link/all; yo: exe2c's overlaid()"""
     all_ = os.path.join(s.out, 'link', 'all'); mods = {m.name: m for m in P.mods}; comp = s.compiler(); fact = dict(files={}, aliases={}, publics={}, near={}, strings={}, numbers=[], ask=[]); parts = []; table = []
-    A = json.load(open(os.path.join(s.out, 'asm', 'assembler.json'))) if os.path.exists(os.path.join(s.out, 'asm', 'assembler.json')) else {}; read = lambda *p: open(os.path.join(s.out, *p), 'rb').read(); fns = {f['name']: f for f in s.load()}
+    A = json.load(open(os.path.join(s.out, 'asm', 'assembler.json'))) if os.path.exists(os.path.join(s.out, 'asm', 'assembler.json')) else {}; far = P.model in 'clh'; read = lambda *p: open(os.path.join(s.out, *p), 'rb').read(); fns = {f['name']: f for f in s.load()}
     new = d + '.new'; shutil.rmtree(new, ignore_errors=True); os.makedirs(os.path.join(new, 'original')); names = s.renamed(); given = P.given
     def put(n, b): p = os.path.join(new, n); os.makedirs(os.path.dirname(p), exist_ok=True); open(p, 'wb').write(b); fact['files'][n] = sha(b)
     notc = lambda m, took: [fns[f.name] for f in m.fns if f.name not in took]
@@ -247,18 +286,19 @@ def write(s, c, rows, P, files, d, yo):
         if st in overlaid: p['overlay'] = True
         if kind == 'C':
             t = read('files', st + '.C').decode('latin1'); n = len(m.fns); t = re.sub(r'(?m)^/\* (FILE|DATA|WHY) [^\n]*\n', '', t); sw = {**m.sw, 'Yo': st in yo}
-            t = re.sub(r'(?m)^/\* FUNCTION _?(\S+) (\d+) [^\n]*\*/$', r'/* \1, \2 bytes */', t); put(st + '.C', t.lstrip('\n').encode('latin1')); p.update(c=st + '.C', switches=' '.join(s.opts(sw)))
+            t = re.sub(r'(?m)^/\* FUNCTION _?(\S+) (\d+) [^\n]*\*/$', r'/* \1, \2 bytes */', t); t = readable(t, far, lambda x: comp(st, sw, x)); put(st + '.C', t.lstrip('\n').encode('latin1')); p.update(c=st + '.C', switches=' '.join(s.opts(sw)))
             was = yo.get(st) or read('files', st + '.OBJ'); al = aliases(P, m, b, was, comp(st, sw, re.sub(r'(?m)^static ', '', t)))
             if al: fact['aliases'][st] = al
             if st in overlaid: have, got = (list(omffix.fixups(x)['pubs']) for x in (was, b)); fact['publics'][st] = [n for n in got if n not in al], [n for n in have if n not in got]
             table.append((st, 'C', f'{n} functions, {code} bytes'))
         elif kind == 'assembled':
             C = [x[3] for x in A[st]['C']]; own_ = C and os.path.exists(os.path.join(s.out, 'asm', 'own', st + '.ASM')); a = read('asm', *(('own',) if own_ else ()), st + '.ASM')
-            if C and not own_: raise Unmet(f'{st}: there is no source for its functions from both: ' + json.load(open(os.path.join(s.out, 'asm', 'own', 'not.json'))).get(st, 'run the step `assembler`'))
+            no = os.path.join(s.out, 'asm', 'own', 'not.json')
+            if C and not own_: raise Unmet(f'{st}: there is no source for its functions from both: ' + ((json.load(open(no)).get(st) if os.path.exists(no) else None) or 'run the step `assembler`, and `link` behind it'))
             put(st + '.ASM', a); p['asm'] = st + '.ASM'; put(f'original/{st}.OBJ', b); fact['near'][st] = sorted(objasm.in_dgroup(P, omffix.fixups(b)) & set(omffix.fixups(b)['ext'][1:]))
             if m: p['near'] = other(m, set(C)); p['switches'] = ' '.join(s.opts({**m.sw, 'Yo': st in overlaid}))
             if own_:
-                put(st + '.C', read('asm', 'own', st + '.C')); p['c'] = [st + '.C']; fact['strings'][st] = json.load(open(os.path.join(s.out, 'asm', 'own', st + '.json')))
+                put(st + '.C', readable(read('asm', 'own', st + '.C').decode('latin1'), far, lambda x: comp(st, {**m.sw, 'Yo': st in overlaid}, x)).encode('latin1')); p['c'] = [st + '.C']; fact['strings'][st] = json.load(open(os.path.join(s.out, 'asm', 'own', st + '.json')))
                 table.append((st, 'C and asm', f"in C: {' '.join(x.lstrip('_') for x in C)}"))
             else: table.append((st, 'asm', f'{len(m.fns)} functions, {code} bytes' if m else 'segments of its own' if st == 'SEGMENTS' else f'{code + data} bytes that belong to no C file'))
         else:

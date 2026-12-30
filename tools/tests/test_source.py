@@ -206,4 +206,23 @@ class Visit(unittest.TestCase):
         got = [x for k, _, x in relink.faults(types.SimpleNamespace(out=out), [dict(name='M', exe='equal')]) if k == 'variables']; self.assertEqual(got, [t.replace('g_0010 - g_0012', 'g_0012 - g_0010')])
 
 
+class Easier(unittest.TestCase):
+    """what the user's C has instead of a number, where the object is the same with it"""
+    def test_letters(self):
+        import srcdir
+        sw = lambda *v: 'void f(int c)\n{\n    switch (c) {\n' + ''.join(f'    case {x}:\n        g(97);\n' for x in v) + '    default:\n        break;\n    }\n}\n'; got = srcdir.letters(sw(97, 98, 99, 63, 10, 0)); self.assertEqual(re.findall(r'case (.*):', got), ["'a'", "'b'", "'c'", "'?'", "'\\n'", "'\\0'"]); self.assertIn('g(97)', got)
+        # numbers, the arrows of the keyboard, and one label that is no character
+        for v in (1, 2, 3), (48, 49, 50), (72, 75, 77, 80, 13), (97, 98, 300), (97, 1, 2, 3): self.assertEqual(srcdir.letters(sw(*v)), sw(*v))
+
+    def test_streams(self):
+        import srcdir
+        self.assertEqual(srcdir.streams('fprintf((char *)&(*((struct t1 *)_streams)) + 40, "x");', True), 'fprintf(stderr, "x");'); self.assertEqual(srcdir.streams('fputs(s, (char *)&(*((struct t1 *)_streams)) + 32);', False), 'fputs(s, stderr);'); t = 'f((char *)&(*((struct t1 *)_streams)) + 40, 1);'; self.assertEqual(srcdir.streams(t, False), t)
+        self.assertEqual(srcdir.streams('setmode(((struct t1 *)_streams)->c_14, 1); setmode(_streams[0].fd, 1);', False), 'setmode(fileno(stdout), 1); setmode(fileno(stdin), 1);'); self.assertEqual(srcdir.included('extern char _streams[];\nvoid f(void) { fprintf(&_streams[32], "x"); }\n', False), '#include <stdio.h>\nvoid f(void) { fprintf(stderr, "x"); }\n')
+
+    def test_only_if_it_is_the_same(self):
+        import srcdir, relink
+        t = 'switch (c) {\ncase 97:\ncase 98:\n}\n'; was = relink.content; relink.content = lambda b: b; self.addCleanup(setattr, relink, 'content', was)
+        self.assertIn("'a'", srcdir.readable(t, False, lambda x: b'one')); self.assertEqual(srcdir.readable(t, False, lambda x: x.encode()), t); self.assertEqual(srcdir.readable(t, False, lambda x: None), t)
+
+
 if __name__ == '__main__': unittest.main()
