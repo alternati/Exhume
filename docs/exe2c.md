@@ -186,7 +186,7 @@ One that needs a screen, a mouse or sound runs in DOSBox: copy the new EXE to wh
 - Every function. For some no right C is found; they stay in assembler, with the C that came nearest in `other/`.
 - Tell you that a changed program is right. That is for you to try.
 
-**What was tried.** All 21 of those programs, and the game, came back as the same file, with nothing copied. Then functions, texts and arrays were made longer and new ones were added, in eight of the programs, at least one of each model. The changed programs ran in emu2, showed the change, and gave the same results as the originals in the rest of what was run. The changed game was compared byte by byte with the original; it was not played.
+**What was tried.** All 21 of those programs, and the game, came back as the same file, with nothing copied. Then functions, texts and arrays were made longer and new ones were added, in eight of the programs, at least one of each model. The changed programs ran in emu2, showed the change, and gave the same results as the originals in the rest of what was run. The changed game was compared byte by byte with the original; it was not played. Later the step `source` was run on more: 73 programs built from open C sources, and 12 with parts written in assembler by hand. All 85 directories built to the original.
 
 ## If something goes wrong
 
