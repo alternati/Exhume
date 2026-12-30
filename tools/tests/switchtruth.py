@@ -9,7 +9,8 @@ The model goes with the seed: small, medium, compact, large, huge. In a program 
 own; in one of an even seed they are the program's, and a file has another of each now and then. score works on any
 program that has its objects, its P.MAP and a plan.json ({"modules": [[file, switches], ...]}).
 
-For each file and switch: right or wrong, and whether the stage says that the code settles it. A file's switches are those of
+For each file and switch: right or wrong, and whether the stage says that the code settles it. Line numbers are -y in some programs and -v in others, which are the
+same code, and a file that has them and no -O counts as one without: nothing of it is in the code. A file's switches are those of
 the module that has most of its functions; `parted` counts the functions in a module that is mostly another file's. --cost: the
 functions not found are decompiled under their true switches too, and those found so are what the wrong switches cost."""
 import concurrent.futures as cf, json, os, random, re, sys
@@ -17,19 +18,19 @@ from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, os.path.dirname(here)); sys.path.insert(0, here)
 import switchprogs
 
-NAMES = {'N': '-N', 'k': '-k-', 'G': '-G', 'O': '-O', 'Z': '-Z', '1': '-1', 'Y': '-Y'}
-SHARE = {'N': .3, 'k': .45, 'G': .5, 'O': .6, 'Z': .35, '1': .25, 'Y': .3}         # how often a file, or a program, has it
+NAMES = {'N': '-N', 'k': '-k-', 'G': '-G', 'O': '-O', 'Z': '-Z', '1': '-1', 'Y': '-Y', 'y': '-y'}
+SHARE = {'N': .3, 'k': .45, 'G': .5, 'O': .6, 'Z': .35, '1': .25, 'Y': .3, 'y': .45} # how often a file, or a program, has it
 OTHER = .15                                                                        # how often a file has not what its program has
 
 
 def plan(seed):
     """(model, [(file, switches)]) of a seed"""
-    R = random.Random(f'switches {seed}'); model = 'smclh'[seed % 5]; files = ['BASE', *R.sample(sorted(switchprogs.FILES), 9)]
+    R = random.Random(f'switches {seed}'); model = 'smclh'[seed % 5]; ended = sorted(switchprogs.ENDED); files = ['BASE', *R.sample(ended, 3), *R.sample(sorted(set(switchprogs.FILES) - set(ended)), 6)]
     has = [x for x in NAMES if x != 'Y' or model in 'mlh']; base = {x: R.random() < SHARE[x] for x in has}
     # few programs mix processors
     if R.random() < .5: base['1'] = False; has.remove('1')
     def of(): return {x: base.get(x, False) != (R.random() < OTHER) if seed % 2 == 0 else R.random() < SHARE[x] for x in has}
-    return model, [(n, ' '.join(NAMES[x] for x, v in of().items() if v)) for n in ('MAIN', *files)]
+    names = {**NAMES, 'y': '-v' if seed % 3 == 0 else '-y'}; return model, [(n, ' '.join(names[x] for x, v in of().items() if v)) for n in ('MAIN', *files)]
 
 
 def build(d, seed):
@@ -45,7 +46,8 @@ def build(d, seed):
 def seeds(text): return [n for x in text.split(',') for a, _, b in [x.partition('-')] for n in range(int(a), int(b or a) + 1)]
 
 
-def given(opts, x): return NAMES[x] in opts.split() or x == 'Y' and '-Yo' in opts.split()
+def given(opts, x):
+    o = opts.split(); return '-O' in o and ('-y' in o or '-v' in o) if x == 'y' else NAMES[x] in o or x == 'Y' and '-Yo' in o
 
 
 def truth(d):
@@ -79,7 +81,7 @@ def cost(d, out, F, budget=400):
     """[(function, file, its switches in the stage, the true ones)] of those not exact that are so under the true switches"""
     import exe2c, tcc101
     left = [f for f in F if f['file'] and f['verdict'] != 'EXACT']; args = os.environ['EXHUME_DECOMPILER'], str(tcc101.default_library()), _include(out)
-    own = lambda o: sorted(x.replace('-Yo', '-Y') for x in o.split())
+    own = lambda o: sorted(x.replace('-Yo', '-Y').replace('-v', '-y') for x in o.split() if x not in ('-y', '-v') or given(o, 'y'))
     jobs = [(f['start'], os.path.join(out, 'objects', f['module'] + '.OBJ'), f['name'], true(f), budget) for f in left if own(f['opts']) != own(' '.join(true(f)))]
     if not jobs: return []
     exe2c._start(*args); got = {j[0]: exe2c._run(j)[1]['verdict'] for j in jobs}
@@ -121,7 +123,7 @@ def main(a):
             V += v; n += 1; wrong = [(f, x, w, how, m, k) for f, x, w, how, m, k in rows if 'wrong' in how]
             if listed: print(f"{p}: {C['files']['all right']} of {C['files']['all']} files, {C['files']['parted']} functions parted" + ''.join(f'\n    {f} ({k} functions, in {m}): {"" if w else "not "}{NAMES[x]}, {how}' for f, x, w, how, m, k in wrong))
             for f, file, had, right in dearly:
-                k = ' '.join(sorted(set(had.split()) ^ set(right.split()) - {'-Yo'})); lost[k] += 1
+                k = ' '.join(sorted(set(had.split()) ^ set(right.replace('-v', '-y').split()) - {'-Yo'})); lost[k] += 1
                 if listed: print(f'    {f} of {file}: exact under {right}, not under {had}')
     print(f"{n} programs, {total['files']['all']} files, {total['files']['all right']} with all their switches right; {total['files']['parted']} functions with another file's; " + ', '.join(f'{v} {k}' for k, v in V.items()))
     print('switch   said: right  wrong   open: right  wrong')

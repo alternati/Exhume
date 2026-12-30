@@ -1,7 +1,7 @@
 """Invented C files for switchtruth.py. A program is BASE, some of FILES and a main that calls the entry NAME_run of each:
 so any choice of them links. They have what shows a switch and what only seems to: callbacks with parameters they do not
 use, functions with no local and no parameter, empty ones, files of one function, calls with one, two and three words of
-arguments, `switch` with cases far apart, jumps that -O takes out, arguments that are floating."""
+arguments, `switch` with cases far apart, jumps that -O takes out, arguments that are floating, equal ends of code."""
 
 BASE = '''
 int b_count; int b_last; char b_line[40]; unsigned b_seed = 7;
@@ -183,7 +183,55 @@ void d_none(void) { d_n = 0; }
 int d_part(int k) { int t[4]; t[0] = k; t[1] = k + 1; t[2] = t[0] * t[1]; t[3] = b_add(t[2], 1); return t[3] - t[0]; }
 int block_run(void) { d_none(); d_n = d_load(3); return d_part(d_n); }
 ''',
+ # equal ends, which -O joins: with line numbers it does not where a jump with a label in front stands behind one of them
+ 'ENDS': '''
+int j_hits, j_miss, j_total, j_mode;
+void j_score(int a) { if (a > 3) { j_hits++; if (a > 5) b_note(a); } else { j_miss++; b_note(a); } b_last = 0; }
+void j_kind(int k) { switch (k) { case 0: if (j_mode) b_tick(); break; case 1: j_miss = 2; b_tick(); break; case 2: j_mode = 3; if (j_hits) j_total++; break; default: j_mode = 0; j_total++; } j_total += 2; }
+int j_level(int n) { if (n < 0) { j_mode = 1; if (j_hits) j_miss = 7; } else if (n < 9) { j_mode = 2; j_miss = 7; } else j_mode = 3; b_tick(); return j_mode; }
+int j_plain(int n) { return n + j_total; }
+int ends_run(void) { int i; for (i = 0; i < 4; i++) { j_score(i * 2); j_kind(i); } return j_level(b_count) + j_plain(1); }
+''',
+ # the same with locals and parameters, in registers and in the frame, and in loops
+ 'STEPS': '''
+int n_t[8];
+int n_walk(int a, int b) { int i, n = 0; for (i = 0; i < 8; i++) { if (n_t[i] == a) { if (b > 2) n += b; continue; } if (n_t[i] < 0) { n -= a; n += b; continue; } b++; } return n; }
+int n_skip(char *s) { int n = 0; for (;;) { if (*s == 0) break; if (*s == '-') { if (n > 0) n--; } else if (*s != ' ') { n = n * 2; n--; } s++; } return n; }
+void n_fill(int k) { int i, j; for (i = 0; i < 8; i++) { if (i & 1) { j = i + k; if (j > 4) b_note(j); } else { j = i - k; b_note(j); } n_t[i] = j; } }
+int n_last(int a) { int i; for (i = 7; i >= 0; i--) if (n_t[i] == a) return i; return -1; }
+int steps_run(void) { n_fill(3); return n_walk(3, 2) + n_skip("a -b") + n_last(-3); }
+''',
+ # equal ends that are joined with line numbers too: of returns, and where nothing parts the end from its jump
+ 'BACKS': '''
+int y_state, y_sum;
+int y_open(int a) { if (a < 0) { b_note(1); return 0; } if (a > 90) { b_note(2); return 0; } y_state = a; return 1; }
+int y_pick(int a, int b) { if (a == 1) return b_add(b, 1); if (a == 2) return b_add(b, 2); return b_add(b, 9); }
+void y_step(int a) { if (a) { y_state = 4; b_tick(); y_sum++; } else { b_note(5); y_sum++; } b_last = 1; }
+int backs_run(void) { y_step(b_last); return y_open(b_count) + y_pick(2, 3) + y_sum; }
+''',
+ # one function whose ends show line numbers, among some that have none
+ 'PORT': '''
+int u_in, u_out, u_err; char u_buf[16];
+void u_reset(void) { u_in = u_out = 0; u_err = 0; }
+int u_ready(void) { return u_in != u_out; }
+void u_put(int c) { u_buf[u_in & 15] = c; u_in++; }
+int u_get(void) { int c; if (!u_ready()) return -1; c = u_buf[u_out & 15]; u_out++; return c; }
+void u_send(int c, int how) { if (how) { u_put(c); if (c == 10) u_put(13); } else { u_err = 0; u_put(13); } b_tick(); }
+int port_run(void) { u_reset(); u_send(65, b_count); u_send(66, 0); return u_get() + u_get(); }
+''',
+ # ends that are apart without line numbers: two variables in one place, a number written in two ways, the arms of a ?:
+ 'FORMS': '''
+int z_x, z_c; unsigned z_u;
+int z_two(int d) { int r; if (d > 1) { int p[2]; p[0] = d; p[1] = 4; r = p[0] * d; if (r) p[1]++; z_x = p[1]; } else { int q[2]; q[0] = 2; q[1] = d; r = q[0] - d; z_c = q[1]; } return r; }
+void z_sign(int a) { if (a) { z_c = 2; z_u = -1; } else { b_tick(); z_u = 65535U; } z_x = a; }
+void z_arms(int a) { a ? b_note(1) : b_note(2); z_x = a > 2 ? b_mix(a, 1, 2) : b_mix(1, a, 2); }
+int z_scan(char *s) { int k = 0; if (!s) goto bad; while (*s) { if (*s == '#') { k++; } else if (*s == '%') { k += 2; } s++; } return k; bad: z_c = 9; return -1; }
+int forms_run(void) { z_sign(z_x); z_arms(z_c); return z_scan("a#b%") + z_two(3); }
+''',
 }
+
+
+ENDED = ('ENDS', 'STEPS', 'BACKS', 'PORT', 'FORMS')               # those about equal ends: three of them in each program
 
 
 def main(names):

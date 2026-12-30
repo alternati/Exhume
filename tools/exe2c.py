@@ -57,6 +57,7 @@ import concurrent.futures as cf
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 import compiled, config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile, workers, reltable, ovlflat
 from rulebook import N
+from exeobj import setting, switched
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'control', 'report')
 
@@ -269,20 +270,20 @@ class Stage:
 
     def base_opts(s):
         """the project's switches without the ones a module decides"""
-        return re.sub(r'\s*-(N|k|G|O|Z|1|Y)-?(?=\s|$)', '', ' ' + s.cfg.c_opts).split()
+        return re.sub(r'\s*-(N|k|G|O|Z|1|Y|y|v)-?(?=\s|$)', '', ' ' + s.cfg.c_opts).split()
 
     def opts(s, sw):
-        b = s.base_opts(); return b + [t for x, t in (('1', '-1' if '-2' not in b else ''), ('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z'), ('Y', '-Y'), ('Yo', '-Yo')) if t and sw.get(x)]
+        b = s.base_opts(); return b + [t for x, t in (('1', '-1' if '-2' not in b else ''), ('G', '-G'), ('O', '-O'), ('N', '-N'), ('k', '-k-'), ('Z', '-Z'), ('Y', '-Y'), ('Yo', '-Yo'), ('y', '-y')) if t and sw.get(x)]
 
     def firm(s):
         """a function exact under other switches than its file's: is that for want of compiles under the file's? With all
         a function may take it is exact there too, and shows nothing, or it is not, and is of another file (P.firm)"""
         P = s.P; P.firm = set(); done = set()
         while True:
-            P.modules(s.cfg.c_opts); P.write(); c = lambda f: tuple(f.module.sw[x] for x in 'GOZ')
+            P.modules(s.cfg.c_opts); P.write(); c = lambda f: setting(f.module.sw)
             odd = [f for f in P.fns if 0 in P.trial.get(f.start, {}).values() and P.miss(f, c(f)) >= 1 and (f.start, c(f)) not in done]
             if not odd: break
-            jobs = [((f.start, c(f)), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts({**dict(zip('GOZ', c(f))), **P.own_switches(f)}), s.opt['budget']) for f in odd]
+            jobs = [((f.start, c(f)), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts({**switched(c(f)), **P.own_switches(f)}), s.opt['budget']) for f in odd]
             for (a, x), r in s.pool(jobs).items():
                 if r['verdict'] == 'EXACT': P.trial[a][x] = 0; P.firm.discard(a)
                 else: P.firm.add(a)
@@ -299,30 +300,42 @@ class Stage:
         of the others stays"""
         P = s.P; done = set()
         while True:
-            P.modules(s.cfg.c_opts); P.write(); fits = lambda f, c: all(f.sw.get(x) in (None, v) for x, v in zip('GO', c))
-            want = [(f, c) for m in P.mods for f in m.fns if m.leans and f.start in P.trial and 0 not in P.trial[f.start].values() for c in [tuple(m.sw[x] for x in 'GOZ'), *m.leans] if fits(f, c) and (f.start, c) not in done]
+            P.modules(s.cfg.c_opts); P.write(); fits = lambda f, c: all(f.sw.get(x) in (None, v) for x, v in zip('GO', c)) and (f.joins > 1 if len(c) > 3 else not (c[1] and f.joins == 3))
+            want = [(f, c) for m in P.mods for f in m.fns if m.leans and f.start in P.trial and 0 not in P.trial[f.start].values() for c in [setting(m.sw), *m.leans] if fits(f, c) and (f.start, c) not in done]
             if not want: break
-            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts({**dict(zip('GOZ', c)), **P.own_switches(f)}), s.opt['budget']) for f, c in want]
+            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts({**switched(c), **P.own_switches(f)}), s.opt['budget']) for f, c in want]
             for (a, c), r in s.pool(jobs).items():
                 if r['verdict'] == 'EXACT': P.trial[a][c] = 0
             done |= {j[0] for j in jobs}
         if done: print(f"switches: {len({a for a, _ in done})} functions exact under none, between two settings of their file, tried with every compile: {sum(0 in P.trial[a].values() for a in {a for a, _ in done})} exact")
         return len(done)
 
+    def lines(s, tried):
+        """line numbers are a file's by a function that is found with them and not without. The others were tried without, and one with a jump
+        in it can be one that is not found with them: that is against it"""
+        P = s.P; n = 0
+        while True:
+            P.modules(s.cfg.c_opts); P.write(); want = [(f, c) for m in P.mods for c in [setting(m.sw)] if len(c) > 3 for f in m.fns if f.joins and c not in P.trial.get(f.start, {})]
+            if not want: return n
+            n += tried(want)
+
     def step_switches(s):
         s.need(); P = s.P; P.trial = {}; n = 0; t0 = time.time(); of = {int(a, 16): v for a, v in s.opt.get('switches_budget_of', {}).items()}
         if of.keys() - P.at.keys(): sys.exit('exe2c: switches_budget_of: no function begins at ' + ' '.join(f'{a:04X}' for a in sorted(of.keys() - P.at.keys())))
         def tried(want):
-            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts({**dict(zip('GOZ', c)), **P.own_switches(f)}), of.get(f.start, s.opt['switches_budget'])) for f, c in want]
+            jobs = [((f.start, c), os.path.join(s.out, 'objects', f.module.name + '.OBJ'), f.name, s.opts({**switched(c), **P.own_switches(f)}), of.get(f.start, s.opt['switches_budget'])) for f, c in want]
             jobs.sort(key=lambda j: -(P.at[j[0][0]].end - j[0][0]))
             for (a, c), r in s.pool(jobs).items(): P.trial.setdefault(a, {})[c] = 0 if r['verdict'] == 'EXACT' else r['score']
             return len(jobs)
         # -G and -O first; then -Z, under what each file turned out to have
-        if 'trials' in P.rules: n += tried([(f, c + (False,)) for f in P.fns for c in P.settings(f)])
+        if 'trials' in P.rules: n += tried([(f, c) for f in P.fns for c in P.unlined(f)])
+        # and line numbers, for those not found whose code shows ends that -O would have joined
+        lost = lambda f: 0 not in P.trial.get(f.start, {}).values(); n += tried([(f, c) for f in P.fns if lost(f) for c in P.lined(f)])
         # a function exact under none of them may need -Z, and then nothing yet says which -G and -O it has
-        if 'zeta' in P.rules: n += tried([(f, c + (True,)) for f in P.fns if 0 not in P.trial.get(f.start, {}).values() for c in P.settings(f)])
+        if 'zeta' in P.rules: n += tried([(f, c) for f in P.fns if lost(f) for c in [*P.unlined(f, True), *P.lined(f, True)]])
         P.modules(s.cfg.c_opts); P.write()                      # the files just cut have objects of their own
-        n += tried([(f, c) for f in P.fns for c in [(f.module.sw['G'], f.module.sw['O'], True)] if c not in P.trial.get(f.start, {})])
+        n += tried([(f, c) for f in P.fns for c in [setting({**f.module.sw, 'Z': True})] if c not in P.trial.get(f.start, {})])
+        if 'lines' in P.rules: n += s.lines(tried)
         if 'leaning' in P.rules: n += s.leaning()
         if 'firm' in P.rules: n += s.firm()
         json.dump({f'{a:04X}': {''.join('+' if x else '-' for x in c): v for c, v in t.items()} for a, t in sorted(P.trial.items())}, open(os.path.join(s.out, 'trial.json'), 'w'), indent=0)
@@ -356,16 +369,19 @@ class Stage:
     def settle(s, res):
         """a file's switches that its code leaves open: the functions not found are tried under the others that
         fit as well, and the file has those if so more of its functions come back exact, all counted"""
-        job = lambda m, f, c: ((f.start, c), os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, s.opts({**m.sw, **dict(zip('GOZ', c))}), s.opt['budget'])
+        job = lambda m, f, c: ((f.start, c), os.path.join(s.out, 'objects', m.name + '.OBJ'), f.name, s.opts({**m.sw, **switched(c)}), s.opt['budget'])
         exact = lambda r: r['verdict'] == 'EXACT'; t0 = time.time(); M = [m for m in s.P.mods if m.ties]
-        got = s.pool([job(m, f, c) for m in M for f in m.fns if not exact(res[f.start]) for c in m.ties]); want = []
+        # (with line numbers in place of none, or the other way, only a function with ends that they can change is another)
+        alike = lambda m, f, c: c[:3] == setting(m.sw)[:3] and f.joins < 2
+        got = s.pool([job(m, f, c) for m in M for f in m.fns if not exact(res[f.start]) for c in m.ties if not alike(m, f, c)]); want = []
         for m in M:
             n, c = max(((sum(exact(got[f.start, c]) for f in m.fns if (f.start, c) in got), c) for c in m.ties), key=lambda x: (x[0], -m.ties.index(x[1])))
             if n: want.append((m, c))
         got.update(s.pool([job(m, f, c) for m, c in want for f in m.fns if exact(res[f.start])])); done = {}
+        got.update(s.pool([job(m, f, c) for m, c in want for f in m.fns if (f.start, c) not in got]))
         for m, c in want:
             if sum(exact(got[f.start, c]) for f in m.fns) <= sum(exact(res[f.start]) for f in m.fns): continue
-            m.sw.update(zip('GOZ', c)); done[f'{m.start:04X}'] = ''.join('+' if x else '-' for x in c); res.update({f.start: got[f.start, c] for f in m.fns})
+            m.sw.update(switched(c)); done[f'{m.start:04X}'] = ''.join('+' if x else '-' for x in c); res.update({f.start: got[f.start, c] for f in m.fns})
         json.dump(done, open(os.path.join(s.out, 'settled.json'), 'w')); s.P.write()
         print(f'settle: {len(got)} trials, {time.time() - t0:.0f} s; {len(done)} files with other switches' + ''.join(f' {k} {v}' for k, v in done.items()))
 
@@ -388,7 +404,7 @@ class Stage:
         """what settle() found in an earlier run"""
         t = os.path.join(s.out, 'settled.json'); d = json.load(open(t)) if os.path.exists(t) and 'settle' in s.P.rules else {}
         for m in s.P.mods:
-            if f'{m.start:04X}' in d: m.sw.update(zip('GOZ', (x == '+' for x in d[f'{m.start:04X}'])))
+            if f'{m.start:04X}' in d: m.sw.update(switched([x == '+' for x in d[f'{m.start:04X}']]))
 
     def source(s, e, text, src='src'):
         """one function as a source of its own. The bodies the decompiler stands in for functions of the

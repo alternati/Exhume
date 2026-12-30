@@ -52,6 +52,7 @@ MORE = {
     'sign1': '-1 of each file, by the instructions of the 80186 that the compiler writes; no -1, by `mov sp,bp` where LEAVE would be',
     'signY': '-Y, by the frame of a near function, or in an overlaid file; no -Y, by CS where a file\'s code takes the segment of its own, a far function without a frame, or ENTER',
     'signO': 'no -O, by a jump to the next instruction or code nothing reaches, but for the exit code and a jump the source could write itself',
+    'lines': 'line numbers (-y, or -v) of a file under -O, which keep some equal ends of code from being joined: by a function that is found with them and not without, tried where its code has two such ends apart, or by ends that nothing else explains (joins.py)',
     'leaning': 'a function exact under no setting in the trial, whose score alone is between two settings of its file, is tried under both with every compile (exe2c.leaning)',
     'trials': '-G and -O, by the setting under which the decompiler finds a function',
     # file limits

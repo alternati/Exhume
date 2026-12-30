@@ -56,7 +56,7 @@ from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 import functools
 import ovlflat
-import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook, compiled, reltable
+import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook, compiled, joins, reltable
 from rulebook import N
 from farcode import FarCode
 from hugedata import HugeData
@@ -68,11 +68,16 @@ from iced_x86 import CpuidFeature, Decoder, Code, FlowControl, Mnemonic as M, Op
 FC = FlowControl
 BRANCH = (FC.CONDITIONAL_BRANCH, FC.UNCONDITIONAL_BRANCH)
 IMM16 = (OpKind.IMMEDIATE16,)
-SWITCHES = ('N', 'k', 'G', 'O', 'Z', '1', 'Y')     # -N; k: -k-; the rest as they are written. 1 and Y only where the code shows them
+SWITCHES = ('N', 'k', 'G', 'O', 'Z', '1', 'Y', 'y')     # -N; k: -k-; the rest as they are written. 1, Y and y only where the code shows them
 RULES = ('float', 'constants', 'odd', 'pool', 'gaps', 'use', 'headers', 'data', 'pairs', 'records', 'lonely', 'flow', 'words', 'zeta', 'before', 'letters', 'empty', 'proof', 'cases', 'stack', 'cuts', 'pads', 'joined', 'sides', 'after', 'parts', 'places', 'bare', 'dxbx', 'settle', 'tail', 'listed', 'unused', 'blocks', 'emulator', 'inside', 'called', 'held', 'firm', 'agree', 'argv', 'relocs', 'between', *rulebook.MORE)
 
 
 def w16(b, a): return struct.unpack_from('<H', b, a)[0]
+
+
+# a setting that is tried: (-G, -O, -Z), and a fourth, True, with line numbers (-y), which show only with -O (joins.py)
+def setting(sw): return (sw['G'], sw['O'], sw['Z']) + (True,) * bool(sw['O'] and sw.get('y'))
+def switched(c): return {**dict(zip('GOZ', c)), 'y': len(c) > 3}
 
 
 class Ref:
@@ -86,11 +91,11 @@ class Ref:
 
 
 class Function:
-    __slots__ = ('start', 'end', 'name', 'fn', 'note', 'framed', 'code', 'code_end', 'pascal', 'sw', 'signs', 'hint', 'module')
+    __slots__ = ('start', 'end', 'name', 'fn', 'note', 'framed', 'code', 'code_end', 'pascal', 'sw', 'signs', 'hint', 'module', 'joins')
 
     def __init__(s, start, end, fn, note, framed):
         s.start, s.end, s.fn, s.note, s.framed = start, end, fn, note, framed
-        s.code, s.code_end, s.pascal, s.sw, s.signs, s.hint, s.module, s.name = [], end, 0, {}, {}, {}, None, None
+        s.code, s.code_end, s.pascal, s.sw, s.signs, s.hint, s.module, s.name, s.joins = [], end, 0, {}, {}, {}, None, None, 0
 
 
 class Module:
@@ -1338,6 +1343,7 @@ class Program(FarCode, HugeData, HandCode):
                of three (codepass.c:301-328, frame.c:183, 241)      (frame.c:241); a number pushed from AX
         -Y     `inc bp` in front of a near function's frame         a near function's frame without it, a far function
                (frame.c:136); an overlaid file has it, or -Yo       without a frame, ENTER, the file's own code by CS
+        -y     with -O, some equal ends left apart (f.joins is 3)    none                                                 others (f.joins is 2)
 
         s.unused: the functions whose frame nothing uses. Under -k- each has a parameter that it does not use"""
         given, called = s.given_to() if 'bare' in s.rules else (set(), set()); s.unused = set(); overlaid = {v[1] for v in s.flat['overlays']} if getattr(s, 'flat', None) else ()
@@ -1400,6 +1406,9 @@ class Program(FarCode, HugeData, HandCode):
                 elif x == 'O': f.sw[x] = False                  # one is enough: -O leaves none
                 elif x in 'GY1': f.sw[x] = True                # a register that was saved can be popped into CX behind a call; what gives these is written by nothing else
 
+            # line numbers: with -O off nothing is joined, and there is nothing to see
+            f.joins = joins.state(I, s.near, f.sw.get('G'), [t for L in f.fn.tables.values() for t in L] if f.fn else ()) if 'lines' in s.rules and f.sw.get('O') is not False else 0
+
     # ================================================================ modules
     def limits(s, allowed=None):
         """[(first function, last function + 1)]: each of these runs of function numbers holds the
@@ -1434,15 +1443,25 @@ class Program(FarCode, HugeData, HandCode):
         g, o = f.sw.get('G'), f.sw.get('O')
         return [(G, O) for G in (True, False) if g in (None, G) for O in (True, False) if o in (None, O)]
 
+    def lined(s, f, z=False):
+        """those with line numbers, where its code shows that they can matter"""
+        return [(G, O, z, True) for G, O in s.settings(f) if O] if f.joins > 1 else []
+
+    def unlined(s, f, z=False):
+        """those without: with -O not where its code excludes that"""
+        return [(G, O, z) for G, O in s.settings(f) if not (O and f.joins == 3)]
+
     def miss(s, f, c, near=True):
-        """what is against function f being compiled with (-G, -O, -Z) = c. near: how far a function exact under no setting
+        """what is against function f being compiled with (-G, -O, -Z) = c, or with those and line numbers. near: how far a function exact under no setting
         was from being so counts too"""
-        g, o, z = c; n = 0.0
+        g, o, z = c[:3]; y = c[3:]; n = 0.0
         if f.sw.get('G') not in (None, g): n += N['w_seen']
         if f.sw.get('O') not in (None, o): n += N['w_seen']
+        if o and not y and f.joins == 3: n += N['w_seen']
         t = s.trial.get(f.start)
         if t and any(v is not None for v in t.values()):
-            v = t.get(c, t.get((g, o, not z), 'not tried')); best = min(x for x in t.values() if x is not None)
+            # (one not tried with line numbers, or without, is taken for the same: exe2c.lines looks at those that can matter)
+            other = () if y else (True,) * o; v = next((t[k] for k in (c, (g, o, not z, *y), (g, o, z, *other), (g, o, not z, *other)) if k in t), 'not tried'); best = min(x for x in t.values() if x is not None)
             # exact under another setting and not under this is a proof: worth one more file, but not two
             # (one function alone in the middle of its file would need a cut on each side), unless the other
             # setting was tried with every compile a function may take (s.firm)
@@ -1460,8 +1479,9 @@ class Program(FarCode, HugeData, HandCode):
         cross = [0] * (n + 1)
         for u in users.values():
             for c in range(min(u) + 1, max(u) + 1) if 'crossing' in s.rules else (): cross[c] += 1
-        want = tuple(('-' + x) in default.split() for x in 'GOZ'); C = [(g, o, z) for g in (True, False) for o in (True, False) for z in (True, False)]
-        C.sort(key=lambda c: sum(a != b for a, b in zip(c, want)))
+        want = tuple(('-' + x) in default.split() for x in 'GOZ'); lines = bool({'-y', '-v'} & set(default.split())); C = [(g, o, z) for g in (True, False) for o in (True, False) for z in (True, False)]
+        if 'lines' in s.rules: C += [(*c, True) for c in C if c[1]]
+        C.sort(key=lambda c: (sum(a != b for a, b in zip(c, want)) + (c[1] and (len(c) > 3) != lines)))
         pre = [[0.0] for _ in C]
         for f in F:
             for p, c in zip(pre, C): p.append(p[-1] + s.miss(f, c))
@@ -1488,15 +1508,18 @@ class Program(FarCode, HugeData, HandCode):
         for k, a in enumerate(cuts):
             b = cuts[k + 1] if k + 1 < len(cuts) else n; m = Module(F[a:b]); s.mods.append(m)
             vs = [p[b] - p[a] for p in pre]; low = min(vs); ties = [c for c, v in zip(C, vs) if v == low]; c = ties[0]
-            m.sw = dict(zip('GOZ', c)); m.ties = ties[1:]
+            # (with line numbers or without is asked beside the one setting that the file has)
+            alone = lambda k: len(k) == len(c) or k[:3] == c[:3]; m.sw = switched(c); m.ties = [k for k in ties[1:] if alone(k)]
             # the settings of -G and -O that only the scores of functions never exact are against
-            hold = {k: sum(s.miss(f, k, False) for f in m.fns) for k in C}; m.leans = [k for k, v in zip(C, vs) if k[2] == c[2] and v > low and hold[k] <= hold[c]]
+            hold = {k: sum(s.miss(f, k, False) for f in m.fns) for k in C}; m.leans = [k for k, v in zip(C, vs) if k[2] == c[2] and alone(k) and v > low and hold[k] <= hold[c]]
             # settled only by a function whose code excludes the other setting, or that comes back exact
             # under one and not the other: a function that is never exact only leans to a setting. That
             # a file has no -Z is never settled: what needs it shows it, but the decompiler can miss
             # under -Z a function that it finds without
             hard = lambda k: sum(s.miss(f, k) >= 1 for f in m.fns); h = [hard(k) for k in C]; mine = hard(c)
             m.open = [x for q, x in enumerate('GOZ') if x == 'Z' and not c[q] or any(k[q] != c[q] and v <= mine for k, v in zip(C, h))]
+            # nor that it has no line numbers
+            if 'lines' in s.rules and (len(c) < 4 or any(len(k) < 4 and v <= mine for k, v in zip(C, h))): m.open.append('y')
             m.against = [f for f in m.fns if s.miss(f, c) >= 1]
             got = [(lo, hi, why) for lo, hi, why in lim if lo <= a <= hi] if a else []
             m.why = ', '.join(sorted({w for _, _, w in got})) or ('the switches that decompile it' if a else 'the first')
@@ -1567,7 +1590,7 @@ class Program(FarCode, HugeData, HandCode):
         if not a: return filecuts.Limit(0, 0, 'the first', True, None)
         got = [l for l in s.shown if l.lo <= a <= l.hi]
         if got: l = min(got, key=lambda l: (l.hi - l.lo, not l.sure)); return l._replace(why=', '.join(sorted({g.why for g in got if g[:2] == l[:2]})), sure=any(g.sure for g in got if g[:2] == l[:2]))
-        c, old = (tuple(x.sw[q] for q in 'GOZ') for x in (m, before)); lo = hi = a
+        c, old = (setting(x.sw) for x in (m, before)); lo = hi = a
         while lo > s.fns.index(before.fns[0]) + 1 and s.miss(F[lo - 1], c) < 1: lo -= 1
         while hi + 1 < len(F) and F[hi] is not m.fns[-1] and s.miss(F[hi], old) < 1: hi += 1
         return filecuts.Limit(lo, hi, m.why, None, None)
@@ -1768,7 +1791,7 @@ class Program(FarCode, HugeData, HandCode):
     def tables(s):
         W = lambda n: open(os.path.join(s.out, n), 'w')
         b = {True: '+', False: '-', None: '?'}
-        sw = lambda d: ' '.join(f'{x}{b[d.get(x)]}' for x in SWITCHES if x not in '1Y' or d.get(x) is not None)
+        sw = lambda d: ' '.join(f'{x}{b[d.get(x)]}' for x in SWITCHES if x not in '1Yy' or (d.get(x) if x == 'y' else d.get(x) is not None))
         with W('modules.tsv') as o:
             o.write('# module\tfirst\tlast\t_DATA\t_BSS\tswitches seen (+ given, - not, ? the code does not say)\tcould begin between\twhy it begins\n')
             for m in s.mods: o.write(f'{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{m.data[0]:04X}-{m.data[1]:04X}\t{m.bss[0]:04X}-{m.bss[1]:04X}\t{sw(m.sw)}\t{m.early[0]:04X}-{m.early[1]:04X}\t{m.why}\n')
@@ -1782,7 +1805,7 @@ class Program(FarCode, HugeData, HandCode):
         with W('data.tsv') as o: filedata.table(s, s.users, o)
         with W('switches.tsv') as o:
             o.write('# module\tfirst\tlast\tfunctions\tswitches\tnot settled by the code\n')
-            for m in s.mods: o.write(f"{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{len(m.fns)}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in 'GONkZ1Y' if m.sw.get(x))}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in m.open)}\n")
+            for m in s.mods: o.write(f"{m.name}\t{m.start:04X}\t{m.end - 1:04X}\t{len(m.fns)}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in 'GONkZ1Yy' if m.sw.get(x))}\t{' '.join('-' + x + ('-' if x == 'k' else '') for x in m.open)}\n")
         with W('functions.tsv') as o:
             o.write('# module\tstart\tend\tname\tswitches seen\tnote\n')
             for f in s.fns: o.write(f'{f.module.name}\t{f.start:04X}\t{f.end:04X}\t{f.name}\t{sw(f.sw)}\t{f.note or ""}\n')
