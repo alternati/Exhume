@@ -571,7 +571,7 @@ class CodeMap:
         """(how many questions, how many of them wrong): the program's own data in DGROUP asked the same, from each place in it up to the next one that the code names, at most so many
         places, evenly; as it is, and with a return put behind it, as if the end of a routine lay there. Nothing there is code: each yes is wrong"""
         P = s.P; V = sorted({v for v in P.count if P.count[v] and P.user_data(v)} | set(P.strings)); org = P.dg; img = s.img; b = s.img = bytearray(img); asked = wrong = 0
-        ask = [(org + v, org + z) for a, z in zip(V, V[1:]) if P.user_data(z - 1) for v in range(a, z - 1)]
+        ask = [(org + v, org + z) for a, z in zip(V, V[1:]) if P.user_data(z - 1) and org + z < len(img) for v in range(a, z - 1)]          # (in huge the last variables can lie behind the image)
         for lo, hi in ask[::max(1, -(-len(ask) // most))]:
             for more in (0, 1):
                 if more and {hi - 1, hi} & P.rel.keys(): continue

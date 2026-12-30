@@ -532,6 +532,11 @@ class Handcode(unittest.TestCase):
         for model in 'ml':
             with self.subTest(model): self.assembled(model, INSIDE)
 
+    def test_behind_the_image(self):
+        """in huge the last file's variables with no value are behind the end of the image: nothing is read there"""
+        self.assembled('h', dict(MAIN=('-G -O', A + 'extern int far more(int); int kept = 3; int main(void) { puts("main"); return more(kept); }\n'), DRV=('asm', DRIVER),
+                                 MORE=('-O', 'int first; int table[40]; int last; int far more(int n) { table[n] = n; first = n; return last + table[3]; }\n')))
+
     def test_table(self):
         """the paragraph that the table of relocations gives a place by is that of its segment; a table that a packer has undone gives others, and is not believed"""
         import exeobj
