@@ -791,7 +791,7 @@ def program(P, files, d, replace, exact, run, C={}):
         got = sources(units, asm); out.update(got)
         for u in units:
             b = got[u.stem][1]; like = P.source.copies[u.stem]; objs.pop(u.stem, None); laid.discard(u.stem)
-            if b and (P.flat or P._table and order(omffix.fixups(b)) != order(omffix.fixups(like))): b = lay(b, like); laid.add(u.stem)
+            if b and (P.flat or P.table.order and order(omffix.fixups(b)) != order(omffix.fixups(like))): b = lay(b, like); laid.add(u.stem)
             if b: objs[u.stem] = b
         again = [u.stem for u in units if u.C and u.stem not in objs]
         if again: write(again, {})

@@ -122,12 +122,12 @@ class Rebuild:
         e = s.cfg.exe; w = lambda i: struct.unpack_from('<H', e, i)[0]
         s.hdr = w(8) * 16
         cblp, cp = w(2), w(4)
-        s.end = (cp - 1) * 512 + cblp if cblp else cp * 512
+        s.end = min((cp - 1) * 512 + cblp if cblp else cp * 512, len(e))          # (DOS loads what there is, whatever the header says)
         s.image = e[s.hdr:s.end]
-        s.rel = {}; s.rel_frames = {}                 # image offset of a relocated word -> its value; -> the paragraph that the table gives it by
+        s.rel = {}                                    # image offset of a relocated word -> its value
         for i in range(w(6)):
             o, sg = struct.unpack_from('<HH', e, w(0x18) + 4 * i)
-            a = sg * 16 + o; s.rel[a] = struct.unpack_from('<H', s.image, a)[0]; s.rel_frames[a] = sg
+            a = sg * 16 + o; s.rel[a] = struct.unpack_from('<H', s.image, a)[0]
         s.dgroup = s.cfg.dgroup_para
         # code segments: the paragraphs below DGROUP that relocations name, and the entry's
         s.paras = sorted({v for v in s.rel.values() if v < s.dgroup} | {w(0x16)})
@@ -791,13 +791,16 @@ def hexv(v):
     return '0' + h if h[0] in 'ABCDEF' else h
 
 
-def restyle_header(tl, orig, dst):
+def restyle_header(tl, orig, dst, table=None):
     """TLINK's EXE with its header laid out as the original's: the relocation table at the
     original's offset, its entries in the original's order and form (sorted by address,
     normalised to offsets 0-F, as UNLZEXE writes them, or as TLINK wrote them), the header as
     many paragraphs as the original's, zero-filled. The relocations must be the same set. Any
     other field that still differs is taken from the original, and said (UNLZEXE's min alloc,
-    computed from a packed header that is not an input, is the case this was written for)."""
+    computed from a packed header that is not an input, is the case this was written for).
+    table: what reltable.py says of the original's. Where it shows that not the linker wrote it, its entries are written as they are there, in
+    the order of the link, sorted, or, when no linker's order is denied for it, in its own. Such an original can have zeros behind the image too, up to a paragraph
+    or a page, and a mark in front of its table: they are written, and said."""
     W = lambda b, i: struct.unpack_from('<H', b, i)[0]
     def rels(b):
         t = W(b, 0x18)
@@ -807,27 +810,32 @@ def restyle_header(tl, orig, dst):
     if sorted(map(lin, ro)) != sorted(map(lin, rt)): raise SystemExit('rebuild: the link\'s relocations differ from the original\'s')
     notes = []
     norm = all(o < 16 for o, sg in ro); srt = [lin(r) for r in ro] == sorted(lin(r) for r in ro)
-    if srt and norm:
+    denied = table.denied if table else set(); same = [lin(r) for r in ro] == [lin(r) for r in rt]
+    if table and not (srt and norm) and (denied and (srt or same or 'order' in denied) or srt and not same and not table.header):
+        new = ro; notes.append('relocations as the EXE has them, which no linker wrote: ' + ('sorted by address' if srt else 'in the order of the link' if same else 'in an order of their own') + (', offsets 0-F' if norm else f', under {len({g for _, g in ro})} paragraphs'))
+    elif srt and norm:
         new = [(x & 15, x >> 4) for x in sorted(map(lin, rt))]; notes.append('relocations sorted by address, offsets 0-F')
     elif [lin(r) for r in ro] == [lin(r) for r in rt]:
         new = rt
     else:
         raise SystemExit('rebuild: the original\'s relocation order is neither TLINK\'s nor sorted')
-    hdr = W(orig, 8) * 16; table = W(orig, 0x18)
-    image = tl[W(tl, 8) * 16:]
+    hdr = W(orig, 8) * 16; at = W(orig, 0x18)
+    image = tl[W(tl, 8) * 16:]; end = min((W(orig, 4) - 1) * 512 + W(orig, 2) if W(orig, 2) else W(orig, 4) * 512, len(orig)); more = end - hdr - len(image)
+    if table and 0 < more <= table.padded: image += bytes(more); notes.append(f'{more} zeros behind the image, which fill it up')
     h = list(struct.unpack('<14H', tl[:28]))
-    h[12] = table; h[4] = hdr // 16
+    h[12] = at; h[4] = hdr // 16
     total = hdr + len(image); h[1] = total & 0x1FF; h[2] = (total + 0x1FF) >> 9
-    head = bytearray(struct.pack('<14H', *h)); head += bytes(table - len(head))
+    head = bytearray(struct.pack('<14H', *h)); head += tl[len(head):at] if at == W(tl, 0x18) else bytes(at - len(head))
     head += b''.join(struct.pack('<HH', o, sg) for o, sg in new); head += bytes(hdr - len(head))
-    if table != W(tl, 0x18): notes.append(f'relocation table at {table:#x}')
+    if at != W(tl, 0x18): notes.append(f'relocation table at {at:#x}')
     names = ['last page', 'pages', 'relocations', 'header paragraphs', 'min alloc', 'max alloc', 'SS', 'SP',
              'checksum', 'IP', 'CS', 'relocation table', 'overlay']
     for k in range(1, 14):
         a, b = W(head, 2 * k), W(orig, 2 * k)
         if a != b:
             struct.pack_into('<H', head, 2 * k, b); notes.append(f'{names[k - 1]} {b:#x} from the original (the link gives {a:#x})')
-    if bytes(head[0x1C:table]) != orig[0x1C:table] or orig[table + 4 * len(new):hdr].strip(b'\0'):
+    if denied and bytes(head[0x1C:at]) != orig[0x1C:at]: head[0x1C:at] = orig[0x1C:at]; notes.append(f'{at - 0x1C} bytes in front of the table from the original')
+    if bytes(head[0x1C:at]) != orig[0x1C:at] or orig[at + 4 * len(new):hdr].strip(b'\0'):
         raise SystemExit('rebuild: the original\'s header has bytes this does not write')
     open(dst, 'wb').write(bytes(head) + image)
     return notes

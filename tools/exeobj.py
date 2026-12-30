@@ -56,7 +56,7 @@ from collections import Counter, defaultdict
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
 import functools
 import ovlflat
-import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook, compiled
+import config, omf, fixups as omffix, rebuild, tcfloat, filecuts, filedata, libplace, rulebook, compiled, reltable
 from rulebook import N
 from farcode import FarCode
 from hugedata import HugeData
@@ -162,14 +162,14 @@ class Program(FarCode, HugeData, HandCode):
         if s.flat: open(s.cfg.exe_path, 'wb').write(s.cfg.exe)
         if s.cfg.dgroup_para is None: s.find_dgroup()
         s.r.write_config(); s.r.exe_facts()
-        s.image = s.r.image; s.dg = s.r.dgroup * 16; s.rel = s.r.rel
+        s.image = s.r.image; s.dg = s.r.dgroup * 16; s.rel = s.r.rel; s.table = reltable.Table(s)
         # the segments a relocation names above _TEXT: _TEXT ends at the first
         s.text_end = s.r.seg_end(0); s.marks = s.find_marks(); s.find_segments(); s.data_segments(); s.restore(); s.map()
         s.base = 0x10000; s.procs = {}
         if s.use_listing:
             import listing
             s.lst = listing.walk(config.Config(s.r.dcfg_path)); s.base = s.lst.base; s.procs = s.lst.procs
-        s.library(); s.headers()
+        s.library(); s.table.ordered(s); s.headers()
 
     def restore(s):
         """the instructions of the 8087 as the compiler wrote them; s.fp {place: name}: their fixups"""
@@ -195,7 +195,7 @@ class Program(FarCode, HugeData, HandCode):
 
     def find_dgroup(s):
         """C0 begins with `mov dx,DGROUP`"""
-        e = s.cfg.exe; hdr = w16(e, 8) * 16; ent = hdr + w16(e, 0x16) * 16 + w16(e, 0x14)
+        e = s.cfg.exe; hdr = w16(e, 8) * 16; ent = hdr + (w16(e, 0x16) * 16 + w16(e, 0x14) & 0xFFFFF)
         if e[ent] != 0xBA: sys.exit('exeobj: the entry is not C0\'s: give [binary] dgroup_para')
         s.cfg.dgroup_para = w16(e, ent + 1); s.cfg.raw.setdefault('binary', {})['dgroup_para'] = s.cfg.dgroup_para; s.cfg.found_dgroup = True
 
@@ -249,6 +249,7 @@ class Program(FarCode, HugeData, HandCode):
         for off, size, what, objb in libplace.gaps(s):
             s.place(off, what, objb)
             if s.far_code and len(s.segments) > 1 and off + size > s.segments[1][0]: s.segments[1] = off + size, s.segments[1][1]
+        if 0 not in s.libmods: sys.exit(f'exeobj: the start-up module is not found whole at the beginning of the image: something names a segment inside it, at {s.r.seg_end(0) >> 4:04X}, or the EXE was changed there')
         s.found_by = {'mapsmall': len(s.libmods)}
         # the variables every module of the C and mathematics libraries defines
         holds = {}; s.manager = set()
@@ -1584,7 +1585,7 @@ class Program(FarCode, HugeData, HandCode):
         the last it has: zeros behind it that nothing refers to are not the file's"""
         if 'parts' not in s.rules or m.row is not None: return 0            # (or the linker's table has said where it ends)
         e = m.data[1]; n = 2
-        if s.huge and e == s.held_data == len(s.image) - s.dg: return 0             # the image ends with the last byte the linker was given
+        if s.huge and e == s.held_data and (s.cut_data is not None or e == len(s.image) - s.dg): return 0             # the image ends with the last byte the linker was given
         if e == s.lib_data and 'paragraph' in s.rules: n = max([2] + [o['align'][k] for _, _, segs, o in s.libmods.values() for k, g in enumerate(o['segs']) if g and g[0] == '_DATA' and g[2] and segs.get('_DATA', (None,))[0] == e])
         return next((k for k in range(n - 1, 0, -1) if e % n == 0 and m.data[0] < e - k and not any(s.ds[e - k:e]) and any(v + q == e - k for d in (s.strings, s.consts) for v, q in d.items())
                      and not any(filecuts.pointed(s, a) for a in range(e - k, e))), 0)
@@ -1712,6 +1713,7 @@ class Program(FarCode, HugeData, HandCode):
         s.summary = dict(functions=len(s.fns), bytes=sum(f.end - f.start for f in s.fns), other_routines=len(s.others), modules=len(s.mods),
                          fixups=s.nfix, variables=len(s.starts), strings=len(s.strings), sure_strings=sure, one_witness=one, library=len(s.libmods), found_by=s.found_by,
                          doubts={f'{k}, taken for a {t}': n for (k, t), n in sorted(c.items())}, listing=s.use_listing)
+        if s.table.unknown(s): s.summary['table'] = s.table.unknown(s)
         json.dump(s.summary, W('summary.json'), indent=1)
 
     def overlays(s):

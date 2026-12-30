@@ -56,7 +56,7 @@ import functools, inspect, json, os, pickle, re, shutil, struct, sys, time
 import concurrent.futures as cf
 from iced_x86 import CpuidFeature
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import compiled, config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile, workers
+import compiled, config, exeobj, fixups, fpu, includes, objwrite, typeflow, objasm, relink, wholefile, workers, reltable
 from rulebook import N
 
 STEPS = ('objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'control', 'report')
@@ -84,9 +84,9 @@ def unfit(e, given=False):
     if len(e) < 0x20 or e[:2] not in (b'MZ', b'ZM'): return 'it is no DOS EXE: it does not begin with MZ'
     w = lambda i: struct.unpack_from('<H', e, i)[0]; by = next((n for n, there in (('LZEXE', e[0x1C:0x20] in (b'LZ09', b'LZ91')), ('PKLITE', b'PKLITE' in e[0x1C:0x60].upper()), ('EXEPACK', b'Packed file is corrupt' in e), ('DIET', b'dlz' in e[:0x100])) if there), None)
     if by: return f'it is packed by {by}, so what is in it is not the program: unpack it first, with a tool that writes the EXE as it was, and give that one'
-    at = w(8) * 16 + w(0x16) * 16 + w(0x14)
+    at = w(8) * 16 + (w(0x16) * 16 + w(0x14) & 0xFFFFF)
     if not given and (at >= len(e) or e[at] != 0xBA): return 'it does not begin with the start-up code of Turbo C++ 1.01 (C0x.OBJ). Either something has packed it, and it has to be unpacked first, or another compiler made it, and then this is not the tool'
-    return None
+    return reltable.unread(e)
 
 
 def unsaid(cfg):
@@ -251,6 +251,7 @@ class Stage:
     def step_objects(s):
         s.P.analyse(); s.cpu(); s.P.write(); s.ready = True; includes.root(s.cfg.home, s.headers)
         c = s.P.summary; print(f"objects: {c['functions']} functions ({c['bytes']} bytes) in {c['modules']} modules, {c['fixups']} fixups, {c['variables']} variables, {c['strings']} strings, {c['sure_strings']} of them sure")
+        for l in c.get('table', ()): print('objects: ' + l)
 
     def need(s):
         """the analysis, for a step run by itself: with the switches an earlier run settled"""
@@ -808,7 +809,7 @@ class Stage:
         if H: L += [f'{len(H)} more functions, {size(H)} bytes, are hand-written and no failure of the C: what shows it is beside each, below.', '']
         if T: L += [f'{len(T)} of the incomplete, {size(T)} bytes, were stopped by the limit of time or by the end of their process: that is a result of this machine and this run, and the others are not.', '']
         L += [f'{sum(bool(f["gotos"]) for f in A)} of the matching functions have a goto.', '', f"Objects: {sm['modules']} modules, {sm['fixups']} fixups, {sm['variables']} variables ({sm['one_witness']} held in one place only, code or data), {sm['strings']} strings, {sm['sure_strings']} of them without a doubt and in the objects' lists."]
-        L += [f'- {k}: {n}' for k, n in sm['doubts'].items()] + ['', '| module | first | last | functions | switches | not settled by the code |', '|---|---|---|---|---|---|']
+        L += [f'- {k}: {n}' for k, n in sm['doubts'].items()] + ['', *([*sm['table'], ''] if 'table' in sm else []), '| module | first | last | functions | switches | not settled by the code |', '|---|---|---|---|---|---|']
         for l in open(os.path.join(s.out, 'switches.tsv')):
             if l[0] != '#': m, a, b, n, o, u = l.rstrip('\n').split('\t'); L.append(f'| {m} | {a} | {b} | {n} | {" ".join(s.base_opts() + o.split())} | {u} |')
         c = os.path.join(s.out, 'link.json'); c = json.load(open(c)) if os.path.exists(c) else {}

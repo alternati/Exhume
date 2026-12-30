@@ -3,7 +3,7 @@ data, no DOS, no assembler (asmgen without --fix only decodes and writes the sou
 
     .venv/bin/python -m unittest discover -s tools/tests -t .
 """
-import os, sys, json, struct, tempfile, subprocess, unittest
+import os, sys, json, struct, tempfile, types, subprocess, unittest
 TOOLS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, TOOLS)
 import rebuild
@@ -146,6 +146,17 @@ class Helpers(unittest.TestCase):
             notes = rebuild.restyle_header(tl, orig, os.path.join(d, 'o.exe'))
             with open(os.path.join(d, 'o.exe'), 'rb') as f: self.assertEqual(f.read(), orig)
         self.assertIn('min alloc 0xd3 from the original (the link gives 0x0)', notes)
+        # zeros behind the image: written only where the header is no linker's, since a link that lacks some of the program's is not equal
+        def again(tl, o, same, denied=(), header=True, padded=0):
+            with tempfile.TemporaryDirectory() as d:
+                rebuild.restyle_header(tl, o, os.path.join(d, 'o.exe'), types.SimpleNamespace(denied=set(denied), header=header, padded=padded))
+                with open(os.path.join(d, 'o.exe'), 'rb') as f: self.assertEqual(f.read() == o, same)
+        more = bytearray(orig + bytes(16)); struct.pack_into('<HH', more, 2, len(more) % 512, (len(more) + 511) // 512); more = bytes(more)
+        again(tl, more, True, header=False, padded=16); again(tl, more, False)
+        # other paragraphs, or another order: only where something shows that no linker wrote them
+        again(tl, exe([(0x2, 3), (0x05, 0)], 0x3E, 5, 0), True, ['frames']); again(tl, exe([(0x2, 3), (0x05, 0)], 0x3E, 5, 0), False)
+        three = exe([(0x22, 1), (0x05, 0), (0x8, 0)], 0x3E, 5, 0); mixed = exe([(0x05, 0), (0x22, 1), (0x8, 0)], 0x3E, 5, 0); again(three, mixed, True, ['frames', 'order'])
+        with self.assertRaises(SystemExit): again(three, mixed, True, ['frames'])
         bad = exe([(0x24, 1), (0x05, 0)], 0x3E, 5, 0)
         with tempfile.TemporaryDirectory() as d, self.assertRaises(SystemExit):
             rebuild.restyle_header(bad, orig, os.path.join(d, 'o.exe'))

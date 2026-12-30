@@ -8,7 +8,8 @@ What the EXE says of them:
   last one with code is a segment of code too, whether something calls it or not (code_segments). Behind the last, one that a far
   pointer names is code when what it points to reads as code to every end (reads_out)
 - the table of relocations says the same of segments that nothing calls: the linker writes each entry with the paragraph of the
-  segment that the word is in (holders). Between two such places, one in each, one segment ends and the next begins
+  segment that the word is in (holders). Between two such places, one in each, one segment ends and the next begins. That is so in
+  the linker's own table, and an unpacker writes another: reltable.py says which it is
 - **that it is no C file's**: a C file's segment is its functions, one behind the other from its first byte to its last. A byte
   that is in none of them was not the compiler's (pieces)
 - **where it begins**: in the sixteen bytes from its paragraph. The first of these that belongs to nothing before it, or, where
@@ -18,7 +19,7 @@ What the EXE says of them:
 
 A hand-written file that no relocated word names, since nothing outside calls it nor takes its segment, and that has none of its own, can not be told from the end
 of the one in front: it is given to the link in that one's segment, at the same place."""
-import bisect, struct
+import struct
 from iced_x86 import Code, Decoder, FlowControl as FC, Mnemonic as M, OpKind, Register as R
 
 W = lambda b, a: struct.unpack_from('<H', b, a)[0]
@@ -27,14 +28,9 @@ W = lambda b, a: struct.unpack_from('<H', b, a)[0]
 class HandCode:
     def holders(s, emulator):
         """{relocated place in the code: the paragraph of the segment that has it}, out of the EXE's table of relocations: the linker writes each
-        with that. {} when some entry denies it, since a table that a packer has undone has other paragraphs: a segment that a
-        relocated word names begins between an entry's paragraph and its place"""
-        if s.flat or 'handmade' not in s.rules: return {}
-        end = min([s.dg] + emulator); out = {a: p for a, p in s.r.rel_frames.items() if a < end}; named = sorted({v for v in s.rel.values() if 0 < v * 16 < end})
-        for a, p in out.items():
-            k = bisect.bisect_left(named, (a - 14) >> 4 if a > 14 else 0)              # (the last named one that must have begun at a)
-            if k and named[k - 1] > p: return {}
-        return out
+        with that. {} when the table is not shown to be the linker's (reltable.py): an unpacker writes other paragraphs"""
+        if s.flat or 'handmade' not in s.rules or not s.table.frames: return {}
+        end = min([s.dg] + emulator); return {a: p for a, p in s.table.rows if a < end}
 
     def code_segments(s, paras, code, called, emulator):
         """the paragraphs among `paras` that are segments of code of the program: `code`, those with a function that is called or has a

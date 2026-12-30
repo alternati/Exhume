@@ -18,7 +18,7 @@ place can be shown and not which file begins there: then it is 'likely', and P.e
 there (exeobj.unplaced)."""
 import math
 from collections import namedtuple
-import exediff, filecuts
+import filecuts
 from rulebook import N
 
 Part = namedtuple('Part', 'lo first last how')
@@ -27,9 +27,9 @@ even = lambda v: v + (v & 1)
 
 def relocated(P):
     """({place of _DATA: (first, last) file that can have it}, [the places in the table's order]) from the EXE's
-    relocations; nothing from a table that is sorted, as an unpacked EXE's"""
-    T = [s * 16 + o for o, s in exediff.parse(P.cfg.exe)['rel']]
-    if 'relocs' not in P.rules or T == sorted(T): return {}, []
+    relocations; nothing from a table whose order is not the linker's, as an unpacked EXE's (reltable.py)"""
+    T = P.table.places
+    if 'relocs' not in P.rules or not P.table.order: return {}, []
     n = len(P.mods); at = lambda a: next((k for k, m in enumerate(P.mods) if m.start <= a < m.end), None); of = [at(a) if a < P.dg else None for a in T]; file = {}; seq = []
     nxt = n; after = [n] * len(T)
     for q in range(len(T) - 1, -1, -1):
@@ -42,7 +42,7 @@ def relocated(P):
         if a < P.dg or not P.c0_data <= v < P.lib_data: continue
         seq.append(v)
         lo = last or 0; file[v] = (lo, max(lo, after[q] - 1))
-    return file, seq
+    return file if P.table.shown else {}, seq
 
 
 def rising(parts, seq):

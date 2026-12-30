@@ -55,6 +55,7 @@ class HugeData:
         """the files' data in the one space: from the end of the library's part of DGROUP to the stack, or to the library's own files behind
         them (MATHH.LIB's modules are huge too: FPERR_DATA). All of it is initialised, but for the zeros a last file can end in, which the
         image does not have: s.held_data is where the image ends"""
+        s.cut_data = None
         if not s.huge: return
         ss = struct.unpack_from('<H', s.cfg.exe, 0x0E)[0] * 16 - s.dg; first = s.dgroup_end(); theirs = [ss]; more = 0
         alone = lambda o: {k for k, g in enumerate(o['segs']) if g and g[1] == 'DATA' and g[0].endswith('_DATA') and g[0] != '_DATA'}
@@ -73,6 +74,8 @@ class HugeData:
         # and the image goes on behind the stack, and the linker's table of segments has the end of the last file's data
         elif getattr(s, 'flat', None) and hi == ss: hi = min(hi, max((e - s.dg for a, e in s.flat['ends'].items() if a in s.data_paras and e - s.dg > lo), default=hi))
         s.stack_at = ss; s.held_data = max(lo, min(hi, len(s.image) - s.dg))
+        # (an unpacker fills the image up with zeros: the last that is seen to be the program's is the one that ends a text)
+        if s.held_data > s.table.length - s.dg + 1: s.cut_data = s.held_data = max(lo, s.table.length - s.dg + 1)
         s.c0_data, s.lib_data, s.data_end = lo, hi, hi; s.bss_start = s.lib_bss = s.bss_end = hi; s.common = (hi, hi)
 
     def data_rows(s, end):
@@ -279,6 +282,7 @@ class HugeData:
             a = max([begin[k], parts[-1].lo] + [even(e) for v, e, x, y in things if y < k and v < begin[k] + 16]); b = max(a, min([begin[k] + 14, hi] + [v & ~1 for v, e, x, y in things if x >= k]))
             how = 'shown' if a == b or a in pool else 'likely' if b < begin[k] + 14 else 'range'; parts.append(filedata.Part(b if how == 'likely' else a, a, a if how == 'shown' else b, how))
         # the image ends with the last byte the linker was given, and the stack begins at the next paragraph: behind it is only what something reaches
+        if s.cut_data is not None: s.held_data = max([s.cut_data] + [min(e, hi) for v, e, _, _ in things if v < s.cut_data])
         if rows: parts = [filedata.Part(m.data[0], *m.data, 'shown') for m in mods]
         elif s.held_data < hi == s.stack_at and hi - s.held_data < 16: hi = s.lib_data = s.data_end = min(hi, max([s.held_data] + [e for v, e, _, _ in things if v < hi])); s.bss_start = s.lib_bss = s.bss_end = hi; s.common = (hi, hi)
         parts.append(filedata.Part(hi, hi, hi, 'shown'))

@@ -17,21 +17,21 @@ far = lambda p: f'_far_{p:04X}'                          # as farcode.py names a
 
 def placed(P, spans):
     """[(segment, place)] of the relocated words of a piece of the EXE in the order of its table; spans: [(segment,
-    from, to)]. None when the table is sorted"""
-    if not hasattr(P, '_table'): order(P, P.mods[0])
-    return [(k, a - lo) for a in P._table for k, lo, hi in spans if lo <= a < hi] or None
+    from, to)]. None when that order says nothing (reltable.py)"""
+    return [(k, a - lo) for a in in_order(P) for k, lo, hi in spans if lo <= a < hi] or None
+
+
+def in_order(P):
+    """the places that the EXE relocates in the order of its table, where the linker wrote that; else none"""
+    return P.table.places if P.table.order else []
 
 
 def order(P, m):
     """[(segment, place)] of module m's relocated words, 1 its code, 2 its _DATA and 4 and 5 its rows (3 and 4 in huge, which has no _BSS), in the order of the EXE's table;
-    None when that is sorted, as in an EXE that was packed: it says nothing then"""
-    if not hasattr(P, '_table'):
-        e = P.cfg.exe; n, at = struct.unpack_from('<H', e, 6)[0], struct.unpack_from('<H', e, 0x18)[0]
-        P._table = [s * 16 + o for o, s in struct.iter_unpack('<HH', e[at:at + 4 * n])]
-        if P._table == sorted(P._table): P._table = []
+    None when that says nothing, as in an EXE that was packed"""
     d = P.dg + m.data[0], P.dg + m.data[1]
     where = {r[0] + 4: (k, 6 * n + 4) for k, (_, L) in enumerate(P.rows.get(m.name, ()), 4 - P.huge) for n, r in enumerate(L)}
-    return [(1, a - m.start) if m.start <= a < m.end else (2, a - d[0]) if d[0] <= a < d[1] else where[a] for a in P._table if m.start <= a < m.end or d[0] <= a < d[1] or a in where] or None
+    return [(1, a - m.start) if m.start <= a < m.end else (2, a - d[0]) if d[0] <= a < d[1] else where[a] for a in in_order(P) if m.start <= a < m.end or d[0] <= a < d[1] or a in where] or None
 
 
 def before_library(P):
@@ -44,8 +44,8 @@ def before_library(P):
 
 def files_before(P, lo, hi):
     """how many files the linker met before the code [lo, hi): the relocations come in the order it met them"""
-    order(P, P.mods[0]); at = {}
-    for k, a in enumerate(P._table):
+    at = {}
+    for k, a in enumerate(in_order(P)):
         x = 'here' if lo <= a < hi else next((m.name for m in P.mods if m.start <= a < m.end), None)
         if x: at.setdefault(x, k)
     return sum(at.get(m.name, 1 << 30) < at['here'] for m in P.mods) if 'here' in at else 0
@@ -116,7 +116,7 @@ def tail(P, wanted):
     k = next(g[2] for g in P.libmods[0][3]['segs'] if g and g[0] == '_STACK'); at = (P.stack_at if P.huge else P.bss_end + 15 & ~15) + k; body = P.image[P.dg + at:]
     # with overlays the image holds the stack, and a module of the library can make it longer (the emulator's): the linker's table has its end
     if getattr(P, 'flat', None) and P.flat['ends'].get(P.flat['stack'], 0) - P.dg > at: at = P.flat['ends'][P.flat['stack']] - P.dg; body = P.image[P.dg + at:]
-    if P.bss_end >= 0x10000 or not body: return None
+    if P.bss_end >= 0x10000 or not body or P.dg + at >= P.table.length and not getattr(P, 'flat', None): return None          # (or no more than an unpacker's zeros)
     fx = {a - P.dg - at: (2, True, (1, 1), (1, 1)) for a, v in P.rel.items() if a >= P.dg + at and v == P.r.dgroup}; b = bytearray(body)
     for a in fx: b[a:a + 2] = b'\0\0'
     return objwrite.write('TAIL', [(2, 'TAIL', 'CONST', bytes(b))], [('DGROUP', [1])], [], [(1, 1, [(n, a[1] - at) for n, a in wanted.items() if a[0] == 'DS' and a[1] >= at])], {1: fx}), len(body)
@@ -171,5 +171,5 @@ def around(P, objs):
 def options(P):
     """the linker's switches: the project's; and /i when the image holds the uninitialised data, as one linked for the
     debugger (/v) does"""
-    o = P.r.link_opts(); whole = len(P.image) > P.dg + P.stack_at if P.huge else len(P.image) >= P.dg + P.bss_end > P.dg + P.bss_start
+    o = P.r.link_opts(); whole = P.table.length > P.dg + P.stack_at if P.huge else P.table.length >= P.dg + P.bss_end > P.dg + P.bss_start
     return o + ' /i' if whole and 'slashi' in P.rules and '/i' not in o.lower() and not P.flat else o       # with /o the block is behind them: they are in the image whatever the switch

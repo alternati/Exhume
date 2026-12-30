@@ -537,14 +537,55 @@ class Handcode(unittest.TestCase):
         self.assembled('h', dict(MAIN=('-G -O', A + 'extern int far more(int); int kept = 3; int main(void) { puts("main"); return more(kept); }\n'), DRV=('asm', DRIVER),
                                  MORE=('-O', 'int first; int table[40]; int last; int far more(int n) { table[n] = n; first = n; return last + table[3]; }\n')))
 
+    def rewritten(self, d, name):
+        """the program in d as an unpacker leaves it, read, and linked again with copies"""
+        import exeobj, relink, unpacked
+        z = self.temp(); shutil.copy(os.path.join(d, 'exhume.toml'), z)
+        with open(os.path.join(d, 'P.EXE'), 'rb') as f, open(os.path.join(z, 'P.EXE'), 'wb') as g: g.write(unpacked.rewrite(f.read(), name))
+        P = exeobj.Program(os.path.join(z, 'exhume.toml'), os.path.join(z, 'rec')).analyse(); P.write(); return P, relink.link(P, [dict(name=m.name, exe='differs') for m in P.mods], os.path.join(z, 'link'))[0]
+
     def test_table(self):
-        """the paragraph that the table of relocations gives a place by is that of its segment; a table that a packer has undone gives others, and is not believed"""
+        """the paragraph that the linker's table of relocations gives a place by is that of its segment. A table that another tool wrote gives others, and is not believed: the program
+        has the same segments, files, strings and data as with the linker's, its link is equal, and it is said what is not known"""
+        import exeobj, unpacked
+        for model, files in ('l', KINDS), ('h', KINDS), ('l', LARGE):
+            d = self.temp(); test_link.make(d, model, dict(files=files)); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write()
+            self.assertTrue(P.holder); self.assertEqual([(a, p) for a, p in P.holder.items() if P.para(a) != p], []);
+            says = lambda P: (P.segments, P.rel, [(m.start, m.end, m.data) for m in P.mods], P.strings, P.pieces(), P.vars)
+            for name, (order, form, _) in unpacked.FORMS.items():
+                with self.subTest((model, len(files), name)):
+                    Q, c = self.rewritten(d, name); self.assertEqual(Q.holder, {}); self.assertEqual(says(Q), says(P)); self.assertTrue(c and c['equal'], c); self.assertFalse(Q.table.frames); self.assertIn('nothing', ' '.join(Q.summary['table']))
+                    self.assertEqual(Q.table.order, order in ('linker', 'banks') and not (order == 'banks' and files is LARGE))
+            self.assertTrue(P.table.frames and P.table.order and P.table.shown, P.table.why); self.assertEqual(P.table.unknown(P), []); self.assertNotIn('table', P.summary)
+
+    def test_table_near(self):
+        """the same in the models with near code, where the linker's paragraphs say little and a table that is only sorted looks like it"""
+        import exeobj, relink, unpacked
+        for model in 'sc':
+            d = self.temp(); test_link.make(d, model, dict(files={'MAIN': ('-G -O', A + 'extern int more(int); int kept = 3; int far *at = &kept; int main(void) { puts("main"); return more(*at); }\n'), 'MORE': ('-O', 'int held; int far *too = &held; char *said = "more"; int more(int n) { puts(said); return n + *too; }\n'), 'LAST': ('-O', 'int far *way(void) { static int k; return &k; }\n')}))
+            P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse()
+            for name in unpacked.FORMS:
+                with self.subTest((model, name)): Q, c = self.rewritten(d, name); self.assertEqual((Q.strings, Q.vars, [m.start for m in Q.mods]), (P.strings, P.vars, [m.start for m in P.mods])); self.assertTrue(c and c['equal'], c)
+
+    def test_table_unread(self):
+        """a table that can not be of the image is refused in words, and a header that says too much is no error"""
+        import exe2c, exeobj, reltable
+        d = self.temp(); test_link.make(d, 'l', dict(files={'MAIN': ('-O', 'int main(void) { return 3; }\n')}))
+        with open(os.path.join(d, 'P.EXE'), 'rb') as f: e = f.read()
+        def put(*kv):
+            b = bytearray(e)
+            for a, v in kv: struct.pack_into('<H', b, a, v)
+            return bytes(b)
+        n, at, pages = (struct.unpack_from('<H', e, k)[0] for k in (6, 24, 4)); self.assertIsNone(exe2c.unfit(e)); self.assertIn('no relocations', exe2c.unfit(put((6, 0)))); self.assertIn('the file ends before', exe2c.unfit(put((24, 0xF000))))
+        self.assertIn(f'1 of its {n} relocations', exe2c.unfit(put((at, 0xFFF0), (at + 2, 0xFFF)))); self.assertIsNone(exe2c.unfit(put((0x16, 0xFFF0), (0x14, 0x100))))
+        with open(os.path.join(d, 'P.EXE'), 'wb') as f: f.write(put((4, pages + 3)))
+        P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); self.assertEqual(len(P.fns), 1); self.assertIn('1536 bytes more', ' '.join(P.table.unknown(P)))
+
+    def test_table_unsure(self):
+        """a file that nothing outside it names shows in the linker's table alone (WLOW); with another it is part of the one in front, and that is said"""
         import exeobj
-        d = self.temp(); test_link.make(d, 'l', dict(files=HARD)); f = os.path.join(d, 'P.EXE'); b = bytearray(open(f, 'rb').read())
-        P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); self.assertTrue(P.holder); self.assertEqual([(a, p) for a, p in P.holder.items() if P.para(a) != p], [])
-        n, at = struct.unpack_from('<H', b, 6)[0], struct.unpack_from('<H', b, 24)[0]
-        for k in range(at, at + 4 * n, 4): o, s = struct.unpack_from('<HH', b, k); a = s * 16 + o; struct.pack_into('<HH', b, k, a & 0xFFFF, a >> 16 << 12)
-        z = self.temp(); shutil.copy(os.path.join(d, 'exhume.toml'), z); open(os.path.join(z, 'P.EXE'), 'wb').write(b); Q = exeobj.Program(os.path.join(z, 'exhume.toml'), os.path.join(z, 'rec')).analyse(); self.assertEqual(Q.holder, {}); self.assertEqual(Q.rel, P.rel)
+        d = self.temp(); test_link.make(d, 'l', dict(files=HARD)); P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse()
+        Q, c = self.rewritten(d, 'near'); self.assertEqual(len(P.segments), len(Q.segments) + 1); self.assertTrue(c['equal']); self.assertTrue(any('taken for a part of the one in front' in x for x in Q.summary['table'])); self.assertEqual(P.table.unknown(P), [])
 
 
 if __name__ == '__main__': unittest.main()

@@ -400,9 +400,10 @@ def _link(P, files, where, replace={}, unnamed=0):
         c['equal'] = got == P.cfg.whole; c['whole'] = [len(P.cfg.whole), len(got), sum(x != y for x, y in zip(P.cfg.whole, got))]
         return c, rows, left, []
     c = compare(P, open(exe, 'rb').read(), rows)
-    # an EXE that was packed and unpacked has its relocations sorted and a header that no linker wrote
-    if not c['equal'] and not c['differ'] and c['image'] == c['linked'] and 'missing' not in c['relocations'] and 'restyle' in P.rules:
-        try: c['restyled'] = rebuild.restyle_header(open(exe, 'rb').read(), P.cfg.exe, exe); c['equal'] = open(exe, 'rb').read() == P.cfg.exe
+    # an EXE that was packed and unpacked has its relocations sorted and a header that no linker wrote, and can have an image filled up with zeros
+    pad = c['image'] - c['linked']; zeros = 0 < pad <= P.table.padded; c.update(differ={}, padded=pad) if zeros and sum(c['differ'].values()) == pad else None
+    if not c['equal'] and not c['differ'] and (zeros or not pad) and 'missing' not in c['relocations'] and 'restyle' in P.rules:
+        try: c['restyled'] = rebuild.restyle_header(open(exe, 'rb').read(), P.cfg.exe, exe, P.table); c['equal'] = open(exe, 'rb').read() == P.cfg.exe
         except SystemExit: pass
     return c, rows, left, []
 
