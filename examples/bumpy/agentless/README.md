@@ -38,7 +38,7 @@ sh build/bumpy-agentless/source/build.sh
 
 WinWorld keeps the disk images: [Turbo C++ 1.01](https://winworldpc.com/product/turbo-c/1x) (its 3.5" set) and [Turbo Assembler 2.0](https://winworldpc.com/product/turbo-assembler/20) (its 5.25" 360k set). Unpack each archive with `7z x`. `BUMPY_EXE` names your copy of the game's program, and [it has to be this one](https://github.com/alternati/bumpy-exhumed/blob/main/docs/BUILDING.md#which-bumpyexe): the copy that circulates needs two bytes put back.
 
-`TCC101_WORKERS` is how many processes work at a time; without it, all the processors but one. @BTIME@ Until step 5 ends, only `build/bumpy-agentless/proof/exe2c.txt` shows how far it is: `tail -f` it in another terminal. Steps 2 to 4 take a minute or two, and the downloads. Among its last lines must be `link: EQUAL`, and the place of the report.
+`TCC101_WORKERS` is how many processes work at a time; without it, all the processors but one. With four, step 5 took 8 to 10 minutes on a PC that did other work too. Until it ends, only `build/bumpy-agentless/proof/exe2c.txt` shows how far it is: `tail -f` it in another terminal. Among the lines that it prints at the end must be `link: EQUAL`. Steps 2 to 4 take a minute or two, and the downloads.
 
 What comes out:
 

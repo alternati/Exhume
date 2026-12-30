@@ -78,7 +78,7 @@ TCC101_WORKERS=4 .venv/bin/python tools/exe2c.py --config ../myprog/exhume.toml
 ```
 
 - **`TCC101_WORKERS`** is how many processes work at a time. Without it, all the processors but one.
-- **How long.** gzip, an EXE of 63 KB, took 4 minutes with `TCC101_WORKERS=4`. @T@
+- **How long.** gzip, an EXE of 63 KB, took 4 minutes with `TCC101_WORKERS=4`; a game of 110 KB with 345 functions, 8 to 10 minutes on a PC that did other work too.
 - **How far it is.** The steps are `objects`, `switches`, `decompile`, `judge`, `files`, `assembler`, `link`, `source`, `control` and `report`. Each begins its lines with its name. In a long one there is a line every half minute, with how many functions are done.
 - **Stop it whenever you want**, with Ctrl-C. The same command goes on from what is done.
 
@@ -114,7 +114,7 @@ source: ../myprog/source: 13 files in C, 0 in C and assembler, 1 pieces in assem
 sh ../myprog/source/build.sh
 ```
 
-This compiles what you changed, links the program, and says where it is. With nothing changed:
+It compiles what you changed, links the program, and says where it is. With nothing changed:
 
 ```
 build: ../myprog/source/build/PROG.EXE is the original PROG.EXE, byte for byte
