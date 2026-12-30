@@ -122,6 +122,23 @@ def tail(P, wanted):
     return objwrite.write('TAIL', [(2, 'TAIL', 'CONST', bytes(b))], [('DGROUP', [1])], [], [(1, 1, [(n, a[1] - at) for n, a in wanted.items() if a[0] == 'DS' and a[1] >= at])], {1: fx}), len(body)
 
 
+def place_of(P, n):
+    a, b = P.given[n].split(':'); return 'DS' if a == 'DS' else int(a, 16), int(b, 16)
+
+
+def far_pointers(P, p, lo, hi):
+    """{where its second word is: (name, how far behind it)} of the far pointers in the far variables at the paragraph p, whose bytes are lo..hi. In C's
+    data a relocated word is always the second of one. As a number the first would be wrong once what it points into has moved"""
+    out = {}
+    if p not in getattr(P, 'far_vars', ()) or P.huge: return out
+    for at, v in P.rel.items():
+        if not lo + 2 <= at < hi - 1: continue
+        w = struct.unpack_from('<H', P.image, at - 2)[0]
+        if v == P.r.dgroup: out[at] = P.var(w)
+        elif v * 16 + w in P.at or P.far_code and v * 16 + w in P.lib: out[at] = P.func(v * 16 + w), 0
+    return out
+
+
 def segments(P, wanted, unnamed=0):
     """(an object, its bytes) of what the program has in segments of its own behind the library's code or, with an
     emulator, behind that: other languages' code, far variables. Only a relocated word tells one segment from the
@@ -147,8 +164,13 @@ def segments(P, wanted, unnamed=0):
     num = {0: 1, **{p: k + 2 for k, p in enumerate(S)}}; ends = [*S[1:], hi]; segs = [(1, '_TEXT', 'CODE', b'')]; fx = {k + 1: {} for k in range(len(S) + 2)}; pubs = []; ext = []
     for p, e in zip(S, ends):
         o = at0 if p == S[0] else p * 16; body = bytearray(P.image[o:min(e * 16, P.flat['ends'].get(p, e * 16) if getattr(P, 'flat', None) else e * 16)]); k = num[p]
+        far_ones = far_pointers(P, p, o, o + len(body))
         for at, v in P.rel.items():
             if not o <= at < o + len(body): continue
+            if at in far_ones:
+                n, off = far_ones[at]; wanted.setdefault(n, place_of(P, n))
+                if n not in ext: ext.append(n)
+                fx[k][at - 2 - o] = (3, True, (1, 1) if v == P.r.dgroup else (5, None), (2, ext.index(n) + 1)); body[at - 2 - o:at + 2 - o] = struct.pack('<HH', off, 0); continue
             if v == P.r.dgroup: t = (1, 1)
             elif v in num and not (v == 0 and P.far_code): t = (0, num[v])
             else:
