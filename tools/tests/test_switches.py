@@ -136,6 +136,15 @@ class Signs(unittest.TestCase):
                 for f in F: f.joins = min(f.joins, 2) if hidden else f.joins
                 P.modules('-ms'); self.assertEqual([len(m.fns) for m in P.mods[1:]], [5]); self.assertEqual([(self.of(P, n, 'y'), self.of(P, n, 'O')) for n in (0, 1)], [((True, True), (True, True)), ((False, False), (True, True))])
 
+    def test_not_tried_with_line_numbers(self):
+        """a function that is exact without them, and was tried with them only under -Z, is not against them: what it lost there is by -Z"""
+        P = analysed('s', {'MAIN': ('-O -y', ENDS)}); F = P.fns; O = (False, True, False); Z = (False, True, True); N = (False, False, False)
+        P.trial = {f.start: {O: 0, N: 9, Z: 8, (*Z, True): 8} for f in F}; P.trial[F[3].start] = {O: 9, N: 9, Z: 9, (*O, True): 0}
+        for want, c, t in ((0, (*O, True), {O: 0, (*Z, True): 8}), (0, (*O, True), {O: 6, (*Z, True): 0}), (6, Z, {(*Z, True): 0, O: 6, (*O, True): 0}), (0, (*O, True), {O: 0, (*Z, True): 8, Z: 8}),
+                           (7, N, {(False, False, True): 7}), (3, (*O, True), {(*O, True): 3, O: 0}), (None, (*O, True), {O: None}), ('not tried', (*O, True), {N: 1})):
+            with self.subTest(c=c, t=t): self.assertEqual(P.guess(t, c), want)
+        self.assertEqual([P.miss(f, (*O, True)) for f in F], [0] * 5); P.modules('-ms'); self.assertEqual([(len(m.fns), m.sw['y'], m.sw['Z']) for m in P.mods], [(5, True, False)])
+
     def test_seeds(self):
         """in programs whose files have switches of their own, what is said to be shown is so"""
         import exeobj, switchtruth

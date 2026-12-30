@@ -1456,6 +1456,16 @@ class Program(FarCode, HugeData, HandCode):
         t = {c: v for c, v in s.trial.get(f.start, {}).items() if v is not None}
         return min(t, key=t.get, default=None)
 
+    @staticmethod
+    def guess(t, c):
+        """how far a function is from being exact under the setting c, by its trials t: {setting: 0, a score, or None}. One not tried so is taken for the better
+        of the two that are one step from it, by -Z or by line numbers (exe2c.lines, and the trials of -Z, look at those that can matter). Where it is exact
+        with both steps, each that fails alone shows that its step matters: then it is taken for the worse"""
+        if c in t: return t[c]
+        g, o, z = c[:3]; more = (True,) * o; same, other = c[3:], () if c[3:] else more; d = (g, o, not z, *other); near = [t[k] for k in {(g, o, z, *other), (g, o, not z, *same)} if k in t]
+        if not near: return t.get(d, 'not tried')
+        return (max if t.get(d) == 0 and other != same else min)(near, key=lambda v: float('inf') if v is None else v)
+
     def miss(s, f, c, near=True):
         """what is against function f being compiled with (-G, -O, -Z) = c, or with those and line numbers. near: how far a function exact under no setting
         was from being so counts too"""
@@ -1465,8 +1475,7 @@ class Program(FarCode, HugeData, HandCode):
         if o and not y and f.joins == 3: n += N['w_seen']
         t = s.trial.get(f.start)
         if t and any(v is not None for v in t.values()):
-            # (one not tried with line numbers, or without, is taken for the same: exe2c.lines looks at those that can matter)
-            other = () if y else (True,) * o; v = next((t[k] for k in (c, (g, o, not z, *y), (g, o, z, *other), (g, o, not z, *other)) if k in t), 'not tried'); best = min(x for x in t.values() if x is not None)
+            v = s.guess(t, c); best = min(x for x in t.values() if x is not None)
             # exact under another setting and not under this is a proof: worth one more file, but not two
             # (one function alone in the middle of its file would need a cut on each side), unless the other
             # setting was tried with every compile a function may take (s.firm)
