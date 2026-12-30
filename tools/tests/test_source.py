@@ -358,6 +358,41 @@ srcdir.write = write
         got = [x for k, _, x in relink.faults(types.SimpleNamespace(out=out), [dict(name='M', exe='equal')]) if k == 'variables']; self.assertEqual(got, [t.replace('g_0010 - g_0012', 'g_0012 - g_0010')])
 
 
+@unittest.skipIf(missing(), missing())
+class Overlays(unittest.TestCase):
+    """the same with files in overlays: their code is behind the image, and every call of them goes through a stub"""
+    @staticmethod
+    def grown(src, d, m, *more):
+        """the file m of the directory src with a function that is longer, calls a new one of its file and another overlay, and has a longer text; what the program says then"""
+        edit(os.path.join(src, m + '.C'), (r'"first overlay"', '"the first overlay, which has a longer text than it had"'), (r'^((?:/\*.*\*/\n)?int (?:far )?(sub_\w+)\(int \w+\)\s*\{)(?=[^}]*the first overlay)', r'int times; char *added = "added";\nint far fresh(int k) { static int s = 5; times++; printf("%s %d %d\\n", added, k, times); return k * s; }\n\1\n    if (fresh(2) != 10) return 0;'), *more)
+
+    def in_model(self, m):
+        import ruleprogs, test_rules
+        d = tempfile.mkdtemp(prefix='visit'); self.addCleanup(shutil.rmtree, d, True); p = ruleprogs.PROGS['overlaid_acts_two_' + m]; F = {**p.files, 'MAIN': (p.files['MAIN'][0], p.files['MAIN'][1].replace('return more(k) + last(k) + other(1);', 'printf("%d\\n", more(k) + last(k) + other(1)); return 0;').replace('int k = 2;', 'extern int printf(char *, ...); int k = 2;'))}
+        test_rules.make(d, p._replace(files=F)); src = os.path.join(d, 'source'); files = os.path.join(d, 'build', 'exe2c', 'files'); read = lambda p: open(p, encoding='latin1').read()
+        with open(os.path.join(d, 'exhume.toml'), 'w') as f: f.write(f'[project]\nname = "visit"\n[binary]\nexe = "P.EXE"\n[toolchain]\nprofile = "borland-tc101"\nhome = "{test_link.TC}"\n')
+        rc, t = Visit.exe2c(d, 'objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'source'); self.assertEqual(rc, 0, t); self.assertIn('link: EQUAL', t); self.assertIn('overlay = true', read(os.path.join(src, 'parts.toml')))
+        rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('byte for byte', t); was = ran(src); times = was.count('first overlay\n'); self.assertTrue(times and 'second overlay\n' in was, was); m = next(f[:-2] for f in os.listdir(files) if f.endswith('.C') and 'first overlay' in read(os.path.join(files, f)))
+        def changed():
+            self.grown(src, d, m); rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('not the original', t); got = ran(src); self.assertEqual(got.count('the first overlay, which has a longer text than it had\n'), times); self.assertIn(f'added 2 {times}\n', got); self.assertEqual([l.replace('the first overlay, which has a longer text than it had', 'first overlay') for l in got.split('\n') if 'added' not in l], was.split('\n'))
+        self.assertFalse(os.path.exists(os.path.join(src, m + '.ASM'))); changed()
+        # the same file with one of its functions from the assembler, and with all of them
+        import tcc101
+        q = os.path.join(d, 'build', 'exe2c', 'files.json'); L = json.loads(read(q)); e = next(e for e in L if e['name'] == m); C = read(os.path.join(files, m + '.C')); F = re.findall(r'/\* FUNCTION (\S+)', C); first = [x for x in F if 'first overlay' in C.split(f'/* FUNCTION {x} ')[1].split('/* FUNCTION')[0]]; self.assertEqual((len(F), len(first)), (3, 1))
+        sw = re.search(rf'name = "{m}"\nc = .*\nswitches = "(.*)"', read(os.path.join(src, 'parts.toml')))[1].replace('-Yo', '-Y').split(); r = tcc101.Compiler().compile(['-c', '-w-', *sw, m + '.C'], files={m + '.C': C.replace('\nstatic ', '\n').encode('latin1')}, root=test_link.TC); self.assertTrue(r.outputs.get(m + '.OBJ'), r.console); os.makedirs(os.path.join(files, 'named'), exist_ok=True)
+        with open(os.path.join(files, 'named', m + '.OBJ'), 'wb') as f: f.write(r.outputs[m + '.OBJ'])
+        for mine in [x for x in F if x not in first], first, F[:1], F[-1:]:
+            with self.subTest(mine):
+                e.update(exe='differs', wrong={x: 'said by the test' for x in mine})
+                with open(q, 'w') as f: json.dump(L, f)
+                shutil.rmtree(src); rc, t = Visit.exe2c(d, 'assembler', 'link', 'source'); self.assertEqual(rc, 0, t); self.assertIn('1 in C and assembler', t); self.assertIn('byte for byte', t); self.assertEqual(ran(src), was)
+                if first[0] not in mine: changed()
+        shutil.rmtree(src); rc, t = Visit.exe2c(d, 'source', before='import srcdir\nwas = srcdir.write; n = []\ndef write(*a, **k):\n    n.append(1)\n    if len(n) == 1: raise srcdir.Unmet("", {%r: "a fault of the test"})\n    return was(*a, **k)\nsrcdir.write = write\n' % m); self.assertEqual(rc, 0, t); self.assertIn(f'{m} is in assembler alone', t); self.assertIn('byte for byte', t); self.assertFalse(os.path.exists(os.path.join(src, m + '.C'))); self.assertEqual(ran(src), was)
+
+    def test_large(self): self.in_model('l')
+    def test_medium(self): self.in_model('m')
+
+
 class FarPointers(unittest.TestCase):
     """which relocated words of a segment that is reached as data are the second of a far pointer (linkparts.far_pointers)"""
     def got(self, img, rel, **k):

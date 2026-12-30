@@ -69,12 +69,14 @@ def mixed(P, m, u, text, comp, where):
     no = strange(b, c, take)
     if no: raise Unmet(no)
     kind = lambda o, w: next((k for k, g in enumerate(o['segs']) if g and (P.cfg.is_code_class(g[1]) if w == 'CODE' else g[1] == w)), None)
-    data, bss = kind(u.o, 'DATA'), kind(u.o, 'BSS'); names = {}; met = {}; pool = b''; fns = {f.name: f for f in m.fns}; para = P.dpara.get(P.para(m.start), P.r.dgroup)
+    data, bss = kind(u.o, 'DATA'), kind(u.o, 'BSS'); names = {}; calls = {}; met = {}; pool = b''; fns = {f.name: f for f in m.fns}; para = P.dpara.get(P.para(m.start), P.r.dgroup)
     for n in take:
         o = omffix.fixups(objwrite.alone(b, n)); mine = kind(o, 'CODE'); d = kind(o, 'DATA'); pool = bytes(o['data'][d]) if d else b''
         for f in o['fixups']:
             if f['seg'] != mine or f['loc'] not in (1, 3, 5): continue
             held = objasm.held(o, f); how, i = f['target']
+            # (a function that the assembler has and that has no name there: one that was static in an overlaid file, of which the EXE's table of entries says nothing)
+            if how == 2 and o['ext'][i] in fns and o['ext'][i] not in u.o['pubs'] and o['ext'][i] not in take: calls[o['ext'][i]] = fns[o['ext'][i]].start - m.start
             if how == 2 and (o['ext'][i] in u.o['pubs'] or not f['rel']) or how == 0 and i != d or how == 1: continue
             e = W(P.image, fns[n].start + f['off']); e = P.virtual(para, e) if P.huge else e
             if how == 0:
@@ -91,14 +93,17 @@ def mixed(P, m, u, text, comp, where):
         rooms[a] = n, f'string or constant {k + 1}'
     L = sorted(rooms)
     if any(a + rooms[a][0] > e for a, e in zip(L, L[1:])): raise Unmet('its strings lie one over the other')
-    was = u.publics, u.open, dict(u.count) if hasattr(u, 'count') else {}
+    was = u.publics, u.open; code, g = next(((k, g) for k, g in u.gens.items() if g.at == m.start), (None, None)); called = dict(g.names) if g else {}
     try:
         u.publics = {k: {a: list(x) for a, x in v.items()} for k, v in was[0].items()}; u.publics = type(was[0])(was[0].default_factory, {k: type(was[0][k])(list, v) for k, v in u.publics.items()})
         for n, (k, a) in names.items():
             have = u.publics[k].get(a) or ([u.wanted[k][a]] if a in u.wanted.get(k, {}) else [])
             if n not in have: u.publics[k][a] = have + [n]
+        for n, a in calls.items() if g else (): u.publics[code][a].insert(0, n); g.names[a + g.lo] = n
         u.open = Open(m.name, {data: rooms} if rooms else {}); return c, u.text(), [sha(pool[v:v + rooms[met[v]][0]]) for v in S]
-    finally: u.publics, u.open = was[:2]
+    finally:
+        u.publics, u.open = was
+        if g: g.names = called
 
 
 def own(s, P, out):

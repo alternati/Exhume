@@ -375,7 +375,9 @@ def merge(p, b, plan, overlay=False):
                 return (1, [g[0] for g in groups].index(n) + 1), 0
             if m == 2:
                 n = q['ext'][i]
-                if n in pubs: return (0, pubs[n][0]), pubs[n][1]
+                # (a function from the C has its place, whether the assembler makes its name public or not: it does not for one that was static)
+                to = pubs.get(n) or at.get(('fn', n))
+                if to: return (0, to[0]), to[1]
                 if n not in ext: ext.append(n)
                 return (2, ext.index(n) + 1), 0
             if m != 0: return t, 0
