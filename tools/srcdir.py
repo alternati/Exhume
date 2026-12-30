@@ -333,6 +333,11 @@ export EXHUME EXHUME_TC EXHUME_TASM
 here=$(cd "$(dirname "$0")" && pwd)
 PY=$EXHUME/.venv/bin/python; [ -x "$PY" ] || PY=python3
 if [ "$1" = --help ]; then exec "$PY" "$EXHUME/tools/srcbuild.py" --help; fi
+# (whatever stops the build from here on, the program of the last one is not left to be taken for a new one)
+rm -f "$here/build/{exe}"
+if [ -f "$here/build/last" ]; then rm -f "$here/build/$(cat "$here/build/last")"; fi
+if [ ! -f "$EXHUME/tools/srcbuild.py" ]; then echo "Exhume is not in $EXHUME: change it in build.sh, or set EXHUME"; echo "build: FAILED: there is no EXE"; exit 1; fi
+if ! command -v "$PY" >/dev/null; then echo "there is no $PY to run the build with"; echo "build: FAILED: there is no EXE"; exit 1; fi
 exec "$PY" "$EXHUME/tools/srcbuild.py" "$here" "$@"
 '''
 

@@ -8,17 +8,17 @@
 Each source goes through Borland's own TCC, TASM and TLINK (EXHUME_TC and EXHUME_TASM name their directories) in the DOS of
 tools/dosrun.mjs. The EXE is DIR/build/NAME.EXE. When the sources say the same program as the original it is the original, byte for byte, and
 that is said; else it is said that it is not, and which sources are others. An error of the compiler, the assembler or the linker
-is printed with its file and line, there is no EXE, and the exit code is 1.
+is printed with its file and line, there is no EXE, and the exit code is 1. The EXE of the build before is taken away first, whatever stops this one.
 
 A piece with a .C and a .ASM is one object: merge() puts the functions that the C has into the places that the assembler keeps for them, or in the place
 of the assembler's own function of that name, or behind the last. Nothing of the C has to be as long as it was: the assembler is given the lengths of now.
 
 Of the original only this is used: which object says the same to the linker as one of its own (objasm.effect) has its relocations in the original's order; and an EXE with
 the original's image and relocations gets its header."""
-import base64, difflib, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, tomllib
+import base64, difflib, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, tomllib, traceback
 from concurrent.futures import ThreadPoolExecutor
 here = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, here)
-import fixups as omffix, objasm, objwrite, wholefile
+import fixups as omffix, objasm, objwrite, ovlflat, wholefile
 from context_omf import make_record
 
 W = lambda b, a: struct.unpack_from('<H', b, a)[0]
@@ -70,18 +70,46 @@ def said(log, name):
     return out
 
 
+def drop(d, name):
+    """takes away the EXE of that name from the build of the directory d"""
+    p = os.path.join(d, 'build', name)
+    if os.path.isfile(p): os.unlink(p)
+
+
+def forget(d):
+    """takes away the EXE that the last build of the directory d made, whatever its name was: build/last has it. This comes before all that can fail, so that an old program is never
+    taken for a new one"""
+    p = os.path.join(d, 'build', 'last')
+    if not os.path.isfile(p): return
+    with open(p) as f: name = os.path.basename(f.read().strip())
+    if name: drop(d, name)
+    os.unlink(p)
+
+
 class Build:
     def __init__(s, d, warnings=False, again=False):
         s.dir = os.path.abspath(d); s.out = os.path.join(s.dir, 'build'); s.obj = os.path.join(s.out, 'obj'); s.warnings = warnings
-        p = os.path.join(s.dir, 'parts.toml')
+        forget(s.dir); p = os.path.join(s.dir, 'parts.toml')
         if not os.path.exists(p): raise Bad(f'{s.dir} has no parts.toml: it is not a directory of sources that the step `source` of exe2c.py wrote')
         try: s.conf = tomllib.load(open(p, 'rb'))
-        except tomllib.TOMLDecodeError as x: raise Bad(f'parts.toml: {x}')
-        s.facts = json.load(open(os.path.join(s.dir, 'original', 'facts.json'))); s.tc = os.environ.get('EXHUME_TC', ''); s.tasm = os.environ.get('EXHUME_TASM', '')
-        s.state = {}; q = os.path.join(s.obj, 'state.json')
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as x: raise Bad(f'parts.toml: {x}')
+        s.exe = s.conf.get('exe', 'PROG.EXE')
+        if not isinstance(s.exe, str) or not re.fullmatch(r"[A-Za-z0-9_$~!#%&'()@^{}-]{1,8}\.[Ee][Xx][Ee]", s.exe): raise Bad(f'parts.toml: exe: `{s.exe}` is no name for an EXE of DOS: eight letters or digits at most, and .EXE')
+        drop(s.dir, s.exe); q = os.path.join(s.dir, 'original', 'facts.json')
+        try: s.facts = json.load(open(q))
+        except (OSError, ValueError) as x: raise Bad(f'original/facts.json can not be read ({x}): the build compares with it. Get `original` back as the step `source` wrote it')
+        s.tc = os.environ.get('EXHUME_TC', ''); s.tasm = os.environ.get('EXHUME_TASM', ''); s.state = {}; q = os.path.join(s.obj, 'state.json')
         if again: shutil.rmtree(s.obj, ignore_errors=True)
-        if os.path.exists(q): s.state = json.load(open(q))
-        s.exe = s.conf.get('exe', 'PROG.EXE'); s.warned = []; s.read = {}; os.makedirs(s.obj, exist_ok=True)
+        try: s.state = json.load(open(q))
+        except (OSError, ValueError): pass                      # (without it everything is compiled again)
+        s.warned = []; s.read = {}; os.makedirs(s.obj, exist_ok=True)
+
+    def give(s, e):
+        """writes the EXE e; its path"""
+        p = os.path.join(s.out, s.exe)
+        with open(os.path.join(s.out, 'last'), 'w') as f: f.write(s.exe + '\n')
+        with open(p, 'wb') as f: f.write(e)
+        return p
 
     # ------------------------------------------------------------ what there is to build
     def parts(s):
@@ -166,8 +194,7 @@ class Build:
     # ------------------------------------------------------------ all of it
     def run(s):
         """builds the EXE; (its bytes, what to say)"""
-        F = s.facts; L = s.parts(); exe = os.path.join(s.out, s.exe)
-        if os.path.exists(exe): os.unlink(exe)                  # (an old one is never taken for this one)
+        F = s.facts; L = s.parts(); shutil.rmtree(os.path.join(s.out, 'link'), ignore_errors=True)
         sw = lambda p: p.get('switches', '-ml'); stem = lambda f: os.path.basename(f).upper().rsplit('.', 1)[0]
         named = lambda p: any(x.get('static') for x in F['aliases'].get(p['name'], {}).values())
         jobs = [s.c_job(stem(f) + '_C', f, sw(p)) for p in L for f in p['c']] + [s.c_job(stem(p['c'][0]) + '_N', p['c'][0], sw(p), without_static(s.source(p['c'][0]))) for p in L if p['c'] and not p.get('asm') and named(p)]
@@ -228,11 +255,21 @@ class Build:
             for e in errs: M = [x for x in re.findall(r'module (\S+)', e) if x.upper() in of]; out.append(f'{" / ".join(of[x.upper()] for x in M)}: {e}' if M else f'the linker: {e}')
             out = list(dict.fromkeys(out))                       # (it says one thing once for each object)
             if any('exceeds 64K' in x for x in out): out.append('One segment can have 64 KB: DGROUP is the variables and texts of all the files (_DATA and _BSS), and the stack beside them in the small and medium models; _TEXT is the code of all the files in small and compact, NAME_TEXT that of one in the others')
+            if os.path.exists(q): os.unlink(q)
             raise Bad('\n'.join(out) or 'the linker gave no EXE: ' + ' '.join((log or text).split()[-30:]))
-        return s.judge(open(q, 'rb').read())
+        with open(q, 'rb') as f: e = f.read()
+        os.unlink(q); return s.judge(e)
 
     def judge(s, e):
-        """(the EXE, is it the original) of what the linker gave: with the original's header and day where the program is the same"""
+        """(the EXE, is it the original, is it what these sources gave when they were written) of what the linker gave: with the original's header and day where the program is the same"""
+        x, same = s.compared(e); F = s.facts; a, d = F['day'] if F.get('day') and not F['equal'] else (0, '')
+        # (the day of the link is no part of the program. Where an EXE with overlays is not the original, its place in it is another)
+        if d:
+            try: a = ovlflat.stamp(e)[0] + 12; e = e[:a] + bytes.fromhex(d) + e[a + 4:]
+            except (IndexError, TypeError, ValueError, struct.error): pass
+        return x, same, same or sha(e) == F.get('linked')
+
+    def compared(s, e):
         F = s.facts; h = base64.b64decode(F['header']); hdr = W(e, 8) * 16; rels = lambda b: sorted(W(b, W(b, 0x18) + 4 * k) + 16 * W(b, W(b, 0x18) + 4 * k + 2) for k in range(W(b, 6)))
         if sha(e) == F['sha1']: return e, True
         if F.get('day') and len(e) == F['size']: a, d = F['day']; x = e[:a] + bytes.fromhex(d) + e[a + 4:]; return (x, True) if sha(x) == F['sha1'] else (e, False)
@@ -402,16 +439,23 @@ def changed(d, facts):
 
 def main(argv):
     a = list(argv); warn = '--warnings' in a; again = '--again' in a; a = [x for x in a if x not in ('--warnings', '--again')]
-    if len(a) != 1 or a[0][:1] == '-': print(__doc__); return 0 if a in (['-h'], ['--help']) else 2
-    try:
-        b = Build(a[0], warn, again); L = b.parts(); e, same = b.run()
-    except Bad as x: print(f'{x}\nbuild: FAILED: there is no EXE'); return 1
-    p = os.path.join(b.out, b.exe); open(p, 'wb').write(e); F = b.facts; diff, new, gone = changed(b.dir, F); show = min(os.path.relpath(p), p, key=len)
+    if a in (['-h'], ['--help']): print(__doc__); return 0
+    no = lambda x: print(f'{x}\nbuild: FAILED: there is no EXE') or 1
+    if len(a) != 1 or a[0][:1] == '-':
+        d = next((x for x in a if x[:1] != '-'), None)
+        if d: forget(d)
+        return no(f'nothing is done with `{" ".join(x for x in a if x != d)}`: build.sh --help says what there is' if d else __doc__)
+    try: b = Build(a[0], warn, again); e, same, as_it_was = b.run(); p = b.give(e)
+    except Bad as x: return no(x)
+    except Exception as x:
+        # (not foreseen: a tool that is not there, a wrong value in parts.toml. There is no EXE then either)
+        f = traceback.extract_tb(x.__traceback__)[-1]; return no(f'{type(x).__name__}: {x} ({os.path.basename(f.filename)}:{f.lineno})')
+    F = b.facts; diff, new, gone = changed(b.dir, F); show = min(os.path.relpath(p), p, key=len)
     for w in b.warned: print(w)
     much = [f for f in diff if f not in ('README.txt', 'build.sh')]; names = ', '.join([*much, *(f'{f} (new)' for f in new), *(f'{f} (gone)' for f in gone)])
     if same: print(f'build: {show} is the original {F["name"]}, byte for byte' + (f'. Changed, and it makes no difference to the program: {names}' if names else '')); return 0
-    if sha(e) == F.get('linked') or not F['equal'] and not names: print(f'build: {show}, {len(e)} bytes: nothing was changed. These sources never gave the original {F["name"]}: {F["short"]}'); return 0
-    if not names: print(f'build: {show}: nothing was changed, and it is NOT the original {F["name"]}: other tools (EXHUME_TC, EXHUME_TASM) than the ones it was recovered with, or a fault of Exhume'); return 1
+    if as_it_was: print(f'build: {show}, {len(e)} bytes: ' + ('nothing was changed' if not names else f'as it was before the changes, which make no difference to the program: {names}') + f'. These sources never gave the original {F["name"]}: {F["short"]}'); return 0
+    if not names: print(f'build: {show}: nothing was changed, and it is NOT {"the original " + F["name"] if F["equal"] else "what these sources gave when they were written"}: other tools (EXHUME_TC, EXHUME_TASM) than the ones it was recovered with, or a fault of Exhume'); return 1
     print(f'build: {show}, {len(e)} bytes: not the original {F["name"]} ({F["size"]} bytes), as it should be, since these are changed: {names}'); return 0
 
 

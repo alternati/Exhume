@@ -204,6 +204,23 @@ class Visit(unittest.TestCase):
         with open(p, 'w') as h: h.write(was)
         rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('byte for byte', t)
 
+    def exes(self, src): return [os.path.join(w, f) for w, _, L in os.walk(os.path.join(src, 'build')) for f in L if f.upper().endswith('.EXE')]
+
+    def test_no_old_program(self):
+        """whatever stops the build, the program of the one before is not there to be taken for a new one"""
+        src = os.path.join(self.d, 'source'); toml = os.path.join(src, 'parts.toml'); facts = os.path.join(src, 'original', 'facts.json'); f = next(n for n in os.listdir(src) if n.endswith('.C')); env = {}
+        def over(p, new):
+            def do():
+                with open(p, 'w', encoding='latin1') as h: h.write(new)
+            return do
+        T, J, C = (self.read(*x) for x in (('source', 'parts.toml'), ('source', 'original', 'facts.json'), ('source', f))); away = lambda p: lambda: os.rename(p, p + '.x'); first = T.replace('exe = "P.EXE"', 'exe = "ONE.EXE"')
+        for what, spoil, more, a in (('a line that is not TOML', over(toml, T + '\n[[part\n'), {}, ()), ('letters of another code', over(toml, T + '\n# \xe9\n'), {}, ()), ('no parts.toml', away(toml), {}, ()), ('a key that nobody knows', over(toml, T + '\nzz = 1\n'), {}, ()),
+                                           ('a wrong kind of value', over(toml, T.replace('c = "', 'c = 3 # "', 1)), {}, ()), ('no name for an EXE', over(toml, T.replace('"P.EXE"', '"../P.EXE"')), {}, ()), ('a source that is gone', away(os.path.join(src, f)), {}, ()), ('facts that can not be read', over(facts, J[:99]), {}, ()),
+                                           ('another name, and an error', over(toml, T.replace('"P.EXE"', '"TWO.EXE"') + '\nzz = 1\n'), {}, ()), ('Exhume is not there', lambda: None, {'EXHUME': '/nowhere'}, ()), ('no compiler', over(os.path.join(src, f), C + '\n'), {'EXHUME_TC': '/nowhere'}, ()), ('an option that there is not', lambda: None, {}, ('--agian',))):
+            with self.subTest(what):
+                for start in T, first:
+                    shutil.rmtree(src); shutil.copytree(os.path.join(self.first, 'source'), src); over(toml, start)(); rc, t = build(src); self.assertEqual(rc, 0, t); self.assertTrue(self.exes(src)); spoil(); r = subprocess.run(['sh', os.path.join(src, 'build.sh'), *a], capture_output=True, text=True, env={**os.environ, **more}); self.assertNotEqual(r.returncode, 0, r.stdout); self.assertEqual(self.exes(src), []); self.assertIn('FAILED: there is no EXE', r.stdout); self.assertNotIn('Traceback', r.stdout + r.stderr)
+
     def test_control_that_does_not_link(self):
         """a change that the linker refuses shows nothing: it is not mended, nothing of it is left for the next link, and it is not `NOT SEEN`"""
         twice = 'was = relink.faults\ndef faults(P, files):\n    n = [e["name"] for e in files]; t = [open(P.out + "/files/" + x + ".C").read() for x in n]; import re; v = re.search(r"^int (g_\\w+) = 1;", t[1], re.M)[1]\n    yield "value", n[0], t[0].replace(re.search(r"^int (g_\\w+) = 3;", t[0], re.M)[1], v)\n    yield from was(P, files) if again else ()\nrelink.faults = faults\n'

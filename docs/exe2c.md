@@ -133,6 +133,8 @@ M3965.C:462: error: Return statement missing ; in function main
 build: FAILED: there is no EXE
 ```
 
+That is so whatever stops the build: the program of the build before is taken away first.
+
 Run it. A program that only writes text runs here:
 
 ```sh
