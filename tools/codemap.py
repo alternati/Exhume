@@ -611,7 +611,7 @@ class CodeMap:
 
     def not_compiled(s, f):
         """why_not of compiled.py, for a function with a frame too"""
-        return compiled.refused(s.P, f.fn, s.P.at)
+        return compiled.why_not(s.P, f.fn, s.P.at)
 
     def rest(s):
         """what is no instruction, and why"""

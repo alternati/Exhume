@@ -1,5 +1,5 @@
 """Can Turbo C++ 1.01 have made this function? Asked of a function without a frame (exeobj.py, the rule `frameless`),
-from its own code alone: what is said here is what the compiler's code generator cannot write from C, wherever the
+and of any that has no right C (foreign), from its own code alone: what is said here is what the compiler's code generator cannot write from C, wherever the
 function lies. FILE.C:LINE is the compiler's own source (tcc/src/codegen; the lines are the port's).
 
 registers   of AX, BX, CX, DX and ES an operation takes what an earlier one of the function left there (regalloc.c), and
@@ -9,6 +9,10 @@ registers   of AX, BX, CX, DX and ES an operation takes what an earlier one of t
             read a variable that it set on another condition. A byte is pushed as a word with its other half as it was
 SI and DI   any use of one has the function save it at its entry, SI before DI (regvars.c:109, cgoper.c:105, frame.c:196)
 BP          is never handed out (codepass.c:56): it is used only behind a frame
+the frame   is taken down in the exit code and nowhere else, which is written once, behind all the function's code (cgdriver.c:62-66). Behind
+            its `pop bp` or `leave` come `dec bp` of an overlay's mark and the return, and nothing more; in an interrupt or a _saveregs function
+            the other registers of the entry (frame.c:238-317). Behind a `pop ds` come those of DI, SI and BP. So what does anything else there, a call or a jump too, is not the compiler's,
+            in any model and with any switch (left). That there is one return is not so: a far call of an address that was computed is a RETF (emitblk.c:338)
 DS          is loaded at the entry of a _loadds, an interrupt or a huge function (frame.c:158-217), and nowhere else
 flags       a condition is a comparison and its jump, or a carry and its second half, side by side (cgexpr.c). An interrupt
             leaves flags for C (_FLAGS, cgexpr.c:760), and a helper of the library that compares does (cgexpr.c:740):
@@ -42,15 +46,18 @@ def is_reg(i, op, r): return i.op_count > op and i.op_kind(op) == OpKind.REGISTE
 
 
 def entry(I):
-    """(how many of the instructions I, in order, are the entry code of a function without a frame, the registers saved
-    there), as EMIT_PROLOGUE writes it (frame.c:148)"""
+    """(how many of the instructions I, in order, are the entry code of a function, the registers saved there), as
+    EMIT_PROLOGUE writes it (frame.c:148), up to the pushes of an interrupt or a _saveregs function: its frame is behind them"""
     def pushes(k, regs): return len(I) >= k + len(regs) and all(I[k + n].mnemonic == M.PUSH and is_reg(I[k + n], 0, r) for n, r in enumerate(regs))
     def loads(k, r): return len(I) > k + 1 and I[k].mnemonic == M.MOV and is_reg(I[k], 0, r) and I[k].op1_kind == OpKind.IMMEDIATE16 and I[k + 1].mnemonic == M.MOV and is_reg(I[k + 1], 0, R.DS) and is_reg(I[k + 1], 1, r)
     every = {'SI', 'DI', 'DS', 'BP'}
     if pushes(0, (R.AX, R.BX, R.CX, R.DX, R.ES, R.DS, R.SI, R.DI, R.BP)): return (11 if loads(9, R.BP) else 9), every         # interrupt
     if pushes(0, (R.AX, R.CX, R.DX, R.BX, R.SP, R.BP, R.SI, R.DI, R.DS, R.ES)): return (12 if loads(10, R.BP) else 10), every  # _saveregs
-    if len(I) > 1 and I[0].mnemonic == M.INC and is_reg(I[0], 0, R.BP) and pushes(1, (R.BP,)): return 2, every                  # overlays: a frame
-    k = 0; saved = set()
+    k = int(len(I) > 1 and I[0].mnemonic == M.INC and is_reg(I[0], 0, R.BP) and pushes(1, (R.BP,))); saved = set()               # overlays: a mark, and a frame
+    if I and I[0].mnemonic == M.ENTER: k = 1; saved.add('BP')
+    elif pushes(k, (R.BP,)) and len(I) > k + 1 and I[k + 1].mnemonic == M.MOV and is_reg(I[k + 1], 0, R.BP) and is_reg(I[k + 1], 1, R.SP):
+        k += 2; saved.add('BP')
+        while len(I) > k and I[k].mnemonic in (M.SUB, M.DEC) and is_reg(I[k], 0, R.SP): k += 1
     for r in (R.SI, R.DI):
         if pushes(k, (r,)): k += 1; saved.add(KEPT[r])
     if pushes(k, (R.DS,)):
@@ -59,10 +66,10 @@ def entry(I):
     return k, saved
 
 
-def why_not(ctx, fn, own, start=None):
+def why_not(ctx, fn, own):
     """what the function fn (cfunc.py's) does that the compiler does not, or None. own: the starts of the program's
-    functions; start: (instructions of the entry, registers saved there), when it is not entry()'s"""
-    order = fn.order; ins = fn.ins; nxt = dict(zip(order, order[1:])); k, saved = start or entry([ins[p] for p in order[:12]])
+    functions"""
+    order = fn.order; ins = fn.ins; k, saved = entry([ins[p] for p in order[:16]])
     def used(i):
         """({what it reads}, {what it writes}) of the registers and the flags, a word read as the pair of its halves"""
         rd = set(); wr = set()
@@ -103,18 +110,35 @@ def why_not(ctx, fn, own, start=None):
     return None
 
 
-def refused(ctx, fn, own):
-    """why_not, for a function with a frame too"""
-    o = fn.order
-    try: k = o.index(fn.entry); return why_not(ctx, fn, own, (k, {'SI', 'DI', 'BP', 'DS'} if fn.bp else {x.upper() for x in fn.saved}))
-    except (ValueError, StopIteration): return 'its entry'
+def left(fn):
+    """what a function does once it has begun to undo its entry that is not the rest of the exit code, or None. That begins with `pop ds`, if the entry loaded DS,
+    and `leave` or `pop bp` take the frame down. Where the function pushes the register again (DS for a far pointer, BP around an interrupt that loses it,
+    in inline assembler) a POP can be of that one, and says nothing"""
+    I = [fn.ins[p] for p in fn.order]; k, saved = entry(I[:16]); again = {i.op0_register for i in I[k:] if i.mnemonic == M.PUSH and i.op0_kind == OpKind.REGISTER}
+    if len(saved) == 4 and I[0].mnemonic == M.PUSH and is_reg(I[0], 0, R.AX):                                             # an interrupt, _saveregs
+        begins = (R.BP,); rest = [[(M.POP, r) for r in t] for t in ((R.DI, R.SI, R.DS, R.ES, R.DX, R.CX, R.BX, R.AX), (R.BX, R.BX, R.DX, R.CX, R.AX))]
+    else: begins = tuple(r for r, n in ((R.BP, 'BP'), (R.DS, 'DS')) if n in saved); rest = [[], [(M.DEC, R.BP)]]
+    for i in I[k:]:
+        r = R.BP if i.mnemonic == M.LEAVE else i.op0_register if i.mnemonic == M.POP and i.op0_kind == OpKind.REGISTER and i.op0_register not in again else None
+        if r not in begins: continue
+        run = []; n = fn.ins.get(i.next_ip); down = r == R.BP
+        while n is not None and n.flow_control != FC.RETURN:
+            if down: run.append((n.mnemonic, n.op0_register if n.op_count and n.op0_kind == OpKind.REGISTER else None)); ok = any(run == t[:len(run)] for t in rest)
+            else:
+                down = 'BP' in saved and (n.mnemonic == M.LEAVE or n.mnemonic == M.POP and is_reg(n, 0, R.BP))
+                ok = down or n.mnemonic == M.POP and n.op0_kind == OpKind.REGISTER and KEPT.get(n.op0_register) in saved or n.mnemonic == M.MOV and is_reg(n, 0, R.SP) and is_reg(n, 1, R.BP) or n.mnemonic in (M.FSTP, M.WAIT)
+            if not ok: return f'{n}: behind {i}, where the compiler has only the rest of the exit code'
+            n = fn.ins.get(n.next_ip)
+        if n is None or down and run not in rest: return f'{i}: and no exit code behind it'
+        if I[-1].ip > n.ip: return f'{I[-1]}: behind the exit code, which is the last of a function'
+    return None
 
 
 def foreign(ctx, fn, own):
-    """what shows in its own code that a function is not the compiler's, or None: what the compiler can not write from C (why_not), what it takes from the stack
-    and did not put there (takes), or an end that is none, since the compiler ends each with its return (frame.c). It is for one that has no right C:
+    """what shows in its own code that a function is not the compiler's, or None: what the compiler can not write from C (why_not), what it does without its
+    frame (left), what it takes from the stack and did not put there (takes), or an end that is none, since the compiler ends each with its return (frame.c). It is for one that has no right C:
     C can have __emit__, _AX and geninterrupt() in it, and then says so by itself"""
-    w = refused(ctx, fn, own)
+    w = why_not(ctx, fn, own) or left(fn)
     if w: return w
     i = takes(fn)
     if i is not None: return f'{i}: takes from the stack what it did not put there'
