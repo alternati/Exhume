@@ -143,6 +143,18 @@ class Placed:
         n = s.P.consts.get(e, n); return bytes(d[off:off + n]) == s.P.ds[e:e + n]
 
 
+def stand_ins(m, text):
+    """the C of a whole file with an empty function in the place of each one it left out (`#if 0`): the call of a far function that the file defines
+    above is a near one behind PUSH CS, four bytes, and of any other a far one, five. So one that is left out makes those that call it differ"""
+    def block(b):
+        q = b[1] in names and re.search(r'^extern ([^\n;(]*\b' + re.escape(b[1].lstrip('_')) + r')\(([^\n()]*)\);', text, re.M)      # what its callers are given; without it, none calls it
+        a = ', '.join(x if x.strip() in ('', 'void', '...') else f'{x.strip()} a{k}' for k, x in enumerate(q[2].split(','), 1)) if q else ''
+        return b[0] + (f'\n{q[1]}({a}) {{ }}      /* {STANDS} */' if q else '')
+    names = {f.name for f in m.fns}
+    return re.sub(r'(?ms)^/\* FUNCTION (\S+) [^\n]*\n#if 0\n(.*?)^#endif', block, text)
+
+STANDS = 'stands for the one that is left out'
+
 def judge(P, m, objb, named):
     """the Verdict of the file of module m"""
     x = Placed(P, m, objb, named); why = []; img = lambda a, n: P.image[a:a + n]

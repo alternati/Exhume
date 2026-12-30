@@ -611,6 +611,14 @@ class Stage:
                     open(os.path.join(d, m.name + '.OBJ'), 'wb').write(a); v = wholefile.judge(P, m, a, b)
                     if v.file != 'equal': os.makedirs(os.path.join(d, 'named'), exist_ok=True); open(os.path.join(d, 'named', m.name + '.OBJ'), 'wb').write(b)          # for the step `assembler`
                 else: v = v._replace(why=['it does not compile'])
+                # (kept only where more functions are right with it)
+                t = wholefile.stand_ins(m, r['text']) if P.far_code and v.file != 'equal' else r['text']; good = lambda v: sum(x is None for x in v.functions.values())
+                a, b = (comp(m.name, m.sw, x) for x in (t, re.sub(r'(?m)^static ', '', t))) if t != r['text'] else (None, None)
+                if a and b:
+                    w = wholefile.judge(P, m, a, b)
+                    if good(w) > good(v):
+                        v = w._replace(functions={n: 'not in the file' if v.functions.get(n) == 'not in the file' else x for n, x in w.functions.items()}); r['text'] = t; os.makedirs(os.path.join(d, 'named'), exist_ok=True)
+                        for x, y in (('C', t.encode('latin1')), ('OBJ', a), (os.path.join('named', m.name + '.OBJ'), b)): open(os.path.join(d, x if os.sep in x else m.name + '.' + x), 'wb').write(y)
             e.update(exe=v.file, right=sum(x is None for x in v.functions.values()), wrong={n: x for n, x in v.functions.items() if x}, exe_data=v.data, exe_bss=v.bss, exe_why=v.why); s.files.append(e)
             # the same functions by both ways: the file cannot take a match away, but it can show one to be wrong
             e['against'] = [n for n, x in v.functions.items() if x and fns[P.fn_named[n]].get('match') and r['funcs'].get(n, [''])[0] == 'EXACT']

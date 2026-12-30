@@ -221,4 +221,26 @@ int main(void) { return (int)get(k); }
         self.assertIn('SEGMENTS', [r[0] for r in rows]); self.assertTrue(c['equal'], (c, rows, left)); self.assertNotIn('restyled', c)
 
 
+@unittest.skipIf(missing(), missing())
+class LeftOut(unittest.TestCase):
+    FILES = {'MAIN': ('-G -O', 'extern int twice(int); int main() { return twice(2); }\n'),
+             'PAIR': ('-G -O', 'int left(int a, char *b) { return *b + a; }\nint twice(int n) { char c; c = n; return left(n, &c) + left(1, &c); }\n')}
+
+    def test_stand_in(self):
+        """a function that a file leaves out has an empty one in its place: the calls of it are near in the EXE, and those that make them are right"""
+        import exeobj, wholefile, tcc101
+        C = tcc101.Compiler()
+        for model, near in (('l', False), ('c', True)):
+            d = tempfile.mkdtemp(prefix='leftout'); self.addCleanup(shutil.rmtree, d, True); build(d, model, self.FILES)
+            P = exeobj.Program(os.path.join(d, 'exhume.toml'), os.path.join(d, 'rec')).analyse(); P.write(); f, g = P.fns[1:3]; m = g.module; a, b = f.name[1:], g.name[1:]
+            decl = 'extern int LEFT(int, char *);\n'; tail = '/* FUNCTION _TWICE 9 EXACT */\nint TWICE(int n)\n{ char c; c = n; return LEFT(n, &c) + LEFT(1, &c); }\n'
+            text = lambda decl: (decl + '/* FUNCTION _LEFT 9 NEAR: 1 of 9 bytes differ */\n#if 0\nint other(void) { }\nint LEFT(int a, char *b)\n{\n    return *b;\n}\n#endif\n\n' + tail).replace('LEFT', a).replace('TWICE', b)
+            def judged(t):
+                o = C.compile(['-c', '-w-', '-m' + model, '-G', '-O', 'M.C'], files={'M.C': t.encode()}, root=TC); self.assertIn('M.OBJ', o.outputs, o.console); return wholefile.judge(P, m, o.outputs['M.OBJ'], o.outputs['M.OBJ']).functions
+            with self.subTest(model=model):
+                self.assertEqual(judged(text(decl))[g.name], None if near else f'{g.end - g.start + 2} bytes for {g.end - g.start}')
+                t = wholefile.stand_ins(m, text(decl)); self.assertIn(f'int {a}(int a1, char * a2) {{ }}', t); v = judged(t); self.assertIsNone(v[g.name]); self.assertIsNotNone(v[f.name])
+                self.assertEqual(wholefile.stand_ins(m, text('')), text(''), 'nobody has a declaration of it: nobody calls it')
+
+
 if __name__ == '__main__': unittest.main()
