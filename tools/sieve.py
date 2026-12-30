@@ -70,8 +70,9 @@ def _both(job):
     try:
         r = exe2c.steady(exe2c._tool['d'].decompile(exe2c._object(path, opts, open(path, 'rb').read()), name, opts, budget))
         out = dict(verdict=r.verdict, text=r.text, score=r.score, why=list(r.why or []), gotos=r.gotos, compiles=r.compiles)
-        # (how long it took is no part of what a file is made from)
-        if hasattr(r, 'seconds'): r.seconds = 0
+        # (how long it took is no part of what a file is made from, nor in how many steps: those depend on the order in which Python has the members of a set, another in each process)
+        for x in ('seconds', 'work'):
+            if hasattr(r, x): setattr(r, x, 0)
         blob = pickle.dumps(r)
     except Exception as x: out = dict(verdict='INCOMPLETE', text='', score=None, why=[f'the decompiler stopped: {type(x).__name__}: {x}'], gotos=0, compiles=0)
     out['seconds'] = time.time() - t0; return key, (out, blob)

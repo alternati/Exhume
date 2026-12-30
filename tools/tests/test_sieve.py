@@ -141,13 +141,14 @@ class Questions(unittest.TestCase):
         a, b = answers.untimed(obj(b'\1\2\3\4')), answers.untimed(obj(b'\5\6\7\x08')); self.assertEqual(a, b); self.assertEqual(a, obj(bytes(4))); self.assertNotEqual(a, answers.untimed(obj(bytes(4)).replace(b'\3A.C', b'\3B.C')))
 
     def test_seconds_are_no_part_of_an_answer(self):
-        """nor of what a whole file is made from: its key would be another each time a function is asked again"""
+        """nor the steps it took, which change with the order of Python's sets; nor of what a whole file is made from: its key would be another each time a function is asked again"""
         import exe2c, pickle, sieve
-        R = types.SimpleNamespace; made = iter((1.5, 2.5)); r = lambda *a: R(verdict='EXACT', text='int f;', score=0, why=[], gotos=0, compiles=3, seconds=next(made))
+        R = types.SimpleNamespace; made = iter((1.5, 2.5)); steps = iter((70001, 70120)); r = lambda *a: R(verdict='EXACT', text='int f;', score=0, why=[], gotos=0, compiles=3, seconds=next(made), work=next(steps))
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(exe2c._tool, d=R(decompile=r), o=R(Object=lambda *a, **k: None), lists=[]):
             for x in ('OBJ', 'strings', 'constants'): open(os.path.join(d, 'M.' + x), 'w').close()
             a, b = (sieve._both((0, os.path.join(d, 'M.OBJ'), '_f', ['-ms'], 9))[1] for _ in 'ab')
         self.assertEqual(a[1], b[1]); self.assertTrue(answers.same('one', a, b)); self.assertNotEqual(pickle.loads(a[1]).text, '')
+        c = types.SimpleNamespace(blob=answers.digest); w = types.SimpleNamespace(key=answers.digest); self.assertEqual(*(answers.whole(c, w, ('o', None, None), ['-ms'], 9, {'_f': x[1]}, None)[0] for x in (a, b)))
         self.assertFalse(answers.same('one', a, (dict(b[0], text='int g;'), b[1])))
 
     def test_order_of_a_set(self):
