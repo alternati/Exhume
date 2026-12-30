@@ -402,6 +402,21 @@ class FarPointers(unittest.TestCase):
 
     def test_variables(self): self.assertEqual(self.got(bytes([0xAC, 0, 0, 3, 4, 0, 0, 2]), {2: 0x300, 6: 0x200}), {0x102: ('_g_00AC', 0), 0x106: ('_sub_2004', 0)})
 
+    def test_huge(self):
+        """each file has its data in a segment of its own there, and the pointer's second word is that segment"""
+        k = dict(huge=True, far_vars={0x10}, data_paras={0x300, 0x320}, virtual=lambda p, w: (p - 0x300) * 16 + w, mine=lambda w: 0x90 <= w < 0xC000); self.assertEqual(self.got(bytes([0xAC, 0, 0, 3, 4, 0, 0x20, 3, 4, 0, 0, 2]), {2: 0x300, 6: 0x320, 10: 0x200}, **k), {0x102: ('_g_00AC', 0), 0x106: ('_g_0204', 0), 0x10A: ('_sub_2004', 0)}); self.assertEqual(self.got(bytes([4, 0, 0x40, 3]), {2: 0x340}, **k), {})
+
+    @unittest.skipIf(missing(), missing())
+    def test_huge_program(self):
+        """far variables that point to strings, to variables and to functions, when the data and the code before these grow"""
+        d = tempfile.mkdtemp(prefix='visit'); self.addCleanup(shutil.rmtree, d, True); src = os.path.join(d, 'source')
+        test_link.make(d, 'h', dict(files={'MAIN': ('-G -O', '#include <stdio.h>\nextern char far *far names[]; extern int far *far at[]; extern int (far *far calls[])(int); extern int more(int); int here = 5; int twice(int n) { return n * 2 + here; } int main(void) { int k; for (k = 0; k < 2; k++) printf("%Fs %d %d\\n", names[k], *at[k], calls[k](k + 1)); return more(0); }\n'),
+                                           'MORE': ('-G -O', '#include <stdio.h>\nextern int here; int twice(int); int more(int n) { puts("more"); return n; } int first = 3; int second[3] = { 7, 8, 9 }; char far *far names[2] = { "one", "two" }; int far *far at[3] = { &here, &second[1], &first }; int (far *far calls[2])(int) = { twice, more };\n')}))
+        with open(os.path.join(d, 'exhume.toml'), 'w') as f: f.write(f'[project]\nname = "visit"\n[binary]\nexe = "P.EXE"\n[toolchain]\nprofile = "borland-tc101"\nhome = "{test_link.TC}"\n')
+        rc, t = Visit.exe2c(d, 'objects', 'switches', 'decompile', 'judge', 'files', 'assembler', 'link', 'source'); self.assertEqual(rc, 0, t); self.assertIn('link: EQUAL', t); rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('byte for byte', t); was = ran(src); self.assertIn('one 5 7\n', was); self.assertIn('two 8 2\n', was); C = [f for f in os.listdir(src) if f.endswith('.C')]; self.assertEqual(len(C), 2)
+        for f in C: edit(os.path.join(src, f), (r'^(#include <stdio.h>\n)', r'\1int room_' + f[1:5] + r'[20] = { 1 }; int new_' + f[1:5] + r'(int n) { return n * 3 + room_' + f[1:5] + r'[n]; }\n'))
+        rc, t = build(src); self.assertEqual(rc, 0, t); self.assertIn('not the original', t); self.assertEqual(ran(src), was)
+
     def test_code_is_not(self):
         """`mov ax,DGROUP`: the word before is an instruction's, whatever address it could be"""
         self.assertEqual(self.got(bytes([0xAC, 0, 0, 3, 0x1E, 0xB8, 0, 3, 0x8E, 0xD8]), {2: 0x300, 6: 0x300}), {}); self.assertEqual(self.got(bytes([0xAC, 0, 0, 3, 5, 0, 0, 3]), {2: 0x300, 6: 0x300}), {})
