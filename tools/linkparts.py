@@ -8,7 +8,7 @@
 - the linker's switches that the EXE shows
 
 Nothing here is recovered: the bytes are the EXE's, and relink.py counts them as copied."""
-import struct
+import os, struct
 import libplace, objwrite
 
 seg = lambda p: f'_seg_{p:04X}'                          # as exeobj.py names a segment nothing else names
@@ -89,6 +89,7 @@ def lost(P, where):
     """how many paragraphs the linked EXE has fewer than the program's before the first of its own segments, from the
     linker's map: far variables that nothing names, not even a relocated word"""
     import re
+    if not os.path.exists(where): return 0                      # ([rebuild] link_opts can ask for no map; what the comparison says is so all the same)
     t = open(where, encoding='latin1').read(); at = re.search(r'^ ([0-9A-F]+)H \S+ \S+ _INIT_ ', t, re.M); r = libplace.table(P, '_INIT_')
     return max(0, r[0][0] // 16 - int(at.group(1), 16) // 16) if at and r else 0
 

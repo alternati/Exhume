@@ -381,6 +381,9 @@ exeobj.Program.modules = wrong
         """without the detailed map nothing says where the byte is in a link that is not equal: that is said, and is no fault"""
         self.of_both(); self.linker('/c /m'); rc, t = self.exe2c(self.d, 'assembler', 'link', 'report', before=self.LIMIT); self.assertEqual(rc, 0, t); self.assertIn('link: NOT equal', t); self.assertIn('seen, 1 byte differs, and nothing says whether it is the one changed', t); self.assertIn('nothing says whether', self.read('build', 'exe2c', 'report.md'))
 
+    def test_no_map(self):
+        self.linker('/c /x'); rc, t = self.exe2c(self.d, 'link'); self.assertEqual(rc, 0, t); self.assertIn('link: EQUAL', t)
+
     def test_assembler_alone_is_another_program(self):
         """in a link that is not equal, an object that no source gives: in assembler alone the piece is as the EXE has it, and that is not what was linked. Its object is given, and not no directory"""
         m = self.of_both(); rc, t = self.exe2c(self.d, 'assembler'); self.assertEqual(rc, 0, t); rc, t = self.exe2c(self.d, 'link', 'source', before="""import objasm
