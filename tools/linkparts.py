@@ -128,15 +128,19 @@ def place_of(P, n):
 
 def far_pointers(P, p, lo, hi):
     """{where its second word is: (name, how far behind it)} of the far pointers in the far variables at the paragraph p, whose bytes are lo..hi. In C's
-    data a relocated word is always the second of one. As a number the first would be wrong once what it points into has moved"""
+    data a relocated word is always the second of one. As a number the first would be wrong once what it points into has moved. A segment of code
+    that something reaches as data has relocated words too, behind an instruction's first byte (`mov ax,DGROUP`): one that is no pointer to a variable or
+    a function of the program says that the segment is not only variables, and nothing in it is taken for a pointer"""
     out = {}
     if p not in getattr(P, 'far_vars', ()) or P.huge: return out
     for at, v in P.rel.items():
-        if not lo + 2 <= at < hi - 1: continue
-        w = struct.unpack_from('<H', P.image, at - 2)[0]
-        if v == P.r.dgroup: out[at] = P.var(w)
-        elif v * 16 + w in P.at or P.far_code and v * 16 + w in P.lib: out[at] = P.func(v * 16 + w), 0
-    return out
+        if not lo <= at < hi: continue
+        w = struct.unpack_from('<H', P.image, at - 2)[0]; to = v * 16 + w
+        if at - 2 < lo or at + 2 > hi or 0xB8 <= w >> 8 <= 0xBF or w >> 8 == 0x9A: return {}
+        if v == P.r.dgroup and P.mine(w): out[at] = 'data', w
+        elif v != P.r.dgroup and (to in P.at or P.far_code and to in P.lib): out[at] = 'code', to
+        elif v not in P.far_vars: return {}
+    return {at: P.var(w) if k == 'data' else (P.func(w), 0) for at, (k, w) in out.items()}
 
 
 def segments(P, wanted, unnamed=0):

@@ -213,6 +213,20 @@ class Visit(unittest.TestCase):
         got = [x for k, _, x in relink.faults(types.SimpleNamespace(out=out), [dict(name='M', exe='equal')]) if k == 'variables']; self.assertEqual(got, [t.replace('g_0010 - g_0012', 'g_0012 - g_0010')])
 
 
+class FarPointers(unittest.TestCase):
+    """which relocated words of a segment that is reached as data are the second of a far pointer (linkparts.far_pointers)"""
+    def got(self, img, rel, **k):
+        import linkparts
+        P = types.SimpleNamespace(image=bytes(0x100) + img, rel={0x100 + a: v for a, v in rel.items()}, far_vars={0x10}, huge=False, far_code=True, at={0x2004: 1}, lib={}, r=types.SimpleNamespace(dgroup=0x300), mine=lambda w: 0x90 <= w < 0xC000, var=lambda w: (f'_g_{w:04X}', 0), func=lambda v: f'_sub_{v:X}'); P.__dict__.update(k)
+        return linkparts.far_pointers(P, 0x10, 0x100, 0x100 + len(img))
+
+    def test_variables(self): self.assertEqual(self.got(bytes([0xAC, 0, 0, 3, 4, 0, 0, 2]), {2: 0x300, 6: 0x200}), {0x102: ('_g_00AC', 0), 0x106: ('_sub_2004', 0)})
+
+    def test_code_is_not(self):
+        """`mov ax,DGROUP`: the word before is an instruction's, whatever address it could be"""
+        self.assertEqual(self.got(bytes([0xAC, 0, 0, 3, 0x1E, 0xB8, 0, 3, 0x8E, 0xD8]), {2: 0x300, 6: 0x300}), {}); self.assertEqual(self.got(bytes([0xAC, 0, 0, 3, 5, 0, 0, 3]), {2: 0x300, 6: 0x300}), {})
+
+
 class Laid(unittest.TestCase):
     def test_control_of_a_source_laid_out_again(self):
         """the assembler gives a fixup another frame than the EXE's object has; the step puts that right, and the control has to do it too, or it finds nothing that can be changed alone"""
